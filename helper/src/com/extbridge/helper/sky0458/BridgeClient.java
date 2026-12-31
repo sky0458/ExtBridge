@@ -45,35 +45,7 @@ public class BridgeClient {
     }
 
     private static volatile Bitmap sCachedWpBitmap;
-    public static class Status extends com.extbridge.helper.sky0458.model.LegacyPollTypes.Status {
-        public int physW = 0;
-        public int physH = 0;
-        public float physFps = 60f;
-        public int virtW = 2560;
-        public int virtH = 1440;
-        public int virtDpi = 240;
-        public float virtFps = 60f;
-        public int inputToExt = 1;
-        public int cursorX = 1280;
-        public int cursorY = 720;
-        public int extInputCnt = 0;
-        public String modesRaw = "";
-        public String renderMode = "NONE";
-        public int fullscreenPolicy = 1;
-        public int virtRot = 0;
-        public int injectStatus = 1;
-        public int splitActive = 0;
-        public int splitRatioPct = 50;
-        public String splitSlot0Pkg = "";
-        public String splitSlot1Pkg = "";
-        public int mirrorSideMode = 1;
-        public int d0W = 0;
-        public int d0H = 0;
-        public int mirX = 0;
-        public int mirY = 0;
-        public int mirW = 0;
-        public int mirH = 0;
-    }
+    public static class Status extends com.extbridge.helper.sky0458.model.LegacyStatusRecord {}
 
     public static class MirrorTelemetry {
         public boolean valid;
@@ -88,169 +60,16 @@ public class BridgeClient {
         public String wifiDetail = "";
     }
 
-    private static volatile IBinder sBinder;
-    private static volatile IBinder sLinkedBinder;
-    private static final java.util.concurrent.CopyOnWriteArraySet<Runnable> sBinderListeners =
-            new java.util.concurrent.CopyOnWriteArraySet<>();
+    public static void setOnBinderReady(Runnable r){com.extbridge.helper.sky0458.repo.manager.BinderConnectionRepository.setOnBinderReady(r);}
+    public static void removeOnBinderReady(Runnable r){com.extbridge.helper.sky0458.repo.manager.BinderConnectionRepository.removeOnBinderReady(r);}
+    public static void setBinder(IBinder b){com.extbridge.helper.sky0458.repo.manager.BinderConnectionRepository.setBinder(b);}
+    public static void requestBinder(android.content.Context ctx){com.extbridge.helper.sky0458.repo.manager.BinderConnectionRepository.requestBinder(ctx);}
+    public static IBinder getService(){return com.extbridge.helper.sky0458.repo.manager.BinderConnectionRepository.getService();}
+    private static void sendCtlSocketCmdAsync(String cmd){com.extbridge.helper.sky0458.repo.manager.BinderConnectionRepository.sendCtlSocketCmdAsync(cmd);}
+    private static Parcel obtainInterfaceParcel(){return com.extbridge.helper.sky0458.repo.manager.BinderConnectionRepository.obtainInterfaceParcel();}
 
-    public static void setOnBinderReady(Runnable r) {
-        if (r != null) sBinderListeners.add(r);
-    }
-
-    public static void removeOnBinderReady(Runnable r) {
-        if (r != null) sBinderListeners.remove(r);
-    }
-
-    private static synchronized void linkBinderDeath(final IBinder b) {
-        if (b == null || b == sLinkedBinder) return;
-        sLinkedBinder = b;
-        try {
-            b.linkToDeath(() -> {
-                if (sBinder == b) sBinder = null;
-                if (sLinkedBinder == b) sLinkedBinder = null;
-            }, 0);
-        } catch (Throwable ignored) {}
-    }
-
-    private static Parcel obtainInterfaceParcel() {
-        Parcel p = Parcel.obtain();
-        p.writeInterfaceToken(BINDER_DESC);
-        return p;
-    }
-
-    public static void setBinder(IBinder b) {
-        if (b != null && b.pingBinder()) {
-            try {
-                if (!BINDER_DESC.equals(b.getInterfaceDescriptor())) {
-                    return;
-                }
-            } catch (Throwable t) {
-                return;
-            }
-            sBinder = b;
-            linkBinderDeath(b);
-            for (Runnable r : sBinderListeners) {
-                try { r.run(); } catch (Throwable ignored) {}
-            }
-        }
-    }
-
-    private static void sendCtlSocketCmdAsync(final String cmd) {
-        new Thread(() -> {
-            android.net.LocalSocket sock = null;
-            try {
-                sock = new android.net.LocalSocket();
-                sock.connect(new android.net.LocalSocketAddress(
-                        "com.extbridge.daemon.sky0458.ctl", android.net.LocalSocketAddress.Namespace.ABSTRACT));
-                android.net.Credentials peer = sock.getPeerCredentials();
-                if (peer == null || (peer.getUid() != 0 && peer.getUid() != 1000 && peer.getUid() != 2000)) {
-                    return;
-                }
-                sock.setSoTimeout(2500);
-                sock.getOutputStream().write((cmd + "\n").getBytes(java.nio.charset.StandardCharsets.UTF_8));
-                sock.getOutputStream().flush();
-                sock.getInputStream().read();
-            } catch (Throwable ignored) {
-            } finally {
-                if (sock != null) {
-                    try { sock.close(); } catch (Throwable ignored) {}
-                }
-            }
-        }, "ExtCtlPing").start();
-    }
-
-    public static void requestBinder(android.content.Context ctx) {
-        sendCtlSocketCmdAsync("NEED_BINDER");
-        if (ctx == null) return;
-        try {
-            android.os.Bundle opts = null;
-            if (android.os.Build.VERSION.SDK_INT >= 34) {
-                opts = android.app.BroadcastOptions.makeBasic()
-                        .setShareIdentityEnabled(true)
-                        .toBundle();
-            }
-            android.content.Intent i1 = new android.content.Intent("com.extbridge.daemon.sky0458.NEED_BINDER");
-            i1.setPackage("android");
-            if (opts != null) ctx.sendBroadcast(i1, null, opts);
-            else ctx.sendBroadcast(i1);
-
-            android.content.Intent i2 = new android.content.Intent("com.extbridge.daemon.sky0458.NEED_BINDER");
-            i2.setPackage("com.android.shell");
-            if (opts != null) ctx.sendBroadcast(i2, null, opts);
-            else ctx.sendBroadcast(i2);
-        } catch (Throwable ignored) {}
-    }
-
-    public static IBinder getService() {
-        IBinder b = sBinder;
-        if (b != null) {
-            if (b.pingBinder()) return b;
-            sBinder = null;
-        }
-        return null;
-    }
-
-    public static Status getStatus() {
-        Status st = new Status();
-        IBinder b = getService();
-        if (b == null) return st;
-        Parcel data = obtainInterfaceParcel();
-        Parcel reply = Parcel.obtain();
-        try {
-            if (b.transact(15, data, reply, 0)) {
-                st.extId = reply.readInt();
-                st.vdId = reply.readInt();
-                st.physW = reply.readInt();
-                st.physH = reply.readInt();
-                st.physFps = reply.readInt() / 100f;
-                st.virtW = reply.readInt();
-                st.virtH = reply.readInt();
-                st.virtDpi = reply.readInt();
-                st.virtFps = reply.readInt() / 100f;
-                st.inputToExt = reply.readInt();
-                st.cursorX = reply.readInt();
-                st.cursorY = reply.readInt();
-                st.extInputCnt = reply.readInt();
-                String mr = reply.readString();
-                st.modesRaw = mr != null ? mr : "";
-                String rm = reply.readString();
-                st.renderMode = (rm != null && !rm.isEmpty()) ? rm : "NONE";
-                if (reply.dataAvail() >= 8) {
-                    st.mirrorMode = reply.readInt();
-                    st.fullscreenPolicy = reply.readInt();
-                }
-                if (reply.dataAvail() >= 4) {
-                    st.virtRot = reply.readInt();
-                }
-                if (reply.dataAvail() >= 4) {
-                    st.injectStatus = reply.readInt();
-                }
-                if (reply.dataAvail() >= 8) {
-                    st.splitActive = reply.readInt();
-                    st.splitRatioPct = reply.readInt();
-                    String s0 = reply.readString();
-                    String s1 = reply.readString();
-                    st.splitSlot0Pkg = s0 != null ? s0 : "";
-                    st.splitSlot1Pkg = s1 != null ? s1 : "";
-                }
-                if (reply.dataAvail() >= 32) {
-                    st.mirrorSideMode = reply.readInt();
-                    st.sideVdId = reply.readInt();
-                    st.d0W = reply.readInt();
-                    st.d0H = reply.readInt();
-                    st.mirX = reply.readInt();
-                    st.mirY = reply.readInt();
-                    st.mirW = reply.readInt();
-                    st.mirH = reply.readInt();
-                }
-                st.connected=true;
-            }
-        } catch (Throwable ignored) {
-        } finally {
-            data.recycle();
-            reply.recycle();
-        }
-        return st;
+    public static Status getStatus(){
+        return com.extbridge.helper.sky0458.repo.manager.LegacyStatusRepository.read(new Status());
     }
 
     public static int toggleInput() {
@@ -339,7 +158,7 @@ public class BridgeClient {
                 r.recycle();
             }
         }
-        sBinder = null;
+        com.extbridge.helper.sky0458.repo.manager.BinderConnectionRepository.clear(b);
     }
 
     public static int[] sendMouse(int actionType, float a1, float a2) {

@@ -1,5 +1,20 @@
 package com.extbridge.helper.sky0458;
 
+import com.extbridge.helper.sky0458.model.ActivationCommandResult;
+import com.extbridge.helper.sky0458.model.ActivationState;
+import com.extbridge.helper.sky0458.model.ActivationState.*;
+import com.extbridge.helper.sky0458.service.ActivationRunService;
+import com.extbridge.helper.sky0458.app.ActivationGraph;
+import static com.extbridge.helper.sky0458.repo.manager.activation.BootstrapCommands.randomHex16;
+import static com.extbridge.helper.sky0458.repo.manager.activation.BootstrapCommands.buildMultiApkUnzipFallback;
+import static com.extbridge.helper.sky0458.repo.manager.activation.BootstrapCommands.buildShellSwapAndLaunchScript;
+import static com.extbridge.helper.sky0458.repo.manager.activation.NativeAdbProcess.getPrivateAdbSocketFile;
+import static com.extbridge.helper.sky0458.repo.manager.activation.NativeAdbProcess.getAdbFile;
+import static com.extbridge.helper.sky0458.repo.manager.activation.DaemonArtifactRepository.computeAssetJarSha256;
+import static com.extbridge.helper.sky0458.repo.manager.activation.DaemonArtifactRepository.stageBridgeJarWithSha256;
+import com.extbridge.helper.sky0458.repo.manager.activation.NativeAdbProcess;
+import com.extbridge.helper.sky0458.repo.manager.activation.BootstrapCommands;
+
 import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
@@ -57,10 +72,9 @@ public final class AdbBootstrap {
     private static final String KEY_AUTO_ROOT = "auto_root_enabled";
     private static final String KEY_AUTO_SHIZUKU = "auto_shizuku_enabled";
     private static final String KEY_AUTO_CLOSE_WIFI_ADB = "auto_close_wifi_adb";
-    private static String sActivePairSvcName = "";
-    private static String sActiveConnSvcName = "";
-
-    private static final ExecutorService sExec = Executors.newSingleThreadExecutor();
+    private static final ActivationRunService ACTIVATION=ActivationGraph.create();
+    private static final com.extbridge.helper.sky0458.service.LocalActivationService LOCAL=ActivationGraph.localNetwork();
+    private static final ThreadLocal<ActivationRunService.Attempt> ATTEMPT=new ThreadLocal<>();
     private static final Handler sMain = new Handler(Looper.getMainLooper());
 
     public static final class DiscoveryState {
@@ -79,311 +93,61 @@ public final class AdbBootstrap {
         void onResult(boolean success, String message);
     }
 
-    private static NsdManager sNsd;
-    private static NsdManager.DiscoveryListener sPairDisc;
-    private static NsdManager.DiscoveryListener sConnDisc;
-    private static WifiManager.MulticastLock sMcastLock;
-    private static final DiscoveryState sDiscState = new DiscoveryState();
-    private static final ArrayDeque<NsdServiceInfo> sResolveQueue = new ArrayDeque<>();
-    private static boolean sResolving = false;
-    private static DiscoveryListener sDiscListener;
+    private static volatile com.extbridge.helper.sky0458.service.DiscoveryService DISCOVERY;
     private static volatile boolean sPairNotifShowing = false;
 
     private AdbBootstrap() {}
 
-    public static synchronized DiscoveryState getDiscoveryState() {
-        DiscoveryState copy = new DiscoveryState();
-        copy.pairingHost = sDiscState.pairingHost;
-        copy.pairingPort = sDiscState.pairingPort;
-        copy.connectHost = sDiscState.connectHost;
-        copy.connectPort = sDiscState.connectPort;
-        return copy;
+    public static ActivationState activationState(){return ACTIVATION.state();}
+    public static String getLocalIpv4(){return LOCAL.localIpv4();}
+    private static boolean isAllowedLocalHost(String host){return LOCAL.allowed(host);}
+    public static String buildPcAdbCommand(){return BootstrapCommands.buildPcAdbCommand();}
+    private interface Work {void run();}
+    private static void submit(Route route,ProgressListener listener,Work action){
+        boolean accepted=ACTIVATION.submit(route,attempt->{
+            ATTEMPT.set(attempt);
+            try{attempt.requireActive();action.run();}
+            catch(java.util.concurrent.CancellationException cancelled){/* stale callbacks suppressed */}
+            catch(Throwable failure){postResult(listener,false,"执行异常: "+failure.getClass().getSimpleName());}
+            finally{ATTEMPT.remove();}
+        });
+        if(!accepted)postResult(listener,false,"已有激活流程进行中，请等待结束");
     }
-
-    public static synchronized void startDiscovery(Context ctx, DiscoveryListener listener) {
-        sDiscListener = listener;
-        Context appCtx = ctx.getApplicationContext();
-        if (sNsd != null) {
-            notifyDiscListener();
-            return;
-        }
-        try {
-            WifiManager wm = (WifiManager) appCtx.getSystemService(Context.WIFI_SERVICE);
-            if (wm != null && sMcastLock == null) {
-                sMcastLock = wm.createMulticastLock("extbridge_mdns");
-                sMcastLock.setReferenceCounted(false);
-                sMcastLock.acquire();
-            }
-        } catch (Throwable t) {
-            Log.w(TAG, "MulticastLock unavailable", t);
-        }
-
-        try {
-            sNsd = (NsdManager) appCtx.getSystemService(Context.NSD_SERVICE);
-            if (sNsd == null) return;
-            sPairDisc = makeDiscoveryListener(true);
-            sConnDisc = makeDiscoveryListener(false);
-            sNsd.discoverServices(SERVICE_PAIRING, NsdManager.PROTOCOL_DNS_SD, sPairDisc);
-            sNsd.discoverServices(SERVICE_CONNECT, NsdManager.PROTOCOL_DNS_SD, sConnDisc);
-        } catch (Throwable t) {
-            Log.e(TAG, "startDiscovery failed", t);
-        }
+    private static void phase(Phase phase){
+        ActivationRunService.Attempt attempt=ATTEMPT.get();
+        if(attempt!=null){attempt.requireActive();attempt.phase(phase);}
     }
-
-    public static synchronized void stopDiscoveryIfIdle() {
-        if (sPairNotifShowing) {
-            sDiscListener = null;
-            return;
-        }
-        stopDiscovery();
+    private static void requireActive(){
+        ActivationRunService.Attempt attempt=ATTEMPT.get();
+        if(attempt!=null)attempt.requireActive();
     }
-
-    public static synchronized void stopDiscovery() {
-        sDiscListener = null;
-        if (sNsd != null) {
-            try { if (sPairDisc != null) sNsd.stopServiceDiscovery(sPairDisc); } catch (Throwable ignored) {}
-            try { if (sConnDisc != null) sNsd.stopServiceDiscovery(sConnDisc); } catch (Throwable ignored) {}
+    public static synchronized DiscoveryState getDiscoveryState(){
+        DiscoveryState out=new DiscoveryState();
+        if(DISCOVERY!=null){
+            com.extbridge.helper.sky0458.model.DiscoveryEndpoints snapshot=DISCOVERY.snapshot();
+            out.pairingHost=snapshot.pairingHost;out.pairingPort=snapshot.pairingPort;
+            out.connectHost=snapshot.connectHost;out.connectPort=snapshot.connectPort;
         }
-        sPairDisc = null;
-        sConnDisc = null;
-        sNsd = null;
-        synchronized (sResolveQueue) {
-            sResolveQueue.clear();
-            sResolving = false;
-        }
-        if (sMcastLock != null) {
-            try { if (sMcastLock.isHeld()) sMcastLock.release(); } catch (Throwable ignored) {}
-            sMcastLock = null;
-        }
+        return out;
     }
-
-    private static NsdManager.DiscoveryListener makeDiscoveryListener(final boolean isPairing) {
-        return new NsdManager.DiscoveryListener() {
-            @Override public void onDiscoveryStarted(String regType) {}
-            @Override public void onStartDiscoveryFailed(String serviceType, int errorCode) {}
-            @Override public void onStopDiscoveryFailed(String serviceType, int errorCode) {}
-            @Override public void onDiscoveryStopped(String serviceType) {}
-
-            @Override
-            public void onServiceFound(NsdServiceInfo serviceInfo) {
-                enqueueResolve(serviceInfo);
-            }
-
-            @Override
-            public void onServiceLost(NsdServiceInfo serviceInfo) {
-                String lostName = (serviceInfo != null && serviceInfo.getServiceName() != null)
-                        ? serviceInfo.getServiceName() : "";
-                synchronized (AdbBootstrap.class) {
-                    if (isPairing) {
-                        if (lostName.isEmpty() || sActivePairSvcName.isEmpty() || lostName.equals(sActivePairSvcName)) {
-                            sDiscState.pairingPort = 0;
-                            sActivePairSvcName = "";
-                            notifyDiscListener();
-                        }
-                    } else {
-                        if (lostName.isEmpty() || sActiveConnSvcName.isEmpty() || lostName.equals(sActiveConnSvcName)) {
-                            sDiscState.connectPort = 0;
-                            sActiveConnSvcName = "";
-                            notifyDiscListener();
-                        }
-                    }
-                }
-            }
-        };
+    public static synchronized void startDiscovery(Context ctx,DiscoveryListener listener){
+        if(ctx==null)return;
+        if(DISCOVERY==null)DISCOVERY=ActivationGraph.discovery(ctx);
+        DISCOVERY.start(listener==null?null:snapshot->{
+            DiscoveryState state=new DiscoveryState();
+            state.pairingHost=snapshot.pairingHost;state.pairingPort=snapshot.pairingPort;
+            state.connectHost=snapshot.connectHost;state.connectPort=snapshot.connectPort;
+            listener.onDiscoveryUpdated(state);
+        });
     }
-
-    private static void enqueueResolve(NsdServiceInfo info) {
-        synchronized (sResolveQueue) {
-            sResolveQueue.addLast(info);
-            pumpResolveLocked();
-        }
-    }
-
-    @SuppressWarnings("deprecation")
-    private static void pumpResolveLocked() {
-        if (sResolving || sResolveQueue.isEmpty() || sNsd == null) return;
-        final NsdServiceInfo next = sResolveQueue.pollFirst();
-        if (next == null) return;
-        sResolving = true;
-        try {
-            sNsd.resolveService(next, new NsdManager.ResolveListener() {
-                @Override
-                public void onResolveFailed(NsdServiceInfo serviceInfo, int errorCode) {
-                    synchronized (sResolveQueue) {
-                        sResolving = false;
-                        pumpResolveLocked();
-                    }
-                }
-
-                @Override
-                public void onServiceResolved(NsdServiceInfo resolved) {
-                    handleResolved(resolved);
-                    synchronized (sResolveQueue) {
-                        sResolving = false;
-                        pumpResolveLocked();
-                    }
-                }
-            });
-        } catch (Throwable t) {
-            sResolving = false;
-            pumpResolveLocked();
-        }
-    }
-
-    private static boolean isLocalDeviceAddress(InetAddress addr) {
-        if (addr == null) return false;
-        if (addr.isLoopbackAddress()) return true;
-        try {
-            if (NetworkInterface.getByInetAddress(addr) != null) return true;
-        } catch (Throwable ignored) {}
-        String ip = addr.getHostAddress();
-        if (ip != null && ip.contains("%")) {
-            ip = ip.substring(0, ip.indexOf('%'));
-        }
-        return ip != null && ip.equals(getLocalIpv4());
-    }
-
-    private static boolean isAllowedLocalHost(String rawHost) {
-        if (rawHost == null) return false;
-        String h = rawHost.trim();
-        if (h.startsWith("[") && h.endsWith("]") && h.length() > 2) {
-            h = h.substring(1, h.length() - 1);
-        }
-        if (h.contains("%")) {
-            h = h.substring(0, h.indexOf('%'));
-        }
-        if (h.isEmpty()) return false;
-        if ("127.0.0.1".equals(h) || "localhost".equalsIgnoreCase(h) || "::1".equals(h)) {
-            return true;
-        }
-        // Only parse numeric IPv4/IPv6 literals so crafted strings never trigger external DNS resolution
-        if (!h.matches("^[0-9a-fA-F.:]+$")) {
-            return false;
-        }
-        try {
-            return isLocalDeviceAddress(InetAddress.getByName(h));
-        } catch (Throwable ignored) {
-            return false;
-        }
-    }
-
-    private static void handleResolved(NsdServiceInfo resolved) {
-        String type = resolved.getServiceType();
-        if (type == null) type = "";
-        InetAddress addr = resolved.getHost();
-        if (!isLocalDeviceAddress(addr)) return;
-        String host = addr != null ? addr.getHostAddress() : "";
-        if (host != null && host.contains("%")) {
-            host = host.substring(0, host.indexOf('%'));
-        }
-        if (host != null && host.contains(":") && !host.startsWith("[")) {
-            // Prefer local IPv4 for adb connect/pair when link-local IPv6 scope was stripped
-            host = getLocalIpv4();
-        }
-        int port = resolved.getPort();
-        if (port <= 0) return;
-        String svcName = resolved.getServiceName() != null ? resolved.getServiceName() : "";
-
-        synchronized (AdbBootstrap.class) {
-            if (type.contains("pairing")) {
-                sDiscState.pairingHost = host != null ? host : "";
-                sDiscState.pairingPort = port;
-                sActivePairSvcName = svcName;
-            } else if (type.contains("connect")) {
-                sDiscState.connectHost = host != null ? host : "";
-                sDiscState.connectPort = port;
-                sActiveConnSvcName = svcName;
-            }
-            notifyDiscListener();
-        }
-    }
-
-    private static void notifyDiscListener() {
-        final DiscoveryListener l = sDiscListener;
-        if (l == null) return;
-        final DiscoveryState snap = getDiscoveryState();
-        sMain.post(() -> l.onDiscoveryUpdated(snap));
-    }
-
-    public static String getLocalIpv4() {
-        String best = null;
-        String fallback = null;
-        try {
-            Enumeration<NetworkInterface> ifaces = NetworkInterface.getNetworkInterfaces();
-            while (ifaces != null && ifaces.hasMoreElements()) {
-                NetworkInterface nif = ifaces.nextElement();
-                if (!nif.isUp() || nif.isLoopback()) continue;
-                String name = nif.getName() == null ? "" : nif.getName().toLowerCase();
-                if (name.startsWith("tun") || name.startsWith("utun") || name.startsWith("ppp")
-                        || name.startsWith("dummy")) continue;
-                Enumeration<InetAddress> addrs = nif.getInetAddresses();
-                while (addrs.hasMoreElements()) {
-                    InetAddress a = addrs.nextElement();
-                    if (a instanceof Inet4Address && !a.isLoopbackAddress()) {
-                        String ip = a.getHostAddress();
-                        if (name.startsWith("wlan") || name.startsWith("ap") || name.startsWith("eth")) {
-                            return ip;
-                        }
-                        if (!name.startsWith("rmnet") && !name.startsWith("ccmni")) {
-                            if (best == null) best = ip;
-                        } else if (fallback == null) {
-                            fallback = ip;
-                        }
-                    }
-                }
-            }
-        } catch (Throwable ignored) {}
-        if (best != null) return best;
-        if (fallback != null) return fallback;
-        return "127.0.0.1";
-    }
-
-    public static String buildPcAdbCommand() {
-        // Zero '$', zero backticks, zero escaped inner quotes, zero Toybox-incompatible `unzip -t`:
-        // runs identically in Bash, Zsh, sh, PowerShell, and cmd.exe across Android 11-16!
-        String stageApk="/data/local/tmp/extb_sky0458_pc_"+randomHex16()+".apk";
-        String stageJar="/data/local/tmp/extb_sky0458_pc_"+randomHex16()+".jar";
-        return "adb shell \"(umask 022; set -C; : > "+stageApk+" && : > "+stageJar+") && test ! -L "+stageApk+" && test ! -L "+stageJar+" && "
-                + "pm path com.extbridge.helper.sky0458 | grep '^package:' | cut -d: -f2 | head -n1 | xargs cat > " + stageApk + " && "
-                + "test -s " + stageApk + " && "
-                + "unzip -p " + stageApk + " assets/extbridge.jar > " + stageJar + " && "
-                + "rm -f " + stageApk + " && "
-                + "test -s " + stageJar + " && "
-                + "chmod 644 " + stageJar + " && "
-                + "timeout 6 env CLASSPATH=" + stageJar + " app_process /data/local/tmp com.extbridge.daemon.SkyBridgeDaemon --verify-helper >/dev/null 2>&1 && "
-                + "(timeout 8 env CLASSPATH=" + stageJar + " app_process /data/local/tmp com.extbridge.daemon.SkyBridgeDaemon --stop >/dev/null 2>&1 || true) && "
-                + "((pgrep -f '^app_process.*com[.]extbridge[.]daemon[.]SkyBridgeDaemon( |$)' >/dev/null 2>&1 || pgrep -f '^/system/bin/app_process.*com[.]extbridge[.]daemon[.]SkyBridgeDaemon( |$)' >/dev/null 2>&1) && (pkill -f '^app_process.*com[.]extbridge[.]daemon[.]SkyBridgeDaemon( |$)' 2>/dev/null; pkill -f '^/system/bin/app_process.*com[.]extbridge[.]daemon[.]SkyBridgeDaemon( |$)' 2>/dev/null; true) && sleep 1 && (pkill -f -l KILL '^app_process.*com[.]extbridge[.]daemon[.]SkyBridgeDaemon( |$)' 2>/dev/null; pkill -f -l KILL '^/system/bin/app_process.*com[.]extbridge[.]daemon[.]SkyBridgeDaemon( |$)' 2>/dev/null; true) || true) && "
-                + "rm -f /data/local/tmp/extbridge_sky0458.jar && "
-                + "mv -f " + stageJar + " /data/local/tmp/extbridge_sky0458.jar && "
-                + "test -s /data/local/tmp/extbridge_sky0458.jar && "
-                + "(appops set com.extbridge.helper.sky0458 SYSTEM_ALERT_WINDOW allow 2>/dev/null || true) && "
-                + "(appops set com.extbridge.helper.sky0458 RUN_ANY_IN_BACKGROUND allow 2>/dev/null || true) && "
-                + "(appops set com.extbridge.helper.sky0458 10021 allow 2>/dev/null || true) && "
-                + "(appops set com.extbridge.helper.sky0458 ACCESS_RESTRICTED_SETTINGS allow 2>/dev/null || true) && "
-                + "(pm grant com.extbridge.helper.sky0458 android.permission.POST_NOTIFICATIONS 2>/dev/null || true) && "
-                + "(dumpsys deviceidle whitelist +com.extbridge.helper.sky0458 >/dev/null 2>&1 || true) && "
-                + "(CLASSPATH=/data/local/tmp/extbridge_sky0458.jar nohup app_process /data/local/tmp com.extbridge.daemon.SkyBridgeDaemon >/data/local/tmp/extbridge_sky0458.log 2>&1 </dev/null &)\"";
-    }
-
-    private static File getPrivateAdbSocketFile(Context ctx) {
-        File sockDir = new File(ctx.getCacheDir(), "asrv");
-        if (!sockDir.exists()) {
-            sockDir.mkdirs();
-        }
-        sockDir.setReadable(false, false);
-        sockDir.setReadable(true, true);
-        sockDir.setWritable(false, false);
-        sockDir.setWritable(true, true);
-        sockDir.setExecutable(false, false);
-        sockDir.setExecutable(true, true);
-        return new File(sockDir, "a.sock");
-    }
+    public static synchronized void stopDiscoveryIfIdle(){if(DISCOVERY!=null)DISCOVERY.stopIfIdle(sPairNotifShowing);}
+    public static synchronized void stopDiscovery(){if(DISCOVERY!=null)DISCOVERY.stop();}
 
     private static void stopLocalAdbServerSync(Context appCtx) {
         if (appCtx == null) return;
         if (isNativeAdbAvailable(appCtx)) {
-            try { runAdb(appCtx, 1500, "disconnect"); } catch (Throwable ignored) {}
-            try { runAdb(appCtx, 2500, "kill-server"); } catch (Throwable ignored) {}
+            try { NativeAdbProcess.runAdb(appCtx, 1500, "disconnect"); } catch (Throwable ignored) {}
+            try { NativeAdbProcess.runAdb(appCtx, 2500, "kill-server"); } catch (Throwable ignored) {}
         }
         try {
             File sockFile = getPrivateAdbSocketFile(appCtx);
@@ -394,16 +158,12 @@ public final class AdbBootstrap {
     public static void killLocalAdbServerAsync(final Context ctx) {
         if (ctx == null) return;
         final Context appCtx = ctx.getApplicationContext();
-        new Thread(() -> stopLocalAdbServerSync(appCtx), "ExtAdbStop").start();
+        ACTIVATION.cancelAndAfterIdle(() -> stopLocalAdbServerSync(appCtx));
     }
 
     public static boolean isNativeAdbAvailable(Context ctx) {
         File f = getAdbFile(ctx);
         return f.exists() && f.canExecute();
-    }
-
-    private static File getAdbFile(Context ctx) {
-        return new File(ctx.getApplicationInfo().nativeLibraryDir, "libadb.so");
     }
 
     public static void pairAndBootstrapAsync(
@@ -415,12 +175,12 @@ public final class AdbBootstrap {
             final int connectPort,
             final ProgressListener listener) {
         final Context appCtx = ctx.getApplicationContext();
-        sExec.execute(() -> {
+        submit(Route.WIRELESS_PAIR,listener,() -> {
             try {
                 pairAndBootstrapSync(appCtx, pairHost, pairPort, pairCode, connectHost, connectPort, listener);
             } catch (Throwable t) {
-                Log.e(TAG, "pairAndBootstrap failed", t);
-                postResult(listener, false, "执行异常: " + t.getMessage());
+                Log.e(TAG,"pairAndBootstrap failed: "+t.getClass().getSimpleName());
+                postResult(listener,false,"执行异常: "+t.getClass().getSimpleName());
             }
         });
     }
@@ -431,12 +191,12 @@ public final class AdbBootstrap {
             final int connectPort,
             final ProgressListener listener) {
         final Context appCtx = ctx.getApplicationContext();
-        sExec.execute(() -> {
+        submit(Route.WIRELESS_CONNECT,listener,() -> {
             try {
                 connectAndBootstrapSync(appCtx, connectHost, connectPort, listener);
             } catch (Throwable t) {
-                Log.e(TAG, "connectAndBootstrap failed", t);
-                postResult(listener, false, "执行异常: " + t.getMessage());
+                Log.e(TAG,"connectAndBootstrap failed: "+t.getClass().getSimpleName());
+                postResult(listener,false,"执行异常: "+t.getClass().getSimpleName());
             }
         });
     }
@@ -446,30 +206,11 @@ public final class AdbBootstrap {
             final String rawInput,
             final ProgressListener listener) {
         final Context appCtx = ctx.getApplicationContext();
-        sExec.execute(() -> {
+        submit(Route.NOTIFICATION_PAIR,listener,() -> {
             DiscoveryState ds = getDiscoveryState();
-            String cleaned = rawInput == null ? "" : rawInput.trim().replace('：', ':');
-            String code = "";
-            String host = !ds.pairingHost.isEmpty() ? ds.pairingHost : getLocalIpv4();
-            int pairPort = ds.pairingPort;
-
-            String[] parts = cleaned.split("[\\s:]+");
-            if (parts.length == 1) {
-                code = parts[0];
-            } else if (parts.length == 2) {
-                // Either "CODE PORT" or "PORT CODE"
-                if (parts[0].length() == 6 && parts[1].length() != 6) {
-                    code = parts[0];
-                    pairPort = parseIntSafe(parts[1], pairPort);
-                } else {
-                    pairPort = parseIntSafe(parts[0], pairPort);
-                    code = parts[1];
-                }
-            } else if (parts.length >= 3) {
-                host = parts[0];
-                pairPort = parseIntSafe(parts[1], pairPort);
-                code = parts[2];
-            }
+            com.extbridge.helper.sky0458.model.PairingInput parsed=com.extbridge.helper.sky0458.domain.PairingInputDomain.parse(rawInput,ds.pairingHost,ds.pairingPort,getLocalIpv4());
+            String code=parsed.code,host=parsed.host;
+            int pairPort=parsed.port;
 
             if (code.isEmpty()) {
                 postResult(listener, false, "请输入 6 位配对码");
@@ -487,703 +228,59 @@ public final class AdbBootstrap {
         });
     }
 
-    private static void pairAndBootstrapSync(
-            Context appCtx,
-            String pairHost,
-            int pairPort,
-            String pairCode,
-            String connectHost,
-            int connectPort,
-            ProgressListener listener) {
-        if (!isNativeAdbAvailable(appCtx)) {
-            postResult(listener, false, "内置 ADB 模块 (libadb.so) 不可用");
-            return;
-        }
-        String pHost = (pairHost == null || pairHost.trim().isEmpty()) ? getLocalIpv4() : pairHost.trim();
-        if (!isAllowedLocalHost(pHost)) {
-            postResult(listener, false, "安全拦截：配对主机必须是本机回环或本机局域网 IP");
-            return;
-        }
-        String code = pairCode == null ? "" : pairCode.trim();
-        if (pairPort <= 0 || pairPort > 65535 || code.isEmpty()) {
-            postResult(listener, false, "请填写完整的配对端口和 6 位配对码");
-            return;
-        }
-
-        try {
-            postStep(listener, "正在启动内置 ADB 服务...");
-            CmdRes startRes = runAdb(appCtx, 10000, "start-server");
-            if (startRes.code != 0) {
-                postResult(listener, false, "ADB 服务启动失败:\n" + startRes.output);
-                return;
-            }
-
-            String pairTarget = pHost + ":" + pairPort;
-            postStep(listener, "正在与 " + pairTarget + " 配对...");
-            CmdRes pairRes = runAdb(appCtx, 15000, "pair", pairTarget, code);
-            String pOut = pairRes.output == null ? "" : pairRes.output.trim();
-            boolean pairOk = pairRes.code == 0 && !pOut.toLowerCase().contains("failed") && !pOut.toLowerCase().contains("error");
-            if (!pairOk) {
-                postResult(listener, false, "配对失败 (" + pairTarget + "):\n" + pOut
-                        + "\n提示：请确保没有关闭系统的「与设备配对」弹窗导致配对码刷新。");
-                return;
-            }
-
-            postStep(listener, "配对成功！正在等待无线调试连接端口...");
-            String cHost = (connectHost != null && !connectHost.trim().isEmpty()) ? connectHost.trim() : pHost;
-            int cPort = connectPort;
-            if (cPort <= 0) {
-                long deadline = System.currentTimeMillis() + 4500;
-                while (System.currentTimeMillis() < deadline) {
-                    DiscoveryState ds = getDiscoveryState();
-                    if (ds.connectPort > 0) {
-                        cPort = ds.connectPort;
-                        if (!ds.connectHost.isEmpty()) cHost = ds.connectHost;
-                        break;
-                    }
-                    try { Thread.sleep(250); } catch (InterruptedException ignored) { break; }
-                }
-            }
-            if (cPort <= 0) {
-                postResult(listener, true, "已成功完成设备配对！请关闭系统的配对弹窗，输入无线调试主界面显示的连接端口后点击「直接连接并启动」。");
-                return;
-            }
-            connectAndBootstrapCore(appCtx, cHost, cPort, listener, false);
-        } finally {
-            stopLocalAdbServerSync(appCtx);
-        }
+    private static com.extbridge.helper.sky0458.service.ActivationFlowService activationFlow(Context ctx) {
+        return com.extbridge.helper.sky0458.app.ActivationGraph.flow(ctx,()->{
+            DiscoveryState ds=getDiscoveryState();
+            return new com.extbridge.helper.sky0458.model.DiscoveryEndpoints(ds.pairingHost,ds.pairingPort,ds.connectHost,ds.connectPort);
+        },()->cancelPairingNotification(ctx),AdbBootstrap::requireActive);
     }
-
-    private static void connectAndBootstrapSync(
-            Context appCtx,
-            String connectHost,
-            int connectPort,
-            ProgressListener listener) {
-        if (!isNativeAdbAvailable(appCtx)) {
-            postResult(listener, false, "内置 ADB 模块 (libadb.so) 不可用");
-            return;
-        }
-        if (connectPort <= 0 || connectPort > 65535) {
-            postResult(listener, false, "请填写无线调试主页显示的端口号");
-            return;
-        }
-        try {
-            connectAndBootstrapCore(appCtx, connectHost, connectPort, listener, true);
-        } finally {
-            stopLocalAdbServerSync(appCtx);
-        }
-    }
-
-    private static void connectAndBootstrapCore(
-            Context appCtx,
-            String connectHost,
-            int connectPort,
-            ProgressListener listener,
-            boolean needStartServer) {
-        String host = (connectHost == null || connectHost.trim().isEmpty()) ? getLocalIpv4() : connectHost.trim();
-        if (!isAllowedLocalHost(host)) {
-            postResult(listener, false, "安全拦截：无线调试连接地址仅允许本机 IP");
-            return;
-        }
-        String target = host + ":" + connectPort;
-
-        postStep(listener, "正在连接无线调试 " + target + "...");
-        if (needStartServer) {
-            CmdRes startRes = runAdb(appCtx, 8000, "start-server");
-            if (startRes.code != 0) {
-                postResult(listener, false, "ADB 服务启动失败:\n" + startRes.output);
-                return;
-            }
-        }
-        CmdRes connRes = runAdb(appCtx, 12000, "connect", target);
-        String cOut = connRes.output == null ? "" : connRes.output.trim();
-        String cLow = cOut.toLowerCase();
-        boolean connOk = (cLow.contains("connected to") || cLow.contains("already connected"))
-                && !cLow.contains("failed") && !cLow.contains("cannot connect") && !cLow.contains("unable to connect");
-        if (!connOk && !"127.0.0.1".equals(host)) {
-            String fbTarget = "127.0.0.1:" + connectPort;
-            CmdRes fbRes = runAdb(appCtx, 10000, "connect", fbTarget);
-            String fbOut = fbRes.output == null ? "" : fbRes.output.trim();
-            String fbLow = fbOut.toLowerCase();
-            boolean fbOk = (fbLow.contains("connected to") || fbLow.contains("already connected"))
-                    && !fbLow.contains("failed") && !fbLow.contains("cannot connect") && !fbLow.contains("unable to connect");
-            if (fbOk) {
-                target = fbTarget;
-                connOk = true;
-            }
-        }
-        if (!connOk) {
-            postResult(listener, false, "连接无线调试失败 (" + target + "):\n" + cOut
-                    + "\n若为新设备，请先用「配对码」完成配对并确认连接端口已更新。");
-            return;
-        }
-
-        postStep(listener, "已连接！正在释放 extbridge.jar 并授权启动守护进程...");
-        String[] staged = stageBridgeJarWithSha256(appCtx);
-        String localStagePath = (staged != null) ? staged[0] : null;
-        String expectedSha = (staged != null && staged[1] != null) ? staged[1] : computeAssetJarSha256(appCtx);
-        String remoteTmp = "/data/local/tmp/extb_sky0458_" + randomHex16() + ".jar";
-        boolean pushedOk = false;
-
-        if (localStagePath != null) {
-            File stageFile = new File(localStagePath);
-            if (stageFile.isFile() && stageFile.length() > 0) {
-                // Tier 1: Direct `adb push` via SYNC protocol — completely bypasses `pm path`, `/data/app` SELinux,
-                // Xiaomi Second Space / Split APKs, and Toybox `unzip` quirks!
-                CmdRes pushRes = runAdb(appCtx, 15000, "-s", target, "push", localStagePath, remoteTmp);
-                if (pushRes.code == 0) {
-                    pushedOk = true;
-                } else {
-                    // Tier 2: Raw stdin stream into `cat > remoteTmp`
-                    CmdRes pipeRes = runAdbWithStdinFile(
-                            appCtx,
-                            15000,
-                            stageFile,
-                            "-s", target, "shell",
-                            "rm -f '" + remoteTmp + "' 2>/dev/null; umask 022; set -C; cat > '" + remoteTmp + "'");
-                    if (pipeRes.code == 0) {
-                        pushedOk = true;
-                    }
-                }
-            }
-        }
-
-        int myUserId = Math.max(0, android.os.Process.myUid() / 100000);
-        String fallbackExtract = buildMultiApkUnzipFallback(myUserId, "'" + remoteTmp + "'");
-        String bootstrapCmd = (pushedOk
-                ? ("if [ ! -f '" + remoteTmp + "' ] || [ -L '" + remoteTmp + "' ] || [ ! -s '" + remoteTmp + "' ]; then "
-                        + "rm -f '" + remoteTmp + "' 2>/dev/null; " + fallbackExtract + "; fi; ")
-                : ("rm -f '" + remoteTmp + "' 2>/dev/null; " + fallbackExtract + "; "))
-                + buildShellSwapAndLaunchScript("'" + remoteTmp + "'", expectedSha);
-
-        CmdRes shRes = runAdb(appCtx, 24000, "-s", target, "shell", bootstrapCmd);
-        if (shRes.code != 0 || shRes.output == null || !shRes.output.contains("LAUNCH_DONE")) {
-            try { runAdb(appCtx, 2000, "-s", target, "shell", "rm -f '" + remoteTmp + "' 2>/dev/null"); } catch (Throwable ignored) {}
-            postResult(listener, false, "远程 Shell 启动失败:\n" + shRes.output);
-            return;
-        }
-
-        if (isAutoCloseWifiAdbEnabled(appCtx)) {
-            try { runAdb(appCtx, 2500, "-s", target, "shell", "settings put global adb_wifi_enabled 0"); } catch (Throwable ignored) {}
-        }
-
-        awaitDaemonBinderReady(appCtx, 0, listener, "无线调试激活成功，ExtBridge 服务已就绪！");
-    }
-
-    public static boolean isAutoCloseWifiAdbEnabled(Context ctx) {
-        if (ctx == null) return false;
-        SharedPreferences sp = ctx.getApplicationContext().getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
-        return sp.getBoolean(KEY_AUTO_CLOSE_WIFI_ADB, false);
-    }
-
-    public static void setAutoCloseWifiAdbEnabled(Context ctx, boolean enabled) {
-        if (ctx == null) return;
-        SharedPreferences sp = ctx.getApplicationContext().getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
-        sp.edit().putBoolean(KEY_AUTO_CLOSE_WIFI_ADB, enabled).apply();
-    }
-
-    public static boolean isAutoRootEnabled(Context ctx) {
-        if (ctx == null) return false;
-        SharedPreferences sp = ctx.getApplicationContext().getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
-        return sp.getBoolean(KEY_AUTO_ROOT, false);
-    }
-
-    public static void setAutoRootEnabled(Context ctx, boolean enabled) {
-        if (ctx == null) return;
-        SharedPreferences sp = ctx.getApplicationContext().getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
-        sp.edit().putBoolean(KEY_AUTO_ROOT, enabled).apply();
-    }
-
-    public static boolean isAutoShizukuEnabled(Context ctx) {
-        if (ctx == null) return false;
-        SharedPreferences sp = ctx.getApplicationContext().getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
-        return sp.getBoolean(KEY_AUTO_SHIZUKU, false);
-    }
-
-    public static void setAutoShizukuEnabled(Context ctx, boolean enabled) {
-        if (ctx == null) return;
-        SharedPreferences sp = ctx.getApplicationContext().getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
-        sp.edit().putBoolean(KEY_AUTO_SHIZUKU, enabled).apply();
-    }
-
-    public static boolean hasSuBinaryHint() {
-        String[] paths = {
-                "/system/bin/su", "/system/xbin/su", "/sbin/su",
-                "/vendor/bin/su", "/debug_ramdisk/su",
-                "/data/adb/ksu/bin/su", "/data/adb/ap/bin/su"
+    private static com.extbridge.helper.sky0458.model.ActivationProgress progress(ProgressListener listener){
+        return new com.extbridge.helper.sky0458.model.ActivationProgress(){
+            public void phase(Phase p){AdbBootstrap.phase(p);}
+            public void step(String text){postStep(listener,text);}
+            public void result(boolean ok,String text){postResult(listener,ok,text);}
+            public void requireActive(){AdbBootstrap.requireActive();}
         };
-        for (String p : paths) {
-            try {
-                File f = new File(p);
-                if (f.exists()) return true;
-            } catch (Throwable ignored) {}
-        }
-        String envPath = System.getenv("PATH");
-        if (envPath != null) {
-            for (String dir : envPath.split(":")) {
-                if (dir == null || dir.isEmpty()) continue;
-                try {
-                    if (new File(dir, "su").exists()) return true;
-                } catch (Throwable ignored) {}
-            }
-        }
-        return false;
+    }
+    private static void pairAndBootstrapSync(Context ctx,String host,int port,String code,String connect,int connectPort,ProgressListener listener){
+        activationFlow(ctx).pair(host,port,code,connect,connectPort,progress(listener));
+    }
+    private static void connectAndBootstrapSync(Context ctx,String host,int port,ProgressListener listener){
+        activationFlow(ctx).connect(host,port,progress(listener));
     }
 
-    private static String computeAssetJarSha256(Context ctx) {
-        if (ctx == null) return "";
-        try (InputStream in = ctx.getAssets().open("extbridge.jar")) {
-            MessageDigest md = MessageDigest.getInstance("SHA-256");
-            byte[] buf = new byte[8192];
-            int n;
-            while ((n = in.read(buf)) > 0) {
-                md.update(buf, 0, n);
-            }
-            byte[] dig = md.digest();
-            StringBuilder hex = new StringBuilder(64);
-            for (byte b : dig) {
-                hex.append(String.format(Locale.US, "%02x", b & 0xff));
-            }
-            return hex.toString();
-        } catch (Throwable t) {
-            return "";
-        }
+    private static com.extbridge.helper.sky0458.service.ActivationPreferencesService activationPrefs(Context ctx){return ActivationGraph.preferences(ctx);}
+    public static boolean isAutoCloseWifiAdbEnabled(Context ctx){return activationPrefs(ctx).enabled(com.extbridge.helper.sky0458.model.ActivationPreferenceFlag.AUTO_CLOSE_WIFI_ADB);}
+    public static void setAutoCloseWifiAdbEnabled(Context ctx,boolean enabled){activationPrefs(ctx).set(com.extbridge.helper.sky0458.model.ActivationPreferenceFlag.AUTO_CLOSE_WIFI_ADB,enabled);}
+    public static boolean isAutoRootEnabled(Context ctx){return activationPrefs(ctx).enabled(com.extbridge.helper.sky0458.model.ActivationPreferenceFlag.AUTO_ROOT);}
+    public static void setAutoRootEnabled(Context ctx,boolean enabled){activationPrefs(ctx).set(com.extbridge.helper.sky0458.model.ActivationPreferenceFlag.AUTO_ROOT,enabled);}
+    public static boolean isAutoShizukuEnabled(Context ctx){return activationPrefs(ctx).enabled(com.extbridge.helper.sky0458.model.ActivationPreferenceFlag.AUTO_SHIZUKU);}
+    public static void setAutoShizukuEnabled(Context ctx,boolean enabled){activationPrefs(ctx).set(com.extbridge.helper.sky0458.model.ActivationPreferenceFlag.AUTO_SHIZUKU,enabled);}
+
+    public static boolean hasSuBinaryHint(){return NativeAdbProcess.hasSuBinaryHint();}
+
+    public static void rootBootstrapAsync(Context ctx,boolean markAutoRoot,ProgressListener listener) {
+        Context app=ctx.getApplicationContext();
+        submit(Route.ROOT,listener,()->activationFlow(app).root(markAutoRoot,progress(listener)));
     }
 
-    private static String randomHex16() {
-        byte[] rnd = new byte[8];
-        new SecureRandom().nextBytes(rnd);
-        StringBuilder sb = new StringBuilder(16);
-        for (byte b : rnd) {
-            sb.append(String.format(Locale.US, "%02x", b & 0xff));
-        }
-        return sb.toString();
-    }
-
-    private static String buildMultiApkUnzipFallback(int userId, String dstExpr) {
-        return "for p in $(pm path --user " + userId + " com.extbridge.helper.sky0458 2>/dev/null | sed -n 's/^package://p' | tr -d '\\r') "
-                + "$(pm path com.extbridge.helper.sky0458 2>/dev/null | sed -n 's/^package://p' | tr -d '\\r'); do "
-                + "if [ -n \"$p\" ] && [ -f \"$p\" ] && [ ! -L \"$p\" ]; then "
-                + "unzip -p \"$p\" assets/extbridge.jar > " + dstExpr + " 2>/dev/null; "
-                + "[ -s " + dstExpr + " ] && break; fi; done";
-    }
-
-    public static void rootBootstrapAsync(final Context ctx, final boolean markAutoRoot, final ProgressListener listener) {
-        final Context appCtx = ctx.getApplicationContext();
-        sExec.execute(() -> {
-            postStep(listener, "正在请求 Root (su) 权限...");
-            String[] staged = stageBridgeJarWithSha256(appCtx);
-            if (staged == null || staged[0] == null || staged[1] == null || staged[1].isEmpty()) {
-                postResult(listener, false, "无法从 APK 释放并校验 extbridge.jar");
-                return;
-            }
-            String qStage = staged[0].replace("'", "");
-            String expSha = staged[1].toLowerCase(Locale.US);
-            int myUserId = Math.max(0, android.os.Process.myUid() / 100000);
-            // Literal cryptographic-nonce path avoids environment variable wiping across `su 2000`
-            String rootTmp = "/data/local/tmp/extb_sky0458_" + randomHex16() + ".jar";
-            String shellInner = buildShellSwapAndLaunchScript("'" + rootTmp + "'", expSha);
-            String qShellInner = shellInner.replace("'", "'\\''");
-            // Root ONLY populates an O_CREAT|O_EXCL (`set -C`) temp jar verified against expSha
-            // (with automatic multi-user/multi-split `pm path` fallback when Magisk/KernelSU Mount Namespace is Isolated),
-            // chowns it 2000:2000, and transitions to uid 2000 (`u:r:shell:s0`) before running app_process!
-            String script = "UID_NOW=$(id -u 2>/dev/null || echo -1); "
-                    + "if [ \"$UID_NOW\" != \"0\" ]; then echo NO_ROOT:$UID_NOW; exit 12; fi; "
-                    + "if ! (umask 022; set -C; : > '" + rootTmp + "') 2>/dev/null || [ -L '" + rootTmp + "' ]; then "
-                    + "rm -f '" + rootTmp + "' 2>/dev/null; echo ERR_MKTEMP; exit 21; fi; "
-                    + "if [ -f '" + qStage + "' ] && [ ! -L '" + qStage + "' ] && [ -s '" + qStage + "' ]; then "
-                    + "cat '" + qStage + "' > '" + rootTmp + "' 2>/dev/null; fi; "
-                    + "SRC_SHA=$(sha256sum '" + rootTmp + "' 2>/dev/null | cut -d' ' -f1); "
-                    + "if [ \"$SRC_SHA\" != '" + expSha + "' ]; then "
-                    + buildMultiApkUnzipFallback(myUserId, "'" + rootTmp + "'") + "; "
-                    + "SRC_SHA=$(sha256sum '" + rootTmp + "' 2>/dev/null | cut -d' ' -f1); "
-                    + "fi; "
-                    + "if [ \"$SRC_SHA\" != '" + expSha + "' ] || [ \"$(dd if='" + rootTmp + "' bs=1 count=2 2>/dev/null)\" != \"PK\" ]; then "
-                    + "rm -f '" + rootTmp + "' 2>/dev/null; echo ERR_STAGE_HASH:$SRC_SHA; exit 21; fi; "
-                    + "chmod 644 '" + rootTmp + "' && chown -h 2000:2000 '" + rootTmp + "' "
-                    + "|| { rm -f '" + rootTmp + "' 2>/dev/null; echo ERR_STAGE_CHOWN; exit 21; }; "
-                    + "run_as_shell() { "
-                    + "su 2000 -c \"$1\" && return 0; rc=$?; [ \"$rc\" -ge 20 ] && [ \"$rc\" -le 29 ] && return \"$rc\"; "
-                    + "su shell -c \"$1\" 2>/dev/null && return 0; rc=$?; [ \"$rc\" -ge 20 ] && [ \"$rc\" -le 29 ] && return \"$rc\"; "
-                    + "su 2000 /system/bin/sh -c \"$1\" 2>/dev/null && return 0; rc=$?; [ \"$rc\" -ge 20 ] && [ \"$rc\" -le 29 ] && return \"$rc\"; "
-                    + "/system/bin/sh -c \"$1\"; "
-                    + "}; "
-                    + "run_as_shell '" + qShellInner + "'; RC=$?; "
-                    + "rm -f '" + rootTmp + "' 2>/dev/null; exit $RC";
-
-            CmdRes res = runSu(25000, script);
-            String out = res.output == null ? "" : res.output.trim();
-            if (res.code != 0 || !out.contains("LAUNCH_DONE")) {
-                String hint = out.contains("NO_ROOT")
-                        ? "未获取到 Root 权限（请在 Magisk / KernelSU / APatch 弹窗中允许授权，或改用无线调试/ADB激活）。"
-                        : ("Root 执行失败（设备可能未 Root 或未对 ExtBridge 授权 Root）：\n" + out);
-                postResult(listener, false, hint);
-                return;
-            }
-
-            if (markAutoRoot) {
-                setAutoRootEnabled(appCtx, true);
-            }
-            awaitDaemonBinderReady(appCtx, 1, listener, "Root 一键激活成功，ExtBridge 服务已就绪！");
-        });
-    }
-
-    public static void shizukuBootstrapAsync(final Context ctx, final boolean markAutoShizuku, final ProgressListener listener) {
-        final Context appCtx = ctx.getApplicationContext();
-        sExec.execute(() -> {
-            if (!ShizukuBootstrap.isBinderAlive()) {
-                postResult(listener, false, "未检测到运行中的 Shizuku 服务，请先启动 Shizuku（或使用内置无线调试激活）。");
-                return;
-            }
-            if (ShizukuBootstrap.isPreV11()) {
-                postResult(listener, false, "当前 Shizuku 版本过低（需 v11 及以上）。");
-                return;
-            }
-            if (!ShizukuBootstrap.isPermissionGranted()) {
-                postResult(listener, false, "尚未授予 ExtBridge 使用 Shizuku 的权限，请先点击授权按钮。");
-                return;
-            }
-
-            postStep(listener, "正在通过 Shizuku 释放 extbridge.jar 并拉起守护进程...");
-            byte[] jarBytes = null;
-            String expSha = "";
-            try (InputStream in = appCtx.getAssets().open("extbridge.jar");
-                 ByteArrayOutputStream bos = new ByteArrayOutputStream(96 * 1024)) {
-                MessageDigest md = MessageDigest.getInstance("SHA-256");
-                byte[] buf = new byte[8192];
-                int n;
-                while ((n = in.read(buf)) > 0) {
-                    md.update(buf, 0, n);
-                    bos.write(buf, 0, n);
-                }
-                jarBytes = bos.toByteArray();
-                byte[] dig = md.digest();
-                StringBuilder hex = new StringBuilder(64);
-                for (byte b : dig) {
-                    hex.append(String.format(Locale.US, "%02x", b & 0xff));
-                }
-                expSha = hex.toString();
-            } catch (Throwable t) {
-                Log.w(TAG, "Failed to read assets/extbridge.jar for Shizuku", t);
-            }
-            if (jarBytes == null || jarBytes.length < 4096 || expSha.isEmpty()) {
-                postResult(listener, false, "无法读取 APK 内置 assets/extbridge.jar");
-                return;
-            }
-
-            int myUserId = Math.max(0, android.os.Process.myUid() / 100000);
-            String tmpJar = "/data/local/tmp/extb_sky0458_" + randomHex16() + ".jar";
-            String stageCmd = "rm -f '" + tmpJar + "' 2>/dev/null; "
-                    + "if ! (umask 022; set -C; cat > '" + tmpJar + "') 2>/dev/null || [ -L '" + tmpJar + "' ] || [ ! -s '" + tmpJar + "' ]; then "
-                    + "rm -f '" + tmpJar + "' 2>/dev/null; echo ERR_SHIZUKU_STDIN; exit 21; fi; "
-                    + "chmod 644 '" + tmpJar + "' 2>/dev/null; "
-                    + "chown -h 2000:2000 '" + tmpJar + "' 2>/dev/null || true; "
-                    + "echo STAGE_OK";
-            ShizukuBootstrap.ShellResult stageRes = ShizukuBootstrap.execShell(15000, jarBytes, stageCmd);
-            boolean stdinStaged = (stageRes.code == 0 && stageRes.output.contains("STAGE_OK"));
-
-            String fallbackExtract = buildMultiApkUnzipFallback(myUserId, "'" + tmpJar + "'");
-            String ensureStaged = stdinStaged
-                    ? ("if [ ! -f '" + tmpJar + "' ] || [ -L '" + tmpJar + "' ] || [ ! -s '" + tmpJar + "' ]; then "
-                            + "rm -f '" + tmpJar + "' 2>/dev/null; " + fallbackExtract + "; fi; ")
-                    : ("rm -f '" + tmpJar + "' 2>/dev/null; " + fallbackExtract + "; ");
-
-            String shellInner = buildShellSwapAndLaunchScript("'" + tmpJar + "'", expSha);
-            String qShellInner = shellInner.replace("'", "'\\''");
-            String launchCmd = ensureStaged
-                    + "UID_NOW=$(id -u 2>/dev/null || echo 2000); "
-                    + "if [ \"$UID_NOW\" = \"0\" ]; then "
-                    + "chmod 644 '" + tmpJar + "' 2>/dev/null; chown -h 2000:2000 '" + tmpJar + "' 2>/dev/null || true; "
-                    + "run_as_shell() { "
-                    + "su 2000 -c \"$1\" && return 0; rc=$?; [ \"$rc\" -ge 20 ] && [ \"$rc\" -le 29 ] && return \"$rc\"; "
-                    + "su shell -c \"$1\" 2>/dev/null && return 0; rc=$?; [ \"$rc\" -ge 20 ] && [ \"$rc\" -le 29 ] && return \"$rc\"; "
-                    + "su 2000 /system/bin/sh -c \"$1\" 2>/dev/null && return 0; rc=$?; [ \"$rc\" -ge 20 ] && [ \"$rc\" -le 29 ] && return \"$rc\"; "
-                    + "/system/bin/sh -c \"$1\"; "
-                    + "}; "
-                    + "run_as_shell '" + qShellInner + "'; RC=$?; "
-                    + "else "
-                    + "/system/bin/sh -c '" + qShellInner + "'; RC=$?; "
-                    + "fi; "
-                    + "rm -f '" + tmpJar + "' 2>/dev/null; exit $RC";
-
-            ShizukuBootstrap.ShellResult res = ShizukuBootstrap.execShell(25000, null, launchCmd);
-            if (res.code != 0 || !res.output.contains("LAUNCH_DONE")) {
-                ShizukuBootstrap.execShell(2000, null, "rm -f '" + tmpJar + "' 2>/dev/null");
-                postResult(listener, false, "Shizuku 启动守护进程失败:\n" + res.output);
-                return;
-            }
-
-            if (markAutoShizuku) {
-                setAutoShizukuEnabled(appCtx, true);
-            }
-            awaitDaemonBinderReady(appCtx, 2, listener, "Shizuku 一键激活成功，ExtBridge 服务已就绪！");
-        });
-    }
-
-    private static String[] stageBridgeJarWithSha256(Context ctx) {
-        File outFile = new File(ctx.getFilesDir(), "extbridge_stage.jar");
-        try (InputStream in = ctx.getAssets().open("extbridge.jar");
-             OutputStream out = new FileOutputStream(outFile, false)) {
-            MessageDigest md = MessageDigest.getInstance("SHA-256");
-            byte[] buf = new byte[8192];
-            int n;
-            while ((n = in.read(buf)) > 0) {
-                md.update(buf, 0, n);
-                out.write(buf, 0, n);
-            }
-            out.flush();
-            outFile.setReadable(false, false);
-            outFile.setReadable(true, true);
-            outFile.setWritable(false, false);
-            outFile.setWritable(true, true);
-            byte[] dig = md.digest();
-            StringBuilder hex = new StringBuilder(64);
-            for (byte b : dig) {
-                hex.append(String.format(Locale.US, "%02x", b & 0xff));
-            }
-            return new String[]{outFile.getAbsolutePath(), hex.toString()};
-        } catch (Throwable t) {
-            Log.w(TAG, "stageBridgeJar failed", t);
-            return null;
-        }
-    }
-
-    private static String buildShellSwapAndLaunchScript(String tmpJarExpr, String expectedSha256) {
-        String cleanSha = (expectedSha256 == null) ? "" : expectedSha256.trim().toLowerCase(Locale.US);
-        String shaGuard = cleanSha.matches("^[0-9a-f]{64}$")
-                ? ("ACT_SHA=$(sha256sum " + tmpJarExpr + " 2>/dev/null | cut -d' ' -f1); "
-                        + "if [ \"$ACT_SHA\" != '" + cleanSha + "' ]; then "
-                        + "rm -f " + tmpJarExpr + "; echo ERR_JAR_SHA256:$ACT_SHA; exit 21; fi; ")
-                : "";
-        String postSwapShaGuard = cleanSha.matches("^[0-9a-f]{64}$")
-                ? ("FINAL_SHA=$(sha256sum /data/local/tmp/extbridge_sky0458.jar 2>/dev/null | cut -d' ' -f1); "
-                        + "if [ \"$FINAL_SHA\" != '" + cleanSha + "' ]; then "
-                        + "echo ERR_FINAL_SHA256:$FINAL_SHA; exit 22; fi; ")
-                : "";
-        String aliveExpr = "(pgrep -f '^app_process.*com[.]extbridge[.]daemon[.]SkyBridgeDaemon( |$)' >/dev/null 2>&1 || pgrep -f '^/system/bin/app_process.*com[.]extbridge[.]daemon[.]SkyBridgeDaemon( |$)' >/dev/null 2>&1)";
-        return "if [ ! -f " + tmpJarExpr + " ] || [ -L " + tmpJarExpr + " ] || [ ! -s " + tmpJarExpr + " ]; then "
-                + "rm -f " + tmpJarExpr + "; echo ERR_STAGE_EMPTY; exit 21; fi; "
-                + "if [ \"$(dd if=" + tmpJarExpr + " bs=1 count=2 2>/dev/null)\" != \"PK\" ]; then "
-                + "rm -f " + tmpJarExpr + "; echo ERR_STAGE_NOT_ZIP; exit 21; fi; "
-                + shaGuard
-                + "chmod 644 " + tmpJarExpr + " || { rm -f " + tmpJarExpr + "; echo ERR_CHMOD_JAR; exit 21; }; "
-                + "if ! timeout 6 env CLASSPATH=" + tmpJarExpr + " /system/bin/app_process /data/local/tmp com.extbridge.daemon.SkyBridgeDaemon --verify-helper >/dev/null 2>&1; then "
-                + "rm -f " + tmpJarExpr + "; echo ERR_UNTRUSTED_FORK_HELPER; exit 24; fi; "
-                + "(CLASSPATH=" + tmpJarExpr + " /system/bin/app_process /data/local/tmp com.extbridge.daemon.SkyBridgeDaemon --stop >/dev/null 2>&1 || true); "
-                + "if " + aliveExpr + "; then "
-                + "(pkill -f '^app_process.*com[.]extbridge[.]daemon[.]SkyBridgeDaemon( |$)' 2>/dev/null; pkill -f '^/system/bin/app_process.*com[.]extbridge[.]daemon[.]SkyBridgeDaemon( |$)' 2>/dev/null; true); "
-                + "sleep 1.0; "
-                + "(pkill -f -l KILL '^app_process.*com[.]extbridge[.]daemon[.]SkyBridgeDaemon( |$)' 2>/dev/null; pkill -f -l KILL '^/system/bin/app_process.*com[.]extbridge[.]daemon[.]SkyBridgeDaemon( |$)' 2>/dev/null; true); fi; "
-                + "rm -f /data/local/tmp/extbridge_sky0458.jar; "
-                + "if ! mv -f " + tmpJarExpr + " /data/local/tmp/extbridge_sky0458.jar || [ -L /data/local/tmp/extbridge_sky0458.jar ] || [ ! -s /data/local/tmp/extbridge_sky0458.jar ]; then "
-                + "rm -f " + tmpJarExpr + "; echo ERR_SWAP_JAR; exit 22; fi; "
-                + postSwapShaGuard
-                + "chown -h 2000:2000 /data/local/tmp/extbridge_sky0458.jar 2>/dev/null; "
-                + "LOG_DST=/dev/null; "
-                + "rm -f /data/local/tmp/extbridge_sky0458.log 2>/dev/null; "
-                + "if (umask 022; set -C; : > /data/local/tmp/extbridge_sky0458.log) 2>/dev/null && [ -f /data/local/tmp/extbridge_sky0458.log ] && [ ! -L /data/local/tmp/extbridge_sky0458.log ]; then "
-                + "chown -h 2000:2000 /data/local/tmp/extbridge_sky0458.log 2>/dev/null; LOG_DST=/data/local/tmp/extbridge_sky0458.log; fi; "
-                + "appops set com.extbridge.helper.sky0458 SYSTEM_ALERT_WINDOW allow 2>/dev/null; "
-                + "appops set com.extbridge.helper.sky0458 POST_NOTIFICATION allow 2>/dev/null; "
-                + "appops set com.extbridge.helper.sky0458 RUN_ANY_IN_BACKGROUND allow 2>/dev/null; "
-                + "appops set com.extbridge.helper.sky0458 10021 allow 2>/dev/null; "
-                + "appops set com.extbridge.helper.sky0458 ACCESS_RESTRICTED_SETTINGS allow 2>/dev/null; "
-                + "pm grant com.extbridge.helper.sky0458 android.permission.POST_NOTIFICATIONS 2>/dev/null; "
-                + "dumpsys deviceidle whitelist +com.extbridge.helper.sky0458 >/dev/null 2>&1; "
-                + "CUR_CTX=$(id -Z 2>/dev/null || echo ''); "
-                + "case \"$CUR_CTX\" in "
-                + "*:shell:*) "
-                + "(CLASSPATH=/data/local/tmp/extbridge_sky0458.jar setsid /system/bin/app_process /data/local/tmp com.extbridge.daemon.SkyBridgeDaemon </dev/null >>\"$LOG_DST\" 2>&1 &); sleep 0.5 ;; "
-                + "*) "
-                + "(CLASSPATH=/data/local/tmp/extbridge_sky0458.jar setsid runcon u:r:shell:s0 /system/bin/app_process /data/local/tmp com.extbridge.daemon.SkyBridgeDaemon </dev/null >>\"$LOG_DST\" 2>&1 &); sleep 0.5; "
-                + "if ! " + aliveExpr + "; then "
-                + "(CLASSPATH=/data/local/tmp/extbridge_sky0458.jar setsid /system/bin/app_process /data/local/tmp com.extbridge.daemon.SkyBridgeDaemon </dev/null >>\"$LOG_DST\" 2>&1 &); sleep 0.5; fi ;; "
-                + "esac; "
-                + "if ! " + aliveExpr + "; then "
-                + "(CLASSPATH=/data/local/tmp/extbridge_sky0458.jar nohup app_process /data/local/tmp com.extbridge.daemon.SkyBridgeDaemon </dev/null >>\"$LOG_DST\" 2>&1 &); sleep 0.6; fi; "
-                + "if " + aliveExpr + "; then echo LAUNCH_DONE; else echo ERR_DAEMON_DIED; [ \"$LOG_DST\" != \"/dev/null\" ] && cat \"$LOG_DST\" 2>/dev/null; exit 24; fi";
+    public static void shizukuBootstrapAsync(Context ctx,boolean markAutoShizuku,ProgressListener listener) {
+        Context app=ctx.getApplicationContext();
+        submit(Route.SHIZUKU,listener,()->activationFlow(app).shizuku(markAutoShizuku,progress(listener)));
     }
 
     public static String buildDaemonBootstrapScript(String stagedJarPath) {
         return buildDaemonBootstrapScript(stagedJarPath, "");
     }
 
-    public static String buildDaemonBootstrapScript(String stagedJarPath, String expectedSha256) {
-        int myUserId = Math.max(0, android.os.Process.myUid() / 100000);
-        String tmpPath = "/data/local/tmp/extb_sky0458_" + randomHex16() + ".jar";
-        String extractLogic;
-        if (stagedJarPath != null && !stagedJarPath.isEmpty()) {
-            String qStage = stagedJarPath.replace("'", "");
-            extractLogic = "if [ -f '" + qStage + "' ] && [ ! -L '" + qStage + "' ] && [ -s '" + qStage + "' ]; then cat '" + qStage + "' > '" + tmpPath + "'; "
-                    + "else " + buildMultiApkUnzipFallback(myUserId, "'" + tmpPath + "'") + "; fi";
-        } else {
-            extractLogic = buildMultiApkUnzipFallback(myUserId, "'" + tmpPath + "'");
-        }
-        // Fail-closed BEFORE stopping any running daemon or touching /data/local/tmp/extbridge_sky0458.jar
-        return "if ! (umask 022; set -C; : > '" + tmpPath + "') 2>/dev/null || [ -L '" + tmpPath + "' ]; then "
-                + "rm -f '" + tmpPath + "' 2>/dev/null; echo ERR_TMP_SYMLINK; exit 21; fi; "
-                + extractLogic + "; "
-                + buildShellSwapAndLaunchScript("'" + tmpPath + "'", expectedSha256);
-    }
-
-    private static void awaitDaemonBinderReady(Context appCtx, int diagSource, ProgressListener listener, String successMsg) {
-        postStep(listener, "守护进程已拉起，正在验证 Binder 连接...");
-        long deadline = System.currentTimeMillis() + 12000;
-        while (System.currentTimeMillis() < deadline) {
-            BridgeClient.requestBinder(appCtx);
-            if (BridgeClient.getStatus().connected) {
-                cancelPairingNotification(appCtx);
-                postResult(listener, true, successMsg);
-                return;
-            }
-            try { Thread.sleep(250); } catch (InterruptedException ignored) { break; }
-        }
-        String tailDiag = "";
-        if (diagSource == 1) {
-            CmdRes diag = runSu(3000, "tail -n 8 /data/local/tmp/extbridge_sky0458.log 2>/dev/null");
-            if (diag.output != null && !diag.output.trim().isEmpty()) {
-                tailDiag = "\n日志摘要:\n" + diag.output.trim();
-            }
-        } else if (diagSource == 2) {
-            ShizukuBootstrap.ShellResult diag = ShizukuBootstrap.execShell(3000, null, "tail -n 8 /data/local/tmp/extbridge_sky0458.log 2>/dev/null");
-            if (!diag.output.isEmpty()) {
-                tailDiag = "\n日志摘要:\n" + diag.output;
-            }
-        }
-        postResult(listener, false, "守护进程命令已下发，但暂未收到 Binder 握手，请稍等几秒或查看 /data/local/tmp/extbridge_sky0458.log" + tailDiag);
-    }
-
-    private static CmdRes runSu(long timeoutMs, String shellCmd) {
-        Process p = null;
-        try {
-            p = new ProcessBuilder("su", "-c", shellCmd).redirectErrorStream(true).start();
-            try {
-                p.getOutputStream().close();
-            } catch (Throwable ignored) {}
-            final StringBuilder sb = new StringBuilder();
-            final Process proc = p;
-            Thread reader = new Thread(() -> {
-                try (BufferedReader br = new BufferedReader(new InputStreamReader(proc.getInputStream()))) {
-                    String line;
-                    while ((line = br.readLine()) != null) {
-                        if (sb.length() < 8192) {
-                            if (sb.length() > 0) sb.append('\n');
-                            sb.append(line);
-                        }
-                    }
-                } catch (Throwable ignored) {}
-            });
-            reader.start();
-
-            boolean finished = p.waitFor(timeoutMs, TimeUnit.MILLISECONDS);
-            if (!finished) {
-                p.destroyForcibly();
-                reader.join(500);
-                return new CmdRes(-1, "Root 命令执行超时 (" + timeoutMs + "ms)\n" + sb);
-            }
-            reader.join(1000);
-            return new CmdRes(p.exitValue(), sb.toString());
-        } catch (Throwable t) {
-            if (p != null) try { p.destroyForcibly(); } catch (Throwable ignored) {}
-            return new CmdRes(-1, "未找到 su 或无 Root 权限: " + t.getMessage());
-        }
-    }
-
-    private static final class CmdRes {
-        final int code;
-        final String output;
-        CmdRes(int code, String output) {
-            this.code = code;
-            this.output = output;
-        }
-    }
-
-    private static CmdRes runAdb(Context ctx, long timeoutMs, String... args) {
-        return runAdbWithStdinFile(ctx, timeoutMs, null, args);
-    }
-
-    private static CmdRes runAdbWithStdinFile(Context ctx, long timeoutMs, File stdinFile, String... args) {
-        Process p = null;
-        try {
-            File adbBin = getAdbFile(ctx);
-            File homeDir = new File(ctx.getFilesDir(), "adb_home");
-            File dotAndroid = new File(homeDir, ".android");
-            File tmpDir = new File(ctx.getCacheDir(), "adb_tmp");
-            if (!dotAndroid.exists()) dotAndroid.mkdirs();
-            if (!tmpDir.exists()) tmpDir.mkdirs();
-
-            String[] cmd = new String[args.length + 1];
-            cmd[0] = adbBin.getAbsolutePath();
-            System.arraycopy(args, 0, cmd, 1, args.length);
-
-            ProcessBuilder pb = new ProcessBuilder(cmd);
-            pb.directory(homeDir);
-            pb.redirectErrorStream(true);
-            File sockFile = getPrivateAdbSocketFile(ctx);
-            Map<String, String> env = new HashMap<>(pb.environment());
-            env.put("HOME", homeDir.getAbsolutePath());
-            env.put("ANDROID_USER_HOME", dotAndroid.getAbsolutePath());
-            env.put("ANDROID_SDK_HOME", homeDir.getAbsolutePath());
-            env.put("TMPDIR", tmpDir.getAbsolutePath());
-            env.remove("ANDROID_ADB_SERVER_PORT");
-            env.put("ADB_SERVER_SOCKET", "localfilesystem:" + sockFile.getAbsolutePath());
-            env.put("ADB_MDNS", "0");
-            env.put("ADB_MDNS_OPENSCREEN", "0");
-            pb.environment().clear();
-            pb.environment().putAll(env);
-
-            p = pb.start();
-            final StringBuilder sb = new StringBuilder();
-            final Process proc = p;
-            if (stdinFile != null && stdinFile.isFile()) {
-                Thread writer = new Thread(() -> {
-                    try (InputStream fis = new FileInputStream(stdinFile);
-                         OutputStream pos = proc.getOutputStream()) {
-                        byte[] buf = new byte[8192];
-                        int n;
-                        while ((n = fis.read(buf)) > 0) {
-                            pos.write(buf, 0, n);
-                        }
-                        pos.flush();
-                    } catch (Throwable ignored) {}
-                }, "ExtAdbStdin");
-                writer.start();
-            } else {
-                try {
-                    p.getOutputStream().close();
-                } catch (Throwable ignored) {}
-            }
-            Thread reader = new Thread(() -> {
-                try (BufferedReader br = new BufferedReader(new InputStreamReader(proc.getInputStream()))) {
-                    String line;
-                    while ((line = br.readLine()) != null) {
-                        if (sb.length() < 8192) {
-                            if (sb.length() > 0) sb.append('\n');
-                            sb.append(line);
-                        }
-                    }
-                } catch (Throwable ignored) {}
-            });
-            reader.start();
-
-            boolean finished = p.waitFor(timeoutMs, TimeUnit.MILLISECONDS);
-            if (!finished) {
-                p.destroyForcibly();
-                reader.join(500);
-                return new CmdRes(-1, "命令执行超时 (" + timeoutMs + "ms)\n" + sb);
-            }
-            reader.join(1000);
-            return new CmdRes(p.exitValue(), sb.toString());
-        } catch (Throwable t) {
-            if (p != null) try { p.destroyForcibly(); } catch (Throwable ignored) {}
-            return new CmdRes(-1, "执行出错: " + t.getMessage());
-        }
+    public static String buildDaemonBootstrapScript(String stagedJarPath,String expectedSha256){
+        return BootstrapCommands.buildDaemonBootstrapScript(stagedJarPath,expectedSha256,Math.max(0,android.os.Process.myUid()/100000));
     }
 
     public static void showPairingNotification(Context ctx, String statusText) {
         sPairNotifShowing = true;
-        if (sNsd == null && ctx != null) {
-            startDiscovery(ctx.getApplicationContext(), sDiscListener);
+        if ((DISCOVERY==null||!DISCOVERY.started()) && ctx!=null) {
+            startDiscovery(ctx.getApplicationContext(), null);
         }
         NotificationManager nm = (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
         if (nm == null) return;
@@ -1242,11 +339,14 @@ public final class AdbBootstrap {
     }
 
     private static void postStep(final ProgressListener l, final String msg) {
-        if (l != null) sMain.post(() -> l.onStep(msg));
+        ActivationRunService.Attempt attempt=ATTEMPT.get();
+        if(l!=null)sMain.post(()->{if(attempt==null||attempt.canNotify())l.onStep(msg);});
     }
 
     private static void postResult(final ProgressListener l, final boolean ok, final String msg) {
-        if (l != null) sMain.post(() -> l.onResult(ok, msg));
+        ActivationRunService.Attempt attempt=ATTEMPT.get();
+        if(attempt!=null&&attempt.active())attempt.phase(ok?Phase.CONNECTED:Phase.FAILED);
+        if(l!=null)sMain.post(()->{if(attempt==null||attempt.canNotify())l.onResult(ok,msg);});
     }
 
     private static int parseIntSafe(String s, int def) {

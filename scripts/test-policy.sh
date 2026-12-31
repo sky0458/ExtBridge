@@ -17,4 +17,19 @@ javac --release 11 -encoding UTF-8 -cp "$out" -d "$out" \
     "$helper/domain/LegacyPollDomain.java" "$helper/service/LegacyPollService.java" \
     "$helper/model/MirrorOptions.java" "$helper/domain/MirrorPreferencesDomain.java" "$helper/repo/MirrorPreferencesRepository.java" "$helper/service/MirrorPreferencesService.java" tests/LegacyRulesTest.java
 java -cp "$out" LegacyRulesTest
+javac --release 11 -encoding UTF-8 -cp "$out" -d "$out" \
+    "$helper/model/ActivationState.java" "$helper/model/PairingInput.java" "$helper/model/LegacyStatusRecord.java" \
+    "$helper/domain/ActivationAttemptDomain.java" "$helper/domain/PairingInputDomain.java" "$helper/domain/LocalActivationDomain.java" \
+    "$helper/service/ActivationRunService.java" "$helper/service/LocalActivationService.java" "$helper/repo/LocalAddressesRepository.java" \
+    "$helper/repo/manager/activation/BootstrapCommands.java" "$helper/repo/manager/OwnedConnection.java" "$helper/repo/manager/LegacyStatusCodec.java"
+javac --release 11 -encoding UTF-8 -cp "$out" -d "$out" \
+    "$helper/model/DiscoveryEndpoints.java" "$helper/repo/DiscoveryRepository.java" "$helper/domain/DiscoveryDomain.java" "$helper/service/DiscoveryService.java" \
+    "$helper/model/ActivationPreferenceFlag.java" "$helper/repo/ActivationPreferences.java" "$helper/domain/ActivationPreferencesDomain.java" "$helper/service/ActivationPreferencesService.java" tests/ActivationIpcTest.java
+java -cp "$out" ActivationIpcTest
+javac --release 11 -encoding UTF-8 -cp "$out" -d "$out" \
+    "$helper/model/ArtifactBytes.java" "$helper/model/DiscoveryEndpoints.java" "$helper/model/ActivationProgress.java" "$helper/model/ActivationCommandResult.java" \
+    "$helper/repo/WirelessActivationRepository.java" "$helper/repo/PrivilegedActivationRepository.java" \
+    "$helper/domain/WirelessActivationDomain.java" "$helper/domain/PrivilegedActivationDomain.java" "$helper/service/ActivationFlowService.java" tests/ActivationFlowTest.java
+java -cp "$out" ActivationFlowTest
 python3 scripts/check-architecture.py
+python3 scripts/audit-full-architecture.py

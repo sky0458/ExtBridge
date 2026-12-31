@@ -5,7 +5,7 @@
 ## 工程与分层
 - 一份 APK（原 `:helper`）、一份内嵌 daemon dex JAR；保持既有 Java/Kotlin/Compose，daemon/common Java 11 compatible，API 30+，SDK 37.0/JDK21/固定 Gradle，以构建脚本为准。
 - 业务调用 **Controller → Service → Domain → Repo**；同级跨独立业务组件、跨层、反向依赖禁止。Controller 接 Android 生命周期、窗口、Binder 和输入；Service 编排事务/取消；Domain 保持纯 JVM 并使用 Repo 契约；Repo 实现 Android 适配、文件、IPC。Model/Protocol 只承载值；app 只组装依赖。
-- 新代码与已迁移部分必须通过 `scripts/test-policy.sh` 的层级门禁（含负例）。旧大型组件是明确的迁移债务，不能用其存量作为新增跨层依赖理由；未完成全量依赖迁移时不得声称“完全四层达标”。
+- 新代码与已迁移部分必须通过 `scripts/test-policy.sh` 的层级门禁（含负例）。旧大型组件是明确的迁移债务，不能用其存量作为新增跨层依赖理由；未完成全量依赖迁移时不得声称“完全四层达标”。`scripts/audit-full-architecture.py` 逐仓枚举 shipped Java/Kotlin 源码和可静态识别的依赖；`--require-full` 对未归层、禁止依赖非零退出，不作存量白名单。常规增量 CI 报告债务而不宣称完整门禁通过；实际全量迁移后必须启用严格模式，另验证同级组件、字节码和反射依赖。
 - 保持现有 36 Binder transaction code 10–44、99 的原始字段、optional tail、flags、权限/错误行为；v2 独立协商，epoch/generation 无效时拒绝，不回退到非授权目标。旧兼容行为差异单独记录与验收。
 - 本地 display、发现候选、当前活动 lease、传输连通、能力及真实画面分别表示。Presentation category 不代表物理/HDMI/DeX/全局输入权限。排除 default、本 Activity display、自有 VD 与未确认 ownership；不因 type=virtual 全部排除他人 Presentation。生命周期先注册监听再快照，移除后 generation 作废，release 前清除旧手势，刷新率单变更不引发几何重建。
 - 独立 fork appId、包名/authority、 socket、进程、运行文件和标识一致。签名公钥指纹必须由批准的 fork 证书显式配置，错误或空 pin 不激活特权 daemon；不接受官方证书、不读取官方私有文件、不得混用两个控制器。CI 只做无签名验证，禁止自动发布或安装到真实设备。
