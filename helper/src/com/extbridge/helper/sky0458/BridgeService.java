@@ -612,6 +612,17 @@ public class BridgeService extends Service {
                 if(mHandler!=null)mHandler.post(()->{if(enter)enterSidePointerCapture();else exitSidePointerCapture();});
             }
         });
+        com.extbridge.helper.sky0458.controller.MirrorWingEntry.publish(new com.extbridge.helper.sky0458.model.MirrorWingSource<Canvas>(){
+            public com.extbridge.helper.sky0458.model.MirrorWingState state(){
+                return new com.extbridge.helper.sky0458.model.MirrorWingState(
+                    new com.extbridge.helper.sky0458.model.MirrorWingState.Wing(mMirLeftRoot!=null,mSideLeftX,mSideLeftY,mSideLeftW,mSideLeftH),
+                    new com.extbridge.helper.sky0458.model.MirrorWingState.Wing(mMirRightRoot!=null,mSideRightX,mSideRightY,mSideRightW,mSideRightH),
+                    mSidePhysW,mSidePhysH,mSideAttachedVdId,mSideModeAttached);
+            }
+            public boolean draw(Canvas canvas,boolean right,int ww,int wh,int dw,int dh){
+                return com.extbridge.helper.sky0458.controller.components.MirrorWingRenderer.draw(canvas,right?mMirRightRoot:mMirLeftRoot,ww,wh,dw,dh);
+            }
+        });
         mDockAutoHide = mirrorPrefs(this).dock();
         mHandler = new Handler(Looper.getMainLooper());
         mNm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
@@ -670,6 +681,7 @@ public class BridgeService extends Service {
         mDestroyed = true;
         sInstance = null;
         com.extbridge.helper.sky0458.controller.BridgeRuntimeEntry.publish(null);
+        com.extbridge.helper.sky0458.controller.MirrorWingEntry.publish(null);
         NavAssistService.setOnStateChanged(null);
         if (mDm != null) {
             try { mDm.unregisterDisplayListener(mDisplayListener); } catch (Throwable ignored) {}
@@ -5614,42 +5626,9 @@ public class BridgeService extends Service {
 
     // ---- Live Mirror Sidebar Reflection & Touch Control API (used by SideControlActivity) ----
 
-    public static int[] getMirrorWingMeta(int wingSlot) {
-        BridgeService svc = sInstance;
-        if (svc == null || svc.mSideAttachedVdId <= 0) return null;
-        boolean hasDual = (svc.mMirLeftRoot != null && svc.mMirRightRoot != null
-                && svc.mSideLeftW > 0 && svc.mSideRightW > 0);
-        boolean useRight = (wingSlot == 1 && svc.mMirRightRoot != null && svc.mSideRightW > 0);
-        int wx = useRight ? svc.mSideRightX : svc.mSideLeftX;
-        int wy = useRight ? svc.mSideRightY : svc.mSideLeftY;
-        int ww = useRight ? svc.mSideRightW : svc.mSideLeftW;
-        int wh = useRight ? svc.mSideRightH : svc.mSideLeftH;
-        if (ww <= 0 || wh <= 0) return null;
-        return new int[]{
-                wx, wy, ww, wh,
-                svc.mSidePhysW, svc.mSidePhysH,
-                svc.mSideAttachedVdId, hasDual ? 1 : 0,
-                svc.mSideModeAttached
-        };
-    }
+    public static int[] getMirrorWingMeta(int wingSlot) { return com.extbridge.helper.sky0458.controller.MirrorWingEntry.meta(wingSlot); }
 
-    public static boolean renderMirrorWingToCanvas(Canvas canvas, int dstW, int dstH, int wingSlot) {
-        BridgeService svc = sInstance;
-        if (svc == null || canvas == null || dstW <= 0 || dstH <= 0) return false;
-        boolean useRight = (wingSlot == 1 && svc.mMirRightRoot != null && svc.mSideRightW > 0);
-        LinearLayout root = useRight ? svc.mMirRightRoot : svc.mMirLeftRoot;
-        int ww = useRight ? svc.mSideRightW : svc.mSideLeftW;
-        int wh = useRight ? svc.mSideRightH : svc.mSideLeftH;
-        if (root == null || ww <= 0 || wh <= 0) return false;
-        int save = canvas.save();
-        try {
-            canvas.scale(dstW / (float) ww, dstH / (float) wh);
-            root.draw(canvas);
-            return true;
-        } finally {
-            canvas.restoreToCount(save);
-        }
-    }
+    public static boolean renderMirrorWingToCanvas(Canvas canvas, int dstW, int dstH, int wingSlot) { return com.extbridge.helper.sky0458.controller.MirrorWingEntry.render(canvas,dstW,dstH,wingSlot); }
 
     // ---- Physical Mouse Edge-Crossing Sensor & Pointer Capture on Display 0 ----
 

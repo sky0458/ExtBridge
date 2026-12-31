@@ -35,6 +35,13 @@ public final class HelperApplication extends Application {
             new com.extbridge.helper.sky0458.repo.manager.AndroidDockControlRepository(runtime::runningHooks,
                 ctx->MirrorPreferencesGraph.create(ctx).dock(),(ctx,enabled)->MirrorPreferencesGraph.create(ctx).dock(enabled))));
         com.extbridge.helper.sky0458.controller.DockControlEntry.install(dock);
+        MirrorSideService<android.graphics.Canvas,Context> wing=new MirrorSideService<>(new com.extbridge.helper.sky0458.domain.MirrorSideDomain<>(
+            new com.extbridge.helper.sky0458.repo.manager.AndroidMirrorSideRepository(
+                ctx->new com.extbridge.helper.sky0458.model.MirrorSideTheme(MirrorPreferencesGraph.create(ctx).theme(),MirrorPreferencesGraph.create(ctx).customBg()),
+                ()->client.readStatus(new com.extbridge.helper.sky0458.model.LegacyStatusRecord()).mirrorSideMode,
+                client::setMirrorSideMode,client::setMirrorMode,runtime::refresh,client::sendSideTouch)));
+        com.extbridge.helper.sky0458.controller.MirrorWingEntry.install(wing);
+        com.extbridge.helper.sky0458.controller.SideControlEntry.install(wing);
         com.extbridge.helper.sky0458.controller.ControlReceiverEntry.install(new ControlCommandService<>(
             new com.extbridge.helper.sky0458.domain.ControlCommandDomain<>(
                 new com.extbridge.helper.sky0458.repo.manager.AndroidControlCommandRepository(BridgeClient.BINDER_DESC,runtime::stopping,
