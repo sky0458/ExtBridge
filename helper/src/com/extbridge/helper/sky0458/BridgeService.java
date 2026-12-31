@@ -1,5 +1,7 @@
 package com.extbridge.helper.sky0458;
 
+import com.extbridge.helper.sky0458.controller.components.*;
+
 import android.animation.ValueAnimator;
 import android.app.ActivityManager;
 import android.app.ActivityOptions;
@@ -556,12 +558,12 @@ public class BridgeService extends Service {
     public static boolean isDockAutoHideEnabled(Context ctx) {
         if (sInstance != null) return sInstance.mDockAutoHide;
         if (ctx == null) return true;
-        return ctx.getSharedPreferences(PREF_NAME, MODE_PRIVATE).getBoolean(PREF_DOCK_AUTO_HIDE, true);
+        return mirrorPrefs(ctx).dock();
     }
 
     public static void setDockAutoHideEnabled(Context ctx, boolean enabled) {
         if (ctx != null) {
-            ctx.getSharedPreferences(PREF_NAME, MODE_PRIVATE).edit().putBoolean(PREF_DOCK_AUTO_HIDE, enabled).apply();
+            mirrorPrefs(ctx).dock(enabled);
         }
         BridgeService svc = sInstance;
         if (svc == null) return;
@@ -689,7 +691,7 @@ public class BridgeService extends Service {
     public void onCreate() {
         super.onCreate();
         sInstance = this;
-        mDockAutoHide = getSharedPreferences(PREF_NAME, MODE_PRIVATE).getBoolean(PREF_DOCK_AUTO_HIDE, true);
+        mDockAutoHide = mirrorPrefs(this).dock();
         mHandler = new Handler(Looper.getMainLooper());
         mNm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
         mDm = (DisplayManager) getSystemService(DISPLAY_SERVICE);
@@ -4555,499 +4557,51 @@ public class BridgeService extends Service {
         return tv;
     }
 
-    private static class QuickTile {
-        final LinearLayout root;
-        final LinearLayout box;
-        final View leftBtn;
-        final View rightBtn;
-        final View splitSep;
-        final MiniIconView icon;
-        final TextView arrow;
-        final TextView label;
-        final boolean hasArrow;
-        final Context ctx;
-        boolean active = false;
 
-        QuickTile(Context ctx, int iconKind, String initialLabel, boolean hasArrow,
-                  Runnable onToggle, Runnable onMore) {
-            this.ctx = ctx;
-            this.hasArrow = hasArrow;
 
-            root = new LinearLayout(ctx);
-            root.setOrientation(LinearLayout.VERTICAL);
-            root.setGravity(Gravity.CENTER_HORIZONTAL);
 
-            box = new LinearLayout(ctx);
-            box.setOrientation(LinearLayout.HORIZONTAL);
-            box.setGravity(Gravity.CENTER_VERTICAL);
-            LinearLayout.LayoutParams boxLp = new LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT, dp(ctx, 44));
-            boxLp.bottomMargin = dp(ctx, 5);
-            root.addView(box, boxLp);
 
-            LinearLayout leftWrap = new LinearLayout(ctx);
-            leftWrap.setGravity(Gravity.CENTER);
-            leftWrap.setOnClickListener(v -> { if (onToggle != null) onToggle.run(); });
-            icon = new MiniIconView(ctx, iconKind, Color.WHITE);
-            leftWrap.addView(icon, new LinearLayout.LayoutParams(dp(ctx, 18), dp(ctx, 18)));
-            box.addView(leftWrap, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f));
-            leftBtn = leftWrap;
 
-            if (hasArrow) {
-                splitSep = new View(ctx);
-                splitSep.setBackgroundColor(0x28FFFFFF);
-                box.addView(splitSep, new LinearLayout.LayoutParams(1, LinearLayout.LayoutParams.MATCH_PARENT));
 
-                TextView arr = new TextView(ctx);
-                arr.setText("›");
-                arr.setTextColor(Color.WHITE);
-                arr.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f);
-                arr.setGravity(Gravity.CENTER);
-                arr.setOnClickListener(v -> { if (onMore != null) onMore.run(); });
-                box.addView(arr, new LinearLayout.LayoutParams(dp(ctx, 32), LinearLayout.LayoutParams.MATCH_PARENT));
-                arrow = arr;
-                rightBtn = arr;
-            } else {
-                splitSep = null;
-                arrow = null;
-                rightBtn = null;
-            }
 
-            label = new TextView(ctx);
-            label.setText(initialLabel);
-            label.setTextColor(0xFFE2E8F0);
-            label.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
-            label.setGravity(Gravity.CENTER);
-            label.setSingleLine(true);
-            label.setEllipsize(TextUtils.TruncateAt.END);
-            root.addView(label, new LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
 
-            setActive(false, initialLabel);
-        }
-
-        private final GradientDrawable bg = new GradientDrawable();
-        private boolean bgInit = false;
-
-        void setActive(boolean on, String caption) {
-            if (caption != null) label.setText(caption);
-            if (bgInit && on == active) return;
-            active = on;
-            bgInit = true;
-
-            bg.setColor(on ? HyperUi.HYPER_BLUE : HyperUi.TILE_INACTIVE);
-            bg.setCornerRadius(dp(ctx, 14));
-            bg.setStroke(1, on ? 0x48FFFFFF : 0x1AFFFFFF);
-            box.setBackground(bg);
-
-            int fg = Color.WHITE;
-            icon.setTint(fg);
-            if (arrow != null) arrow.setTextColor(fg);
-            if (splitSep != null) splitSep.setBackgroundColor(on ? 0x38FFFFFF : 0x22FFFFFF);
-        }
+    private static com.extbridge.helper.sky0458.service.MirrorPreferencesService mirrorPrefs(Context ctx) {
+        return com.extbridge.helper.sky0458.app.MirrorPreferencesGraph.create(ctx);
     }
 
-    private static class MiniIconView extends View {
-        static final int KIND_WIFI = 1;
-        static final int KIND_BT = 2;
-        static final int KIND_VOLUME = 3;
-        static final int KIND_AIRPLANE = 4;
-        static final int KIND_BATTERY_SAVER = 5;
-        static final int KIND_DISPLAY_SWITCH = 6;
-        static final int KIND_TOUCHPAD = 7;
-
-        private final int mKind;
-        private final Paint mP = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final RectF mArcRect = new RectF();
-        private final Path mPath = new Path();
-        private int mColor;
-        private int mVolLevel = 2; // 0=mute, 1=low, 2=high
-        private boolean mActiveState = true;
-
-        MiniIconView(Context ctx, int kind, int color) {
-            super(ctx);
-            mKind = kind;
-            mColor = color;
-        }
-
-        void setTint(int c) {
-            if (mColor != c) { mColor = c; invalidate(); }
-        }
-
-        void setVolumeLevel(int lvl) {
-            if (mVolLevel != lvl) { mVolLevel = lvl; invalidate(); }
-        }
-
-        void setActiveState(boolean a) {
-            if (mActiveState != a) { mActiveState = a; invalidate(); }
-        }
-
-        @Override
-        protected void onDraw(Canvas c) {
-            float w = getWidth() - getPaddingLeft() - getPaddingRight();
-            float h = getHeight() - getPaddingTop() - getPaddingBottom();
-            if (w <= 0 || h <= 0) return;
-            c.save();
-            c.translate(getPaddingLeft(), getPaddingTop());
-
-            mP.setColor(mActiveState ? mColor : (mColor & 0x66FFFFFF));
-            mP.setStrokeCap(Paint.Cap.ROUND);
-            mP.setStrokeJoin(Paint.Join.ROUND);
-
-            float cx = w * 0.5f;
-            float cy = h * 0.5f;
-            float s = Math.min(w, h);
-
-            if (mKind == KIND_WIFI) {
-                mP.setStyle(Paint.Style.STROKE);
-                mP.setStrokeWidth(Math.max(1.8f, s * 0.11f));
-                float oy = h * 0.80f;
-                mArcRect.set(cx - s * 0.44f, oy - s * 0.62f, cx + s * 0.44f, oy + s * 0.26f);
-                c.drawArc(mArcRect, -135, 90, false, mP);
-                mArcRect.set(cx - s * 0.28f, oy - s * 0.40f, cx + s * 0.28f, oy + s * 0.16f);
-                c.drawArc(mArcRect, -135, 90, false, mP);
-                mP.setStyle(Paint.Style.FILL);
-                c.drawCircle(cx, oy - s * 0.04f, Math.max(1.5f, s * 0.09f), mP);
-                if (!mActiveState) {
-                    mP.setColor(mColor);
-                    mP.setStyle(Paint.Style.STROKE);
-                    c.drawLine(w * 0.18f, h * 0.18f, w * 0.82f, h * 0.82f, mP);
-                }
-            } else if (mKind == KIND_BT) {
-                mP.setStyle(Paint.Style.STROKE);
-                mP.setStrokeWidth(Math.max(1.7f, s * 0.10f));
-                mPath.reset();
-                mPath.moveTo(cx - s * 0.16f, cy - s * 0.20f);
-                mPath.lineTo(cx + s * 0.18f, cy + s * 0.16f);
-                mPath.lineTo(cx, cy + s * 0.36f);
-                mPath.lineTo(cx, cy - s * 0.36f);
-                mPath.lineTo(cx + s * 0.18f, cy - s * 0.16f);
-                mPath.lineTo(cx - s * 0.16f, cy + s * 0.20f);
-                c.drawPath(mPath, mP);
-            } else if (mKind == KIND_VOLUME) {
-                mP.setColor(mColor);
-                mP.setStyle(Paint.Style.FILL);
-                mPath.reset();
-                mPath.moveTo(w * 0.14f, h * 0.38f);
-                mPath.lineTo(w * 0.32f, h * 0.38f);
-                mPath.lineTo(w * 0.54f, h * 0.20f);
-                mPath.lineTo(w * 0.54f, h * 0.80f);
-                mPath.lineTo(w * 0.32f, h * 0.62f);
-                mPath.lineTo(w * 0.14f, h * 0.62f);
-                mPath.close();
-                c.drawPath(mPath, mP);
-
-                mP.setStyle(Paint.Style.STROKE);
-                mP.setStrokeWidth(Math.max(1.6f, s * 0.10f));
-                if (mVolLevel <= 0) {
-                    c.drawLine(w * 0.64f, h * 0.36f, w * 0.86f, h * 0.64f, mP);
-                    c.drawLine(w * 0.86f, h * 0.36f, w * 0.64f, h * 0.64f, mP);
-                } else {
-                    mArcRect.set(w * 0.50f, h * 0.32f, w * 0.72f, h * 0.68f);
-                    c.drawArc(mArcRect, -50, 100, false, mP);
-                    if (mVolLevel >= 2) {
-                        mArcRect.set(w * 0.52f, h * 0.18f, w * 0.88f, h * 0.82f);
-                        c.drawArc(mArcRect, -52, 104, false, mP);
-                    }
-                }
-            } else if (mKind == KIND_AIRPLANE) {
-                mP.setStyle(Paint.Style.STROKE);
-                mP.setStrokeWidth(Math.max(1.8f, s * 0.10f));
-                c.drawLine(w * 0.15f, cy, w * 0.85f, cy, mP);
-                c.drawLine(w * 0.42f, h * 0.16f, w * 0.56f, cy, mP);
-                c.drawLine(w * 0.42f, h * 0.84f, w * 0.56f, cy, mP);
-                c.drawLine(w * 0.18f, h * 0.34f, w * 0.26f, cy, mP);
-                c.drawLine(w * 0.18f, h * 0.66f, w * 0.26f, cy, mP);
-            } else if (mKind == KIND_BATTERY_SAVER) {
-                mP.setStyle(Paint.Style.STROKE);
-                mP.setStrokeWidth(Math.max(1.7f, s * 0.10f));
-                mArcRect.set(w * 0.16f, h * 0.26f, w * 0.82f, h * 0.74f);
-                c.drawRoundRect(mArcRect, s * 0.1f, s * 0.1f, mP);
-                c.drawLine(w * 0.85f, h * 0.40f, w * 0.85f, h * 0.60f, mP);
-                c.drawLine(w * 0.38f, h * 0.50f, w * 0.60f, h * 0.50f, mP);
-                c.drawLine(w * 0.49f, h * 0.38f, w * 0.49f, h * 0.62f, mP);
-            } else if (mKind == KIND_DISPLAY_SWITCH) {
-                mP.setStyle(Paint.Style.STROKE);
-                mP.setStrokeWidth(Math.max(1.7f, s * 0.10f));
-                mArcRect.set(w * 0.14f, h * 0.20f, w * 0.86f, h * 0.68f);
-                c.drawRoundRect(mArcRect, s * 0.1f, s * 0.1f, mP);
-                c.drawLine(w * 0.34f, h * 0.82f, w * 0.66f, h * 0.82f, mP);
-                c.drawLine(cx, h * 0.68f, cx, h * 0.82f, mP);
-            } else if (mKind == KIND_TOUCHPAD) {
-                mP.setStyle(Paint.Style.STROKE);
-                mP.setStrokeWidth(Math.max(1.7f, s * 0.10f));
-                mArcRect.set(w * 0.16f, h * 0.18f, w * 0.84f, h * 0.82f);
-                c.drawRoundRect(mArcRect, s * 0.12f, s * 0.12f, mP);
-                c.drawLine(w * 0.16f, h * 0.64f, w * 0.84f, h * 0.64f, mP);
-                c.drawLine(cx, h * 0.64f, cx, h * 0.82f, mP);
-            }
-            c.restore();
-        }
+    private static void refreshMirrorPrefs() {
+        BridgeService svc=sInstance;
+        if(svc!=null&&svc.mHandler!=null)svc.mHandler.post(svc::pollRemoteStateAsync);
     }
 
-    private static class MiniBatteryView extends View {
-        private final Paint mP = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final RectF mRect = new RectF();
-        private int mPct = 100;
-        private boolean mCharging = false;
-
-        MiniBatteryView(Context ctx) {
-            super(ctx);
-        }
-
-        void setBattery(int pct, boolean charging) {
-            if (mPct != pct || mCharging != charging) {
-                mPct = pct;
-                mCharging = charging;
-                invalidate();
-            }
-        }
-
-        @Override
-        protected void onDraw(Canvas c) {
-            float w = getWidth();
-            float h = getHeight();
-            if (w <= 0 || h <= 0) return;
-
-            float bodyR = w * 0.86f;
-            float stroke = Math.max(1.4f, h * 0.11f);
-            mP.setStyle(Paint.Style.STROKE);
-            mP.setStrokeWidth(stroke);
-            mP.setColor(0xFFE2E8F0);
-            mRect.set(stroke, stroke, bodyR, h - stroke);
-            c.drawRoundRect(mRect, h * 0.18f, h * 0.18f, mP);
-
-            mP.setStyle(Paint.Style.FILL);
-            mRect.set(bodyR + stroke * 0.5f, h * 0.30f, w - 1f, h * 0.70f);
-            c.drawRoundRect(mRect, 1.5f, 1.5f, mP);
-
-            int fillCol = mCharging ? 0xFF4ADE80 : (mPct <= 20 ? 0xFFF87171 : 0xFFE2E8F0);
-            mP.setColor(fillCol);
-            float pad = stroke * 1.6f;
-            float avail = Math.max(0f, bodyR - pad * 2f);
-            mRect.set(pad, pad, pad + avail * (mPct / 100f), h - pad);
-            c.drawRoundRect(mRect, h * 0.10f, h * 0.10f, mP);
-        }
-    }
-
-    private static class CursorView extends View {
-        private final Paint mFill = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Paint mStroke = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Paint mRing = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Path mArrow = new Path();
-        private boolean mPressing = false;
-
-        CursorView(Context ctx) {
-            super(ctx);
-            mFill.setColor(0xFF0F172A);
-            mFill.setStyle(Paint.Style.FILL);
-            mStroke.setColor(Color.WHITE);
-            mStroke.setStyle(Paint.Style.STROKE);
-            mStroke.setStrokeWidth(2.6f);
-            mStroke.setStrokeJoin(Paint.Join.ROUND);
-
-            mRing.setColor(0x9938BDF8);
-            mRing.setStyle(Paint.Style.STROKE);
-            mRing.setStrokeWidth(2.5f);
-
-            mArrow.moveTo(6f, 4f);
-            mArrow.lineTo(6f, 34f);
-            mArrow.lineTo(13.5f, 26.5f);
-            mArrow.lineTo(19f, 38f);
-            mArrow.lineTo(23.5f, 36f);
-            mArrow.lineTo(18f, 24.5f);
-            mArrow.lineTo(28f, 24.5f);
-            mArrow.close();
-        }
-
-        void setPressing(boolean p) {
-            if (mPressing != p) {
-                mPressing = p;
-                invalidate();
-            }
-        }
-
-        @Override
-        protected void onDraw(Canvas canvas) {
-            if (mPressing) {
-                canvas.drawCircle(6f, 6f, 10f, mRing);
-            }
-            canvas.drawPath(mArrow, mFill);
-            canvas.drawPath(mArrow, mStroke);
-        }
-    }
-
-    public static List<String> getMirrorPresetSlots(Context ctx) {
-        String raw = getMirrorPresetSlotsRaw(ctx);
-        ArrayList<String> out = new ArrayList<>();
-        for (String s : raw.split(",")) {
-            String k = s.trim();
-            if (!k.isEmpty() && BridgeClient.mirrorPresetIndex(k) >= 0) {
-                out.add(k);
-            }
-        }
-        if (out.isEmpty()) {
-            out.addAll(Arrays.asList(BridgeClient.DEFAULT_MIRROR_PRESETS.split(",")));
-        }
-        return out;
-    }
-
-    public static String getMirrorPresetSlotsRaw(Context ctx) {
-        if (ctx == null) return BridgeClient.DEFAULT_MIRROR_PRESETS;
-        SharedPreferences sp = ctx.getSharedPreferences(PREF_NAME, MODE_PRIVATE);
-        String v = sp.getString(PREF_MIRROR_PRESETS, BridgeClient.DEFAULT_MIRROR_PRESETS);
-        if (!sp.getBoolean("migrated_screendim_v340", false)) {
-            String cur = sp.getString(PREF_MIRROR_PRESETS, null);
-            if (cur != null && !cur.trim().isEmpty()
-                    && !Arrays.asList(cur.split(",")).contains("screendim")) {
-                v = cur.trim() + ",screendim";
-                sp.edit().putString(PREF_MIRROR_PRESETS, v)
-                        .putBoolean("migrated_screendim_v340", true).apply();
-            } else {
-                sp.edit().putBoolean("migrated_screendim_v340", true).apply();
-            }
-        }
-        return (v == null || v.trim().isEmpty()) ? BridgeClient.DEFAULT_MIRROR_PRESETS : v;
-    }
-
-    public static void setMirrorPresetSlots(Context ctx, List<String> slots) {
-        if (ctx == null) return;
-        StringBuilder sb = new StringBuilder();
-        if (slots != null) {
-            for (String s : slots) {
-                String k = s != null ? s.trim() : "";
-                if (!k.isEmpty() && BridgeClient.mirrorPresetIndex(k) >= 0) {
-                    if (sb.length() > 0) sb.append(",");
-                    sb.append(k);
-                }
-            }
-        }
-        String joined = sb.length() > 0 ? sb.toString() : BridgeClient.DEFAULT_MIRROR_PRESETS;
-        ctx.getSharedPreferences(PREF_NAME, MODE_PRIVATE)
-                .edit().putString(PREF_MIRROR_PRESETS, joined).apply();
-        BridgeService svc = sInstance;
-        if (svc != null && svc.mHandler != null) {
-            svc.mHandler.post(svc::pollRemoteStateAsync);
-        }
-    }
-
-    public static String getMirrorMemoText(Context ctx) {
-        if (ctx == null) return "• 点击控制台可随时编辑便签文字\n• 支持虚拟触控板点按滑控小组件";
-        SharedPreferences sp = ctx.getSharedPreferences(PREF_NAME, MODE_PRIVATE);
-        String v = sp.getString(PREF_MIRROR_MEMO, "• 点击控制台可随时编辑便签文字\n• 支持虚拟触控板点按滑控小组件");
-        return v != null ? v : "";
-    }
-
-    public static void setMirrorMemoText(Context ctx, String txt) {
-        if (ctx == null) return;
-        ctx.getSharedPreferences(PREF_NAME, MODE_PRIVATE)
-                .edit().putString(PREF_MIRROR_MEMO, txt != null ? txt : "").apply();
-        BridgeService svc = sInstance;
-        if (svc != null && svc.mHandler != null) {
-            svc.mHandler.post(svc::pollRemoteStateAsync);
-        }
-    }
-
-    public static int getMirrorWidgetId(Context ctx, int slot) {
-        if (ctx == null) return -1;
-        SharedPreferences sp = ctx.getSharedPreferences(PREF_NAME, MODE_PRIVATE);
-        return sp.getInt(slot == 0 ? PREF_MIRROR_WIDGET_LEFT : PREF_MIRROR_WIDGET_RIGHT, -1);
-    }
-
-    public static void setMirrorWidgetId(Context ctx, int slot, int widgetId) {
-        if (ctx == null) return;
-        SharedPreferences sp = ctx.getSharedPreferences(PREF_NAME, MODE_PRIVATE);
-        String key = (slot == 0) ? PREF_MIRROR_WIDGET_LEFT : PREF_MIRROR_WIDGET_RIGHT;
-        int prevId = sp.getInt(key, -1);
-        if (prevId > 0 && prevId != widgetId) {
-            try {
-                BridgeService svc = sInstance;
-                AppWidgetHost host = (svc != null && svc.mAppWidgetHost != null)
-                        ? svc.mAppWidgetHost
-                        : new AppWidgetHost(ctx.getApplicationContext(), MIRROR_WIDGET_HOST_ID);
+    public static List<String> getMirrorPresetSlots(Context ctx){return mirrorPrefs(ctx).presets();}
+    public static String getMirrorPresetSlotsRaw(Context ctx){return mirrorPrefs(ctx).rawPresets();}
+    public static void setMirrorPresetSlots(Context ctx,List<String> slots){if(ctx!=null){mirrorPrefs(ctx).presets(slots);refreshMirrorPrefs();}}
+    public static String getMirrorMemoText(Context ctx){return mirrorPrefs(ctx).memo();}
+    public static void setMirrorMemoText(Context ctx,String txt){if(ctx!=null){mirrorPrefs(ctx).memo(txt);refreshMirrorPrefs();}}
+    public static int getMirrorWidgetId(Context ctx,int slot){return mirrorPrefs(ctx).widget(slot);}
+    public static void setMirrorWidgetId(Context ctx,int slot,int widgetId){
+        if(ctx==null)return;
+        int prevId=mirrorPrefs(ctx).widget(slot);
+        if(prevId>0&&prevId!=widgetId){
+            try{
+                BridgeService svc=sInstance;
+                AppWidgetHost host=(svc!=null&&svc.mAppWidgetHost!=null)?svc.mAppWidgetHost:new AppWidgetHost(ctx.getApplicationContext(),MIRROR_WIDGET_HOST_ID);
                 host.deleteAppWidgetId(prevId);
-            } catch (Throwable ignored) {}
+            }catch(Throwable ignored){}
         }
-        sp.edit().putInt(key, widgetId).apply();
-        BridgeService svc = sInstance;
-        if (svc != null && svc.mHandler != null) {
-            svc.mHandler.post(svc::pollRemoteStateAsync);
-        }
+        mirrorPrefs(ctx).widget(slot,widgetId);refreshMirrorPrefs();
     }
-
-    public static String getMirrorThemeId(Context ctx) {
-        if (ctx == null) return "night";
-        String id = ctx.getSharedPreferences(PREF_NAME, MODE_PRIVATE).getString(PREF_MIRROR_THEME, "night");
-        return (id != null && !id.isEmpty()) ? id : "night";
-    }
-
-    public static void setMirrorThemeId(Context ctx, String id) {
-        if (ctx == null) return;
-        ctx.getSharedPreferences(PREF_NAME, MODE_PRIVATE)
-                .edit().putString(PREF_MIRROR_THEME, id != null ? id : "night").apply();
-        BridgeService svc = sInstance;
-        if (svc != null && svc.mHandler != null) {
-            svc.mHandler.post(svc::pollRemoteStateAsync);
-        }
-    }
-
-    public static int getMirrorCustomBg(Context ctx) {
-        if (ctx == null) return 0xFF1E293B;
-        return ctx.getSharedPreferences(PREF_NAME, MODE_PRIVATE).getInt(PREF_MIRROR_CUSTOM_BG, 0xFF1E293B);
-    }
-
-    public static void setMirrorCustomBg(Context ctx, int bgColor) {
-        if (ctx == null) return;
-        ctx.getSharedPreferences(PREF_NAME, MODE_PRIVATE)
-                .edit()
-                .putString(PREF_MIRROR_THEME, "custom")
-                .putInt(PREF_MIRROR_CUSTOM_BG, 0xFF000000 | (bgColor & 0x00FFFFFF))
-                .apply();
-        BridgeService svc = sInstance;
-        if (svc != null && svc.mHandler != null) {
-            svc.mHandler.post(svc::pollRemoteStateAsync);
-        }
-    }
-
-    public static BridgeClient.MirrorTheme getActiveMirrorTheme(Context ctx) {
-        return BridgeClient.resolveMirrorTheme(getMirrorThemeId(ctx), getMirrorCustomBg(ctx));
-    }
-
-    public static int getMirrorCursorSpeedIdx(Context ctx) {
-        if (ctx == null) return 2;
-        int idx = ctx.getSharedPreferences(PREF_NAME, MODE_PRIVATE).getInt(PREF_MIRROR_CURSOR_SPEED, 2);
-        return Math.max(0, Math.min(BridgeClient.MIRROR_SPEED_MULTS.length - 1, idx));
-    }
-
-    public static float getMirrorCursorSpeedMult(Context ctx) {
-        return BridgeClient.MIRROR_SPEED_MULTS[getMirrorCursorSpeedIdx(ctx)];
-    }
-
-    public static void setMirrorCursorSpeedIdx(Context ctx, int idx) {
-        if (ctx == null) return;
-        int clamped = Math.max(0, Math.min(BridgeClient.MIRROR_SPEED_MULTS.length - 1, idx));
-        ctx.getSharedPreferences(PREF_NAME, MODE_PRIVATE)
-                .edit().putInt(PREF_MIRROR_CURSOR_SPEED, clamped).apply();
-    }
-
-    public static int getMirrorWidgetRatio(Context ctx, int slot) {
-        if (ctx == null) return 0;
-        String k = (slot == 0) ? PREF_MIRROR_WIDGET_RATIO_L : PREF_MIRROR_WIDGET_RATIO_R;
-        int mode = ctx.getSharedPreferences(PREF_NAME, MODE_PRIVATE).getInt(k, 0);
-        return Math.max(0, Math.min(BridgeClient.MIRROR_WIDGET_RATIO_LABELS.length - 1, mode));
-    }
-
-    public static void setMirrorWidgetRatio(Context ctx, int slot, int mode) {
-        if (ctx == null) return;
-        String k = (slot == 0) ? PREF_MIRROR_WIDGET_RATIO_L : PREF_MIRROR_WIDGET_RATIO_R;
-        int clamped = Math.max(0, Math.min(BridgeClient.MIRROR_WIDGET_RATIO_LABELS.length - 1, mode));
-        ctx.getSharedPreferences(PREF_NAME, MODE_PRIVATE)
-                .edit().putInt(k, clamped).apply();
-        BridgeService svc = sInstance;
-        if (svc != null && svc.mHandler != null) {
-            svc.mHandler.post(svc::pollRemoteStateAsync);
-        }
-    }
+    public static String getMirrorThemeId(Context ctx){return mirrorPrefs(ctx).theme();}
+    public static void setMirrorThemeId(Context ctx,String id){if(ctx!=null){mirrorPrefs(ctx).theme(id);refreshMirrorPrefs();}}
+    public static int getMirrorCustomBg(Context ctx){return mirrorPrefs(ctx).customBg();}
+    public static void setMirrorCustomBg(Context ctx,int color){if(ctx!=null){mirrorPrefs(ctx).customBg(color);refreshMirrorPrefs();}}
+    public static BridgeClient.MirrorTheme getActiveMirrorTheme(Context ctx){return BridgeClient.resolveMirrorTheme(getMirrorThemeId(ctx),getMirrorCustomBg(ctx));}
+    public static int getMirrorCursorSpeedIdx(Context ctx){return mirrorPrefs(ctx).speed();}
+    public static float getMirrorCursorSpeedMult(Context ctx){return BridgeClient.MIRROR_SPEED_MULTS[getMirrorCursorSpeedIdx(ctx)];}
+    public static void setMirrorCursorSpeedIdx(Context ctx,int idx){if(ctx!=null)mirrorPrefs(ctx).speed(idx);}
+    public static int getMirrorWidgetRatio(Context ctx,int slot){return mirrorPrefs(ctx).ratio(slot);}
+    public static void setMirrorWidgetRatio(Context ctx,int slot,int mode){if(ctx!=null){mirrorPrefs(ctx).ratio(slot,mode);refreshMirrorPrefs();}}
 
     private void ensureWidgetHost() {
         if (mAppWidgetMgr == null) {

@@ -939,7 +939,7 @@ public class BridgeClient {
     public static final int MIRROR_SIDE_ALIGN_RIGHT = 2;
     public static final int MIRROR_SIDE_CENTER_DUAL = 3;
 
-    public static final String DEFAULT_MIRROR_PRESETS = "clock,battery,wifi,bt,audio,media,screendim";
+    public static final String DEFAULT_MIRROR_PRESETS = com.extbridge.helper.sky0458.model.MirrorOptions.DEFAULT_PRESETS;
 
     public static final String[] MIRROR_THEME_KEYS = {
             "night", "oled", "frost", "cyber", "emerald", "amber", "custom"
@@ -951,11 +951,9 @@ public class BridgeClient {
     public static final String[] MIRROR_SPEED_LABELS = {
             "0.9x 精细", "1.4x 标准", "1.9x 流畅", "2.6x 极速", "3.4x 飞快"
     };
-    public static final float[] MIRROR_SPEED_MULTS = {0.9f, 1.4f, 1.9f, 2.6f, 3.4f};
+    public static final float[] MIRROR_SPEED_MULTS = com.extbridge.helper.sky0458.model.MirrorOptions.SPEED_MULTS;
 
-    public static final String[] MIRROR_WIDGET_RATIO_LABELS = {
-            "自动原比例", "方形 1:1", "竖屏 3:4", "宽屏 16:9", "铺满槽位"
-    };
+    public static final String[] MIRROR_WIDGET_RATIO_LABELS = com.extbridge.helper.sky0458.model.MirrorOptions.RATIO_LABELS;
 
     public static final class MirrorTheme {
         public final String id;
@@ -1054,10 +1052,7 @@ public class BridgeClient {
         return 0xFF000000 | (r << 16) | (g << 8) | b;
     }
 
-    public static final String[] MIRROR_PRESET_KEYS = {
-            "clock", "battery", "wifi", "bt", "audio", "media", "calendar",
-            "perf", "netspeed", "storage", "pomodoro", "memo", "quickctrl", "screendim"
-    };
+    public static final String[] MIRROR_PRESET_KEYS = com.extbridge.helper.sky0458.model.MirrorOptions.PRESET_KEYS;
 
     public static final String[] MIRROR_PRESET_TITLES = {
             "大数字时钟",

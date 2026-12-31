@@ -4737,230 +4737,41 @@ public class SkyBridgeDaemon implements Runnable {
         }
     }
 
-    private static final class TaskSnap {
-        int taskId;
-        int rootTaskId;
-        String pkg;
-        int flags; // bit0=onExt, bit1=isRunning, bit2=isTopExt
-    }
+
 
     private static int readIntField(Object obj, String name, int def) {
-        if (obj == null) return def;
-        Class<?> c = obj.getClass();
-        while (c != null && c != Object.class) {
-            try {
-                Field f = c.getDeclaredField(name);
-                f.setAccessible(true);
-                return f.getInt(obj);
-            } catch (Throwable ignored) {}
-            c = c.getSuperclass();
-        }
-        return def;
+        return com.extbridge.daemon.repo.manager.TaskReflection.readIntField(obj,name,def);
     }
 
     private static boolean readBoolField(Object obj, String name, boolean def) {
-        if (obj == null) return def;
-        Class<?> c = obj.getClass();
-        while (c != null && c != Object.class) {
-            try {
-                Field f = c.getDeclaredField(name);
-                f.setAccessible(true);
-                return f.getBoolean(obj);
-            } catch (Throwable ignored) {}
-            c = c.getSuperclass();
-        }
-        return def;
+        return com.extbridge.daemon.repo.manager.TaskReflection.readBoolField(obj,name,def);
     }
 
     private static Object readObjField(Object obj, String name) {
-        if (obj == null) return null;
-        Class<?> c = obj.getClass();
-        while (c != null && c != Object.class) {
-            try {
-                Field f = c.getDeclaredField(name);
-                f.setAccessible(true);
-                return f.get(obj);
-            } catch (Throwable ignored) {}
-            c = c.getSuperclass();
-        }
-        return null;
+        return com.extbridge.daemon.repo.manager.TaskReflection.readObjField(obj,name);
     }
 
     private static String extractTaskPkg(Object info) {
-        Object top = readObjField(info, "topActivity");
-        if (top instanceof ComponentName) {
-            String p = ((ComponentName) top).getPackageName();
-            if (p != null && !p.isEmpty()) return p;
-        }
-        Object real = readObjField(info, "realActivity");
-        if (real instanceof ComponentName) {
-            String p = ((ComponentName) real).getPackageName();
-            if (p != null && !p.isEmpty()) return p;
-        }
-        Object bi = readObjField(info, "baseIntent");
-        if (bi instanceof Intent) {
-            Intent intent = (Intent) bi;
-            if (intent.getComponent() != null) return intent.getComponent().getPackageName();
-            if (intent.getPackage() != null) return intent.getPackage();
-        }
-        Object ba = readObjField(info, "baseActivity");
-        if (ba instanceof ComponentName) return ((ComponentName) ba).getPackageName();
-        return null;
+        return com.extbridge.daemon.repo.manager.TaskReflection.extractTaskPkg(info);
     }
 
     private static boolean shouldSkipTaskPkg(String pkg) {
-        if (pkg == null || pkg.isEmpty()) return true;
-        return "com.extbridge.helper.sky0458".equals(pkg)
-                || "com.miui.home".equals(pkg)
-                || "com.android.systemui".equals(pkg)
-                || "com.miui.securitycenter".equals(pkg)
-                || "com.android.launcher".equals(pkg)
-                || "com.android.launcher3".equals(pkg);
+        return com.extbridge.daemon.domain.TaskListDomain.skip(pkg);
     }
 
     private static List<?> invokeTaskQuery(String name) {
-        if (sAtm == null) return null;
-        try {
-            for (Method m : sAtm.getClass().getMethods()) {
-                if (!m.getName().equals(name)) continue;
-                Class<?>[] pt = m.getParameterTypes();
-                Object res = null;
-                if ("getTasks".equals(name)) {
-                    if (pt.length == 1) res = m.invoke(sAtm, 25);
-                    else if (pt.length == 2) res = m.invoke(sAtm, 25, false);
-                    else if (pt.length == 3) res = m.invoke(sAtm, 25, false, true);
-                    else if (pt.length == 4) res = m.invoke(sAtm, 25, false, true, -1);
-                } else if ("getRecentTasks".equals(name) && pt.length == 3) {
-                    res = m.invoke(sAtm, 25, 0, 0);
-                }
-                if (res instanceof List<?>) return (List<?>) res;
-                if (res != null) {
-                    try {
-                        Object list = res.getClass().getMethod("getList").invoke(res);
-                        if (list instanceof List<?>) return (List<?>) list;
-                    } catch (Throwable ignored) {}
-                }
-            }
-        } catch (Throwable ignored) {}
-        return null;
+        return com.extbridge.daemon.repo.manager.TaskReflection.invokeTaskQuery(sAtm,name);
     }
 
     private static void writeTasksToParcel(Parcel reply) {
-        if (reply == null) return;
-        LinkedHashMap<String, TaskSnap> map = new LinkedHashMap<>();
-        try {
-            List<?> running = invokeTaskQuery("getTasks");
-            boolean firstOnExtMarked = false;
-            if (running != null) {
-                for (Object t : running) {
-                    if (t == null) continue;
-                    String pkg = extractTaskPkg(t);
-                    if (shouldSkipTaskPkg(pkg)) continue;
-                    int tid = readIntField(t, "taskId", readIntField(t, "id", -1));
-                    int rtid = readIntField(t, "rootTaskId", tid);
-                    int did = readIntField(t, "displayId", -1);
-                    boolean onExt = (sVdId > 0 && did == sVdId);
-                    boolean isVis = readBoolField(t, "isVisible", false);
-                    int fl = 2; // isRunning
-                    if (onExt) {
-                        fl |= 1;
-                        if (!firstOnExtMarked && isVis) {
-                            fl |= 4;
-                            firstOnExtMarked = true;
-                        }
-                    }
-                    TaskSnap ts = map.get(pkg);
-                    if (ts == null) {
-                        ts = new TaskSnap();
-                        ts.taskId = tid;
-                        ts.rootTaskId = rtid;
-                        ts.pkg = pkg;
-                        ts.flags = fl;
-                        map.put(pkg, ts);
-                    } else {
-                        ts.flags |= fl;
-                        if (onExt && ts.taskId <= 0) ts.taskId = tid;
-                    }
-                }
-            }
-
-            List<?> recents = invokeTaskQuery("getRecentTasks");
-            if (recents != null) {
-                for (Object t : recents) {
-                    if (t == null) continue;
-                    String pkg = extractTaskPkg(t);
-                    if (shouldSkipTaskPkg(pkg)) continue;
-                    int tid = readIntField(t, "taskId", readIntField(t, "id", -1));
-                    int rtid = readIntField(t, "rootTaskId", tid);
-                    int did = readIntField(t, "displayId", -1);
-                    boolean isRun = readBoolField(t, "isRunning", false);
-                    boolean onExt = (sVdId > 0 && did == sVdId);
-                    int fl = (onExt ? 1 : 0) | (isRun ? 2 : 0);
-                    TaskSnap ts = map.get(pkg);
-                    if (ts == null) {
-                        ts = new TaskSnap();
-                        ts.taskId = tid;
-                        ts.rootTaskId = rtid;
-                        ts.pkg = pkg;
-                        ts.flags = fl;
-                        map.put(pkg, ts);
-                    } else {
-                        ts.flags |= fl;
-                        if (ts.taskId <= 0 && tid > 0) ts.taskId = tid;
-                    }
-                }
-            }
-        } catch (Throwable ignored) {}
-
-        ArrayList<TaskSnap> extList = new ArrayList<>();
-        ArrayList<TaskSnap> otherList = new ArrayList<>();
-        HashMap<Integer, Integer> liveWinModes = new HashMap<>();
-        try {
-            List<?> rootInfos = sVdId > 0
-                    ? (List<?>) sAtm.getClass().getMethod("getAllRootTaskInfosOnDisplay", int.class).invoke(sAtm, sVdId)
-                    : (List<?>) sAtm.getClass().getMethod("getAllRootTaskInfos").invoke(sAtm);
-            if (rootInfos != null) {
-                for (Object info : rootInfos) {
-                    if (info == null) continue;
-                    int rTid = info.getClass().getField("taskId").getInt(info);
-                    int wm = 0;
-                    try {
-                        Object cfg = info.getClass().getField("configuration").get(info);
-                        if (cfg != null) {
-                            Object wc = cfg.getClass().getField("windowConfiguration").get(cfg);
-                            if (wc != null) wm = (int) wc.getClass().getMethod("getWindowingMode").invoke(wc);
-                        }
-                    } catch (Throwable ignored) {}
-                    liveWinModes.put(rTid, wm);
-                }
-            }
-        } catch (Throwable ignored) {}
-        for (TaskSnap ts : map.values()) {
-            Integer liveWm = liveWinModes.get(ts.taskId);
-            boolean isFf = liveWm != null ? (liveWm == 5) : (getAppMode(ts.pkg) == 3);
-            if (isFf) ts.flags |= 8;
-            if (sSplitActive && ts.pkg != null
-                    && (ts.pkg.equals(sSplitSlot0Pkg) || ts.pkg.equals(sSplitSlot1Pkg))) {
-                ts.flags |= 16;
-            }
-            if ((ts.flags & 1) != 0) extList.add(ts);
-            else otherList.add(ts);
-        }
-        ArrayList<TaskSnap> combined = new ArrayList<>(10);
-        for (TaskSnap ts : extList) {
-            if (combined.size() >= 10) break;
-            combined.add(ts);
-        }
-        for (TaskSnap ts : otherList) {
-            if (combined.size() >= 10) break;
-            combined.add(ts);
-        }
-
-        reply.writeInt(combined.size());
-        for (TaskSnap ts : combined) {
-            reply.writeInt(ts.taskId);
-            reply.writeString(ts.pkg);
-            reply.writeInt(ts.flags);
+        if(reply==null)return;
+        com.extbridge.daemon.service.TaskListService tasks=com.extbridge.daemon.app.TaskListGraph.create(sAtm);
+        Map<String,Integer> modes;
+        synchronized(sAppModes){modes=new LinkedHashMap<>(sAppModes);}
+        java.util.List<com.extbridge.daemon.model.TaskFacts.Row> rows=tasks.list(sVdId,sSplitActive,sSplitSlot0Pkg,sSplitSlot1Pkg,modes);
+        reply.writeInt(rows.size());
+        for(com.extbridge.daemon.model.TaskFacts.Row row:rows){
+            reply.writeInt(row.taskId);reply.writeString(row.pkg);reply.writeInt(row.flags);
         }
     }
 
@@ -5930,42 +5741,7 @@ public class SkyBridgeDaemon implements Runnable {
     }
 
     private static String runCmdOut(String... cmd) {
-        final StringBuilder sb = new StringBuilder();
-        Process p = null;
-        try {
-            p = new ProcessBuilder(cmd).redirectErrorStream(true).start();
-            try { p.getOutputStream().close(); } catch (Throwable ignored) {}
-            final java.io.InputStream in = p.getInputStream();
-            Thread reader = new Thread(() -> {
-                try (BufferedReader br = new BufferedReader(new InputStreamReader(in))) {
-                    String line;
-                    while ((line = br.readLine()) != null) {
-                        synchronized (sb) {
-                            if (sb.length() < 262144) {
-                                sb.append(line).append('\n');
-                            }
-                        }
-                    }
-                } catch (Throwable ignored) {}
-            }, "ExtCmdReader");
-            reader.setDaemon(true);
-            reader.start();
-
-            boolean finished = p.waitFor(3000L, java.util.concurrent.TimeUnit.MILLISECONDS);
-            if (!finished) {
-                try { p.destroyForcibly(); } catch (Throwable ignored) {}
-                try { in.close(); } catch (Throwable ignored) {}
-            }
-            reader.join(250L);
-        } catch (Throwable ignored) {
-        } finally {
-            if (p != null) {
-                try { p.destroyForcibly(); } catch (Throwable ignored) {}
-            }
-        }
-        synchronized (sb) {
-            return sb.toString();
-        }
+        return com.extbridge.daemon.repo.manager.ShellCommandRunner.run(cmd);
     }
 
     private static void refreshSysStringsIfNeeded(boolean wifiOn, boolean btOn) {
