@@ -55,8 +55,14 @@ javac --release 11 -encoding UTF-8 -cp "$out" -d "$out" \
 java -cp "$out" CapturedInputTest
 javac --release 11 -encoding UTF-8 -cp "$out" -d "$out" tests/PeerTrustTest.java
 java -cp "$out" PeerTrustTest
+javac --release 11 -encoding UTF-8 -cp "$out" -d "$out" \
+    "$helper/model/LocalMetricsFacts.java" "$helper/model/LocalMetricsSnapshot.java" "$helper/repo/LocalMetricsRepository.java" \
+    "$helper/domain/LocalMetricsDomain.java" "$helper/service/LocalMetricsService.java" \
+    "$helper/repo/BlackoutRepository.java" "$helper/domain/BlackoutDomain.java" "$helper/service/BlackoutService.java" tests/LocalMetricsBlackoutTest.java
+java -cp "$out" LocalMetricsBlackoutTest
 python3 scripts/check-architecture.py
 python3 scripts/audit-full-architecture.py
 python3 scripts/check-helper-wire.py
 python3 scripts/check-helper-transport.py
 python3 scripts/check-surface-transport.py
+python3 scripts/check-wallpaper-transport.py

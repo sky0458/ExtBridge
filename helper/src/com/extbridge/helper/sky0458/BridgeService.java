@@ -423,9 +423,6 @@ public class BridgeService extends Service {
     private ProgressBar mMirPerfProg;
     private TextView mMirNetMain;
     private TextView mMirNetSub;
-    private long mLastNetSampleMs = 0L;
-    private long mLastRxBytes = -1L;
-    private long mLastTxBytes = -1L;
     private TextView mMirStorageMain;
     private TextView mMirStorageSub;
     private ProgressBar mMirStorageProg;
@@ -500,17 +497,6 @@ public class BridgeService extends Service {
         }
     };
 
-    private volatile double mCachedMemAvailGb = 0.0;
-    private volatile double mCachedMemTotalGb = 0.0;
-    private volatile int mCachedMemPct = 50;
-    private volatile double mCachedStorageAvailGb = 0.0;
-    private volatile double mCachedStorageTotalGb = 0.0;
-    private volatile int mCachedStoragePct = 50;
-    private volatile int mCachedD0BrightPct = 50;
-    private volatile double mCachedRxRate = 0.0;
-    private volatile double mCachedTxRate = 0.0;
-    private volatile double mCachedRxTotalMb = 0.0;
-    private volatile boolean mMirrorMetricsValid = false;
     private final Runnable mPomoTickTask = new Runnable() {
         @Override
         public void run() {
@@ -902,47 +888,11 @@ public class BridgeService extends Service {
         }
     }
 
-    private void sampleMirrorLocalMetrics() {
-        try {
-            ActivityManager am = (ActivityManager) getSystemService(ACTIVITY_SERVICE);
-            if (am != null) {
-                ActivityManager.MemoryInfo mi = new ActivityManager.MemoryInfo();
-                am.getMemoryInfo(mi);
-                long used = Math.max(0L, mi.totalMem - mi.availMem);
-                mCachedMemPct = mi.totalMem > 0 ? Math.round(used * 100f / mi.totalMem) : 50;
-                mCachedMemAvailGb = mi.availMem / (1024.0 * 1024.0 * 1024.0);
-                mCachedMemTotalGb = mi.totalMem / (1024.0 * 1024.0 * 1024.0);
-            }
-        } catch (Throwable ignored) {}
-        try {
-            long nowMs = SystemClock.elapsedRealtime();
-            long rx = TrafficStats.getTotalRxBytes();
-            long tx = TrafficStats.getTotalTxBytes();
-            if (rx >= 0 && tx >= 0) {
-                if (mLastNetSampleMs > 0 && mLastRxBytes >= 0 && mLastTxBytes >= 0 && nowMs > mLastNetSampleMs) {
-                    double sec = (nowMs - mLastNetSampleMs) / 1000.0;
-                    mCachedRxRate = Math.max(0.0, (rx - mLastRxBytes) / sec);
-                    mCachedTxRate = Math.max(0.0, (tx - mLastTxBytes) / sec);
-                }
-                mCachedRxTotalMb = rx / (1024.0 * 1024.0);
-                mLastNetSampleMs = nowMs;
-                mLastRxBytes = rx;
-                mLastTxBytes = tx;
-            }
-        } catch (Throwable ignored) {}
-        try {
-            StatFs sf = new StatFs(Environment.getDataDirectory().getPath());
-            long total = sf.getTotalBytes();
-            long avail = sf.getAvailableBytes();
-            long used = Math.max(0L, total - avail);
-            mCachedStoragePct = total > 0 ? Math.round(used * 100f / total) : 50;
-            mCachedStorageAvailGb = avail / (1024.0 * 1024.0 * 1024.0);
-            mCachedStorageTotalGb = total / (1024.0 * 1024.0 * 1024.0);
-            int br = Settings.System.getInt(getContentResolver(), Settings.System.SCREEN_BRIGHTNESS, 128);
-            mCachedD0BrightPct = Math.max(1, Math.min(100, Math.round(br * 100f / 255f)));
-        } catch (Throwable ignored) {}
-        mMirrorMetricsValid = true;
-    }
+    private volatile com.extbridge.helper.sky0458.model.LocalMetricsSnapshot mLocalMetrics =
+            com.extbridge.helper.sky0458.domain.LocalMetricsDomain.initial();
+    private final com.extbridge.helper.sky0458.service.LocalMetricsService localMetricsService =
+            com.extbridge.helper.sky0458.app.LocalMetricsGraph.create(this);
+    private void sampleMirrorLocalMetrics(){mLocalMetrics=localMetricsService.sample();}
 
     private void pollRemoteStateAsync() {
         if (mDestroyed) return;
@@ -4212,44 +4162,26 @@ public class BridgeService extends Service {
         }
     }
 
-    private void setDexBlackout(boolean on) {
-        if (on && mBlackoutActive && mBlackoutView != null) {
-            updateBlackoutUi();
-            return;
-        }
-        if (on) {
-            BridgeClient.Status st = mLastStatus;
-            if (st == null || !st.connected || st.mirrorMode != BridgeClient.MIRROR_MODE_DEX || st.vdId <= 0) {
-                Toast.makeText(this, "仅在 DeX 扩展桌面已连接外接屏时可用", Toast.LENGTH_SHORT).show();
-                updateBlackoutUi();
-                return;
-            }
-            if (!attachBlackoutOverlay()) {
-                mBlackoutActive = false;
-                updateBlackoutUi();
-                Toast.makeText(this, "请开启无障碍或悬浮窗权限后使用一键黑屏", Toast.LENGTH_SHORT).show();
-                return;
-            }
-            mBlackoutActive = true;
-        } else {
-            mBlackoutActive = false;
-            removeBlackoutOverlay();
-        }
-        updateBlackoutUi();
-        final int arg = on ? 1 : 0;
-        safeBgExecute(() -> {
-            boolean accepted=BridgeClient.execSysAction(BridgeClient.SYS_SCREEN_DIM, arg, null);
-            safePost(() -> {
-                if(on&&!accepted&&mBlackoutActive) {
-                    // A stale status or daemon denial must never strand the local blackout overlay.
-                    mBlackoutActive=false;
-                    removeBlackoutOverlay();
-                    updateBlackoutUi();
+    private final com.extbridge.helper.sky0458.service.BlackoutService blackout =
+            com.extbridge.helper.sky0458.app.BlackoutGraph.create(new com.extbridge.helper.sky0458.repo.BlackoutRepository(){
+                public boolean active(){return mBlackoutActive;}
+                public boolean viewPresent(){return mBlackoutView!=null;}
+                public BridgeClient.Status status(){return mLastStatus;}
+                public boolean attachView(){return attachBlackoutOverlay();}
+                public void setActive(boolean active){mBlackoutActive=active;}
+                public void removeView(){removeBlackoutOverlay();}
+                public void updateUi(){updateBlackoutUi();}
+                public void notifyUnavailable(){Toast.makeText(BridgeService.this,"仅在 DeX 扩展桌面已连接外接屏时可用",Toast.LENGTH_SHORT).show();}
+                public void notifyPermissionRequired(){Toast.makeText(BridgeService.this,"请开启无障碍或悬浮窗权限后使用一键黑屏",Toast.LENGTH_SHORT).show();}
+                public void scheduleDim(boolean on,java.util.function.Consumer<Boolean> resultOnUi){
+                    safeBgExecute(()->{
+                        boolean accepted=BridgeClient.execSysAction(BridgeClient.SYS_SCREEN_DIM,on?1:0,null);
+                        safePost(()->resultOnUi.accept(accepted));
+                    });
                 }
-                pollRemoteStateAsync();
+                public void requestPoll(){pollRemoteStateAsync();}
             });
-        });
-    }
+    private void setDexBlackout(boolean on){blackout.set(on);}
 
     private boolean attachBlackoutOverlay() {
         if (mBlackoutView != null) return true;
@@ -5647,6 +5579,7 @@ public class BridgeService extends Service {
     }
 
     private void refreshMirrorSideViews(BridgeClient.Status st) {
+        com.extbridge.helper.sky0458.model.LocalMetricsSnapshot metrics=mLocalMetrics;
         if (mMirBattIcon != null) mMirBattIcon.setBattery(mBattPct, mBattCharging);
         if (mMirBattMain != null) {
             mMirBattMain.setText(mBattPct + "%" + (mBattCharging ? " · 充电中" : ""));
@@ -5717,25 +5650,25 @@ public class BridgeService extends Service {
             mMirCalBody.setText(cal);
         }
 
-        if (mMirPerfMain != null && mMirPerfSub != null && mMirPerfProg != null && mMirrorMetricsValid) {
+        if (mMirPerfMain != null && mMirPerfSub != null && mMirPerfProg != null && metrics.sampled) {
             long upMin = SystemClock.elapsedRealtime() / 60000L;
-            mMirPerfMain.setText(String.format(Locale.US, "可用 %.1f / %.0f GB", mCachedMemAvailGb, mCachedMemTotalGb));
+            mMirPerfMain.setText(String.format(Locale.US, "可用 %.1f / %.0f GB", metrics.memAvailGb, metrics.memTotalGb));
             mMirPerfSub.setText(String.format(Locale.US, "已用 %d%% · %d核心 · 运行 %dh%02dm",
-                    mCachedMemPct, Runtime.getRuntime().availableProcessors(), upMin / 60L, upMin % 60L));
-            mMirPerfProg.setProgress(mCachedMemPct);
+                    metrics.memPct, Runtime.getRuntime().availableProcessors(), upMin / 60L, upMin % 60L));
+            mMirPerfProg.setProgress(metrics.memPct);
         }
 
-        if (mMirNetMain != null && mMirNetSub != null && mMirrorMetricsValid) {
-            mMirNetMain.setText("↓ " + formatSpeedRate(mCachedRxRate));
-            mMirNetSub.setText("↑ " + formatSpeedRate(mCachedTxRate)
-                    + String.format(Locale.US, " · 累计 %.1f MB", mCachedRxTotalMb));
+        if (mMirNetMain != null && mMirNetSub != null && metrics.sampled) {
+            mMirNetMain.setText("↓ " + formatSpeedRate(metrics.rxRate));
+            mMirNetSub.setText("↑ " + formatSpeedRate(metrics.txRate)
+                    + String.format(Locale.US, " · 累计 %.1f MB", metrics.rxTotalMb));
         }
 
-        if (mMirStorageMain != null && mMirStorageSub != null && mMirStorageProg != null && mMirrorMetricsValid) {
+        if (mMirStorageMain != null && mMirStorageSub != null && mMirStorageProg != null && metrics.sampled) {
             mMirStorageMain.setText(String.format(Locale.US, "剩 %.1f GB (总 %.0fG)",
-                    mCachedStorageAvailGb, mCachedStorageTotalGb));
-            mMirStorageSub.setText("已用 " + mCachedStoragePct + "% · 主屏亮度 " + mCachedD0BrightPct + "%");
-            mMirStorageProg.setProgress(mCachedStoragePct);
+                    metrics.storageAvailGb, metrics.storageTotalGb));
+            mMirStorageSub.setText("已用 " + metrics.storagePct + "% · 主屏亮度 " + metrics.brightnessPct + "%");
+            mMirStorageProg.setProgress(metrics.storagePct);
         }
 
         if (mMirPomoTime != null) {
