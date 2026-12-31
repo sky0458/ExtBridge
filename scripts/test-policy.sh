@@ -83,6 +83,8 @@ javac --release 11 -encoding UTF-8 -cp "$out" -d "$out" "$helper/model/MirrorWin
 java -cp "$out" MirrorSideTest
 javac --release 11 -encoding UTF-8 -cp "$out" -d "$out" "$helper/model/TouchpadTextKind.java" "$helper/model/TouchpadGestureResult.java" "$helper/repo/TouchpadRepository.java" "$helper/domain/TouchpadDomain.java" "$helper/domain/TouchpadQueueDomain.java" "$helper/domain/TouchpadGestureDomain.java" "$helper/service/TouchpadService.java" "$helper/service/TouchpadInputSession.java" "$helper/service/TouchpadGestureService.java" tests/TouchpadPolicyTest.java
 java -cp "$out" TouchpadPolicyTest
+javac --release 11 -encoding UTF-8 -cp "$out" -d "$out" "$helper/model/LauncherApp.java" "$helper/model/LauncherLayout.java" "$helper/model/LauncherHostState.java" "$helper/repo/LauncherRepository.java" "$helper/domain/LauncherDomain.java" "$helper/domain/LauncherHostDomain.java" "$helper/service/LauncherService.java" "$helper/service/LauncherHostService.java" tests/LauncherPolicyTest.java
+java -cp "$out" LauncherPolicyTest
 python3 scripts/check-manifest-entrypoints.py
 python3 scripts/check-architecture.py
 python3 scripts/audit-full-architecture.py
@@ -100,3 +102,4 @@ python3 scripts/check-side-capture.py
 python3 scripts/check-control-entry.py
 python3 scripts/check-mirror-side.py
 python3 scripts/check-touchpad.py
+python3 scripts/check-launcher-entry.py

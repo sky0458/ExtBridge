@@ -14,6 +14,11 @@ public interface BridgeRuntimeHooks{
     default int rightClickTarget(int x,int y){return 0;}
     default boolean blackoutActive(){return false;}
     default boolean toggleBlackout(){return false;}
+    default void dockHidden(boolean hidden){}
+    default void overlayHostChanged(){}
+    default void hostTouch(float x,float y){}
+    default boolean assignSplit(int slot,int taskId,String pkg,String cls){return false;}
+
 
 
 

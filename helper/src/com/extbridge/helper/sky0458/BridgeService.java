@@ -112,22 +112,7 @@ public class BridgeService extends Service {
 
     public static void toggleBlackoutFromUi(Context ctx) { com.extbridge.helper.sky0458.controller.BridgeRuntimeEntry.toggleBlackout(ctx); }
 
-    public static void performAssignSplitFromUi(int slot, int taskId, String pkg, String cls) {
-        BridgeService inst = sInstance;
-        if (inst != null && inst.mHandler != null && inst.mStageAnimView != null) {
-            int action = (slot == 0) ? BridgeClient.SPLIT_ASSIGN_LEFT_TOP : BridgeClient.SPLIT_ASSIGN_RIGHT_BOTTOM;
-            inst.mHandler.post(() -> inst.performEnterOrAssignSplitAnimated(action, slot, taskId, pkg, cls));
-        } else {
-            new Thread(() -> {
-                BridgeClient.assignSplitSlot(slot, pkg, cls);
-                if (inst != null && inst.mHandler != null) {
-                    inst.mHandler.post(inst::pollRemoteStateAsync);
-                }
-            }).start();
-        }
-    }
-    private static ViewGroup sLauncherHost;
-    private static int sLauncherHostDisplayId = -1;
+    public static void performAssignSplitFromUi(int slot, int taskId, String pkg, String cls) { com.extbridge.helper.sky0458.controller.BridgeRuntimeEntry.assignSplit(slot,taskId,pkg,cls); }
 
     private Handler mHandler;
     private final ExecutorService mBg = Executors.newSingleThreadExecutor();
@@ -551,6 +536,22 @@ public class BridgeService extends Service {
         sInstance = this;
         com.extbridge.helper.sky0458.controller.BridgeRuntimeEntry.publish(this,new com.extbridge.helper.sky0458.model.BridgeRuntimeHooks(){
             public boolean destroyed(){return mDestroyed;}
+            public void dockHidden(boolean hidden){
+                if(Looper.myLooper()==Looper.getMainLooper())applyDockHidden(hidden);
+                else if(mHandler!=null)mHandler.post(()->applyDockHidden(hidden));
+            }
+            public void overlayHostChanged(){
+                if(Looper.myLooper()==Looper.getMainLooper())syncOverlayHostSurface(false);
+                else if(mHandler!=null)mHandler.post(()->syncOverlayHostSurface(false));
+            }
+            public void hostTouch(float x,float y){handleHostTouch(x,y);}
+            public boolean assignSplit(int slot,int tid,String pkg,String cls){
+                if(mHandler==null||mStageAnimView==null)return false;
+                int action=slot==0?BridgeClient.SPLIT_ASSIGN_LEFT_TOP:BridgeClient.SPLIT_ASSIGN_RIGHT_BOTTOM;
+                mHandler.post(()->performEnterOrAssignSplitAnimated(action,slot,tid,pkg,cls));
+                return true;
+            }
+
             public void moveCursor(float x,float y,boolean pressing){
                 if(Looper.myLooper()==mHandler.getLooper())updateCursorOnExt(x,y,pressing);
                 else mHandler.post(()->updateCursorOnExt(x,y,pressing));
@@ -1027,56 +1028,21 @@ public class BridgeService extends Service {
         }
     }
 
-    public static void setDockHidden(boolean hidden) {
-        BridgeService svc = sInstance;
-        if (svc == null) return;
-        if (Looper.myLooper() == Looper.getMainLooper()) {
-            svc.applyDockHidden(hidden);
-        } else if (svc.mHandler != null) {
-            svc.mHandler.post(() -> svc.applyDockHidden(hidden));
-        }
-    }
+    public static void setDockHidden(boolean hidden) { com.extbridge.helper.sky0458.controller.BridgeRuntimeEntry.dockHidden(hidden); }
 
-    public static void setLauncherOverlayHost(ViewGroup host, int displayId) {
-        sLauncherHost = host;
-        sLauncherHostDisplayId = displayId;
-        BridgeService svc = sInstance;
-        if (svc == null) return;
-        if (Looper.myLooper() == Looper.getMainLooper()) {
-            svc.syncOverlayHostSurface(false);
-        } else if (svc.mHandler != null) {
-            svc.mHandler.post(() -> svc.syncOverlayHostSurface(false));
-        }
-    }
+    public static void setLauncherOverlayHost(ViewGroup host, int displayId) { com.extbridge.helper.sky0458.controller.LauncherHostEntry.set(host,displayId); }
 
-    public static void clearLauncherOverlayHost(ViewGroup host) {
-        if (sLauncherHost == host) {
-            sLauncherHost = null;
-            sLauncherHostDisplayId = -1;
-            BridgeService svc = sInstance;
-            if (svc == null) return;
-            if (Looper.myLooper() == Looper.getMainLooper()) {
-                svc.syncOverlayHostSurface(false);
-            } else if (svc.mHandler != null) {
-                svc.mHandler.post(() -> svc.syncOverlayHostSurface(false));
-            }
-        }
-    }
+    public static void clearLauncherOverlayHost(ViewGroup host) { com.extbridge.helper.sky0458.controller.LauncherHostEntry.clear(host); }
 
-    public static void dismissPanelOnHostTouch(float winX, float winY) {
-        BridgeService svc = sInstance;
-        if (svc != null) {
-            svc.handleHostTouch(winX, winY);
-        }
-    }
+    public static void dismissPanelOnHostTouch(float winX, float winY) { com.extbridge.helper.sky0458.controller.BridgeRuntimeEntry.hostTouch(winX,winY); }
 
     private boolean shouldHostInLauncher() {
         return !mForceWindowOverlaysDuringAnim
                 && (mStageAnimView == null || !mStageAnimView.isAnimating())
                 && !mUsingA11yOverlay
                 && mAttachedVdId > 0
-                && sLauncherHost != null
-                && sLauncherHostDisplayId == mAttachedVdId
+                && com.extbridge.helper.sky0458.controller.LauncherHostEntry.host() != null
+                && com.extbridge.helper.sky0458.controller.LauncherHostEntry.displayId() == mAttachedVdId
                 && (mLastStatus == null || mLastStatus.splitActive == 0);
     }
 
@@ -1106,7 +1072,7 @@ public class BridgeService extends Service {
         boolean wantHost = shouldHostInLauncher();
         if (!forceAttach && wantHost == mInLauncherHost) {
             ViewParent p = mDockRoot.getParent();
-            boolean rightParent = wantHost ? (p == sLauncherHost) : (p != null && !(p instanceof ViewGroup));
+            boolean rightParent = wantHost ? (p == com.extbridge.helper.sky0458.controller.LauncherHostEntry.host()) : (p != null && !(p instanceof ViewGroup));
             if (rightParent) return;
         }
         // Prevent detaching mid-close-animation from stranding an alpha=0 VISIBLE touch-eating popover
@@ -1155,32 +1121,32 @@ public class BridgeService extends Service {
                         mSplitDividerLp != null ? mSplitDividerLp.width : dp(mExtCtx, 40),
                         mSplitDividerLp != null ? mSplitDividerLp.height : dp(mExtCtx, 84),
                         Gravity.TOP | Gravity.LEFT);
-                safeAddToHost(sLauncherHost, mSplitDividerRoot, sdlp);
+                safeAddToHost(com.extbridge.helper.sky0458.controller.LauncherHostEntry.host(), mSplitDividerRoot, sdlp);
             }
             if (mDockEdgeTrigger != null) {
                 FrameLayout.LayoutParams elp = new FrameLayout.LayoutParams(
                         dp(mExtCtx, 220), dp(mExtCtx, 16), Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
-                safeAddToHost(sLauncherHost, mDockEdgeTrigger, elp);
+                safeAddToHost(com.extbridge.helper.sky0458.controller.LauncherHostEntry.host(), mDockEdgeTrigger, elp);
             }
             FrameLayout.LayoutParams dlp = new FrameLayout.LayoutParams(
                     mDockLp != null ? mDockLp.width : ViewGroup.LayoutParams.WRAP_CONTENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT,
                     Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
             dlp.bottomMargin = dp(mExtCtx, 10);
-            safeAddToHost(sLauncherHost, mDockRoot, dlp);
+            safeAddToHost(com.extbridge.helper.sky0458.controller.LauncherHostEntry.host(), mDockRoot, dlp);
 
             if (mSplitMenuRoot != null) {
                 FrameLayout.LayoutParams smlp = new FrameLayout.LayoutParams(
                         dp(mExtCtx, 296), ViewGroup.LayoutParams.WRAP_CONTENT,
                         Gravity.TOP | Gravity.LEFT);
-                safeAddToHost(sLauncherHost, mSplitMenuRoot, smlp);
+                safeAddToHost(com.extbridge.helper.sky0458.controller.LauncherHostEntry.host(), mSplitMenuRoot, smlp);
             }
 
             if (mTaskBubbleRoot != null) {
                 FrameLayout.LayoutParams tblp = new FrameLayout.LayoutParams(
                         ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
                         Gravity.TOP | Gravity.LEFT);
-                safeAddToHost(sLauncherHost, mTaskBubbleRoot, tblp);
+                safeAddToHost(com.extbridge.helper.sky0458.controller.LauncherHostEntry.host(), mTaskBubbleRoot, tblp);
             }
 
             FrameLayout.LayoutParams plp = new FrameLayout.LayoutParams(
@@ -1190,7 +1156,7 @@ public class BridgeService extends Service {
                 plp.leftMargin = mPanelLp.x;
                 plp.topMargin = mPanelLp.y;
             }
-            safeAddToHost(sLauncherHost, mPanelRoot, plp);
+            safeAddToHost(com.extbridge.helper.sky0458.controller.LauncherHostEntry.host(), mPanelRoot, plp);
 
             mCursorView.setClickable(false);
             mCursorView.setFocusable(false);
@@ -1198,13 +1164,13 @@ public class BridgeService extends Service {
             mCursorView.setTranslationZ(dp(mExtCtx, 48));
             FrameLayout.LayoutParams clp = new FrameLayout.LayoutParams(
                     44, 44, Gravity.TOP | Gravity.LEFT);
-            safeAddToHost(sLauncherHost, mCursorView, clp);
+            safeAddToHost(com.extbridge.helper.sky0458.controller.LauncherHostEntry.host(), mCursorView, clp);
             mCursorView.bringToFront();
             if (mCursorLp != null) {
                 mCursorView.setTranslationX(mCursorLp.x);
                 mCursorView.setTranslationY(mCursorLp.y);
             }
-            sLauncherHost.post(() -> {
+            com.extbridge.helper.sky0458.controller.LauncherHostEntry.host().post(() -> {
                 if (mInLauncherHost) {
                     repositionDock();
                     repositionSplitDivider();
@@ -2330,9 +2296,9 @@ public class BridgeService extends Service {
         if (mSplitDividerRoot == null || mSplitDividerLp == null || mExtCtx == null) return;
         int surfW = Math.max(600, mOverlayW);
         int surfH = Math.max(600, mOverlayH);
-        if (mInLauncherHost && sLauncherHost != null && sLauncherHost.getWidth() > 0 && sLauncherHost.getHeight() > 0) {
-            surfW = sLauncherHost.getWidth();
-            surfH = sLauncherHost.getHeight();
+        if (mInLauncherHost && com.extbridge.helper.sky0458.controller.LauncherHostEntry.host() != null && com.extbridge.helper.sky0458.controller.LauncherHostEntry.host().getWidth() > 0 && com.extbridge.helper.sky0458.controller.LauncherHostEntry.host().getHeight() > 0) {
+            surfW = com.extbridge.helper.sky0458.controller.LauncherHostEntry.host().getWidth();
+            surfH = com.extbridge.helper.sky0458.controller.LauncherHostEntry.host().getHeight();
         }
         boolean port = surfH > surfW;
         int w = port ? dp(mExtCtx, 80) : dp(mExtCtx, 26);
@@ -2379,9 +2345,9 @@ public class BridgeService extends Service {
         if (mSplitMenuRoot == null || mSplitMenuLp == null || mExtCtx == null) return;
         int surfW = Math.max(600, mOverlayW);
         int surfH = Math.max(600, mOverlayH);
-        if (mInLauncherHost && sLauncherHost != null && sLauncherHost.getWidth() > 0 && sLauncherHost.getHeight() > 0) {
-            surfW = sLauncherHost.getWidth();
-            surfH = sLauncherHost.getHeight();
+        if (mInLauncherHost && com.extbridge.helper.sky0458.controller.LauncherHostEntry.host() != null && com.extbridge.helper.sky0458.controller.LauncherHostEntry.host().getWidth() > 0 && com.extbridge.helper.sky0458.controller.LauncherHostEntry.host().getHeight() > 0) {
+            surfW = com.extbridge.helper.sky0458.controller.LauncherHostEntry.host().getWidth();
+            surfH = com.extbridge.helper.sky0458.controller.LauncherHostEntry.host().getHeight();
         }
         int fixedMenuW = dp(mExtCtx, 296);
         mSplitMenuRoot.measure(
@@ -2760,8 +2726,8 @@ public class BridgeService extends Service {
 
         // Compute anchor horizontal center on virtual display
         int surfW = Math.max(600, mOverlayW);
-        if (mInLauncherHost && sLauncherHost != null && sLauncherHost.getWidth() > 0) {
-            surfW = sLauncherHost.getWidth();
+        if (mInLauncherHost && com.extbridge.helper.sky0458.controller.LauncherHostEntry.host() != null && com.extbridge.helper.sky0458.controller.LauncherHostEntry.host().getWidth() > 0) {
+            surfW = com.extbridge.helper.sky0458.controller.LauncherHostEntry.host().getWidth();
         }
         int anchorCx = surfW / 2;
         if (anchor != null && mDockRoot != null && mDockRoot.getWidth() > 0) {
@@ -2839,9 +2805,9 @@ public class BridgeService extends Service {
         if (mTaskBubbleRoot == null || mTaskBubbleLp == null || mExtCtx == null) return;
         int surfW = Math.max(600, mOverlayW);
         int surfH = Math.max(600, mOverlayH);
-        if (mInLauncherHost && sLauncherHost != null && sLauncherHost.getWidth() > 0 && sLauncherHost.getHeight() > 0) {
-            surfW = sLauncherHost.getWidth();
-            surfH = sLauncherHost.getHeight();
+        if (mInLauncherHost && com.extbridge.helper.sky0458.controller.LauncherHostEntry.host() != null && com.extbridge.helper.sky0458.controller.LauncherHostEntry.host().getWidth() > 0 && com.extbridge.helper.sky0458.controller.LauncherHostEntry.host().getHeight() > 0) {
+            surfW = com.extbridge.helper.sky0458.controller.LauncherHostEntry.host().getWidth();
+            surfH = com.extbridge.helper.sky0458.controller.LauncherHostEntry.host().getHeight();
         }
         mTaskBubbleRoot.measure(
                 View.MeasureSpec.makeMeasureSpec(surfW, View.MeasureSpec.AT_MOST),
@@ -2893,8 +2859,8 @@ public class BridgeService extends Service {
         if (mDockRoot == null || mDockLp == null || mExtCtx == null) return;
         try {
             int surfW = mOverlayW;
-            if (mInLauncherHost && sLauncherHost != null && sLauncherHost.getWidth() > 0) {
-                surfW = sLauncherHost.getWidth();
+            if (mInLauncherHost && com.extbridge.helper.sky0458.controller.LauncherHostEntry.host() != null && com.extbridge.helper.sky0458.controller.LauncherHostEntry.host().getWidth() > 0) {
+                surfW = com.extbridge.helper.sky0458.controller.LauncherHostEntry.host().getWidth();
             }
             int dw = mDockRoot.getWidth();
             int maxW = Math.max(200, surfW - dp(mExtCtx, 20));
@@ -2930,9 +2896,9 @@ public class BridgeService extends Service {
         try {
             int surfW = mOverlayW;
             int surfH = mOverlayH;
-            if (mInLauncherHost && sLauncherHost != null) {
-                if (sLauncherHost.getWidth() > 0) surfW = sLauncherHost.getWidth();
-                if (sLauncherHost.getHeight() > 0) surfH = sLauncherHost.getHeight();
+            if (mInLauncherHost && com.extbridge.helper.sky0458.controller.LauncherHostEntry.host() != null) {
+                if (com.extbridge.helper.sky0458.controller.LauncherHostEntry.host().getWidth() > 0) surfW = com.extbridge.helper.sky0458.controller.LauncherHostEntry.host().getWidth();
+                if (com.extbridge.helper.sky0458.controller.LauncherHostEntry.host().getHeight() > 0) surfH = com.extbridge.helper.sky0458.controller.LauncherHostEntry.host().getHeight();
             }
             int pw = mPanelRoot.getWidth();
             int ph = mPanelRoot.getHeight();
@@ -2985,8 +2951,8 @@ public class BridgeService extends Service {
     private void updateTaskStrip(List<BridgeClient.TaskEntry> tasks) {
         if (mTaskStrip == null || mExtCtx == null) return;
         int surfW = mOverlayW;
-        if (mInLauncherHost && sLauncherHost != null && sLauncherHost.getWidth() > 0) {
-            surfW = sLauncherHost.getWidth();
+        if (mInLauncherHost && com.extbridge.helper.sky0458.controller.LauncherHostEntry.host() != null && com.extbridge.helper.sky0458.controller.LauncherHostEntry.host().getWidth() > 0) {
+            surfW = com.extbridge.helper.sky0458.controller.LauncherHostEntry.host().getWidth();
         }
         int fixedW = dp(mExtCtx, 390);
         int slotW = Math.max(1, dp(mExtCtx, 42));

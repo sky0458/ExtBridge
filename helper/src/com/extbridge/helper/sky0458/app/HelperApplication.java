@@ -20,7 +20,8 @@ public final class HelperApplication extends Application {
             new LegacyClientService<>(new LegacyClientDomain<>(new AndroidLegacyClientRepository()));
         BridgeClient.install(client);
         BridgeRuntimeService<Context> runtime=new BridgeRuntimeService<>(new com.extbridge.helper.sky0458.domain.BridgeRuntimeDomain<>(
-            new com.extbridge.helper.sky0458.repo.manager.AndroidBridgeRuntimeRepository(()->client.execSysAction(6,-1,null))));
+            new com.extbridge.helper.sky0458.repo.manager.AndroidBridgeRuntimeRepository(()->client.execSysAction(6,-1,null),
+                (slot,pkg,cls)->client.splitActionDetailed(slot==0?1:2,-1,pkg,cls,new com.extbridge.helper.sky0458.model.LegacySplitRecord()))));
         com.extbridge.helper.sky0458.controller.BridgeRuntimeEntry.install(runtime);
         com.extbridge.helper.sky0458.controller.TouchpadEntry.install(new TouchpadService<>(
             new com.extbridge.helper.sky0458.domain.TouchpadDomain<>(new com.extbridge.helper.sky0458.repo.manager.AndroidTouchpadRepository(
@@ -77,8 +78,35 @@ public final class HelperApplication extends Application {
             new com.extbridge.helper.sky0458.domain.PairNotificationDomain<>(
                 new com.extbridge.helper.sky0458.repo.manager.activation.AndroidPairNotificationRepository(runtime::ensureStarted,
                     ()->client.readStatus(new com.extbridge.helper.sky0458.model.LegacyStatusRecord()).connected))));
-        com.extbridge.helper.sky0458.controller.NavAssistEntry.install(new NavigationService<>(
-            new com.extbridge.helper.sky0458.domain.NavigationDomain<>()));
+        NavigationService<com.extbridge.helper.sky0458.controller.NavAssistEntry> nav=new NavigationService<>(
+            new com.extbridge.helper.sky0458.domain.NavigationDomain<>());
+        com.extbridge.helper.sky0458.controller.NavAssistEntry.install(nav);
+        LauncherHostService<android.view.ViewGroup> launcherHost=new LauncherHostService<>(
+            new com.extbridge.helper.sky0458.domain.LauncherHostDomain<>(),runtime::overlayHostChanged);
+        com.extbridge.helper.sky0458.controller.LauncherHostEntry.install(launcherHost);
+        com.extbridge.helper.sky0458.controller.LauncherEntry.install(new LauncherService<>(
+            new com.extbridge.helper.sky0458.domain.LauncherDomain<>(new com.extbridge.helper.sky0458.repo.manager.AndroidLauncherRepository(
+                new com.extbridge.helper.sky0458.repo.LauncherRepository.Backend<android.app.Activity,android.graphics.Bitmap,android.view.ViewGroup>(){
+                    public com.extbridge.helper.sky0458.model.LegacyStatusRecord status(){return client.readStatus(new com.extbridge.helper.sky0458.model.LegacyStatusRecord());}
+                    public boolean binderConnected(){return client.getService()!=null;}
+                    public void requestBinder(android.app.Activity ctx){client.requestBinder(ctx);}
+                    public void onBinder(Runnable r){client.setOnBinderReady(r);}
+                    public void removeBinder(Runnable r){client.removeOnBinderReady(r);}
+                    public void start(android.app.Activity ctx){runtime.ensureStarted(ctx);}
+                    public void dockHidden(boolean v){runtime.dockHidden(v);}
+                    public void setHost(android.view.ViewGroup h,int d){launcherHost.set(h,d);}
+                    public void clearHost(android.view.ViewGroup h){launcherHost.clear(h);}
+                    public void hostTouch(float x,float y){runtime.hostTouch(x,y);}
+                    public boolean accessibilityRunning(){return nav.running();}
+                    public void assignSplit(int slot,int tid,String pkg,String cls){runtime.assignSplit(slot,tid,pkg,cls);}
+                    public boolean launchComponent(String p,String c){return client.launchComponent(p,c);}
+                    public int prepareAppLaunch(String p){return client.prepareAppLaunch(p);}
+                    public android.graphics.Bitmap wallpaper(boolean force){return client.getWallpaperBitmap(force);}
+                    public java.util.Map<String,Integer> modes(){return client.getAllAppModes();}
+                    public void setMode(String p,int m,boolean restart){client.setAppMode(p,m,restart);}
+                    public void resetModes(){client.resetAllAppModes();}
+                }))));
+
         com.extbridge.helper.sky0458.controller.BridgeProviderEntry.install(new ProviderCommandService<>(
             new com.extbridge.helper.sky0458.domain.ProviderCommandDomain<>(
                 new com.extbridge.helper.sky0458.repo.manager.AndroidProviderCommandRepository(

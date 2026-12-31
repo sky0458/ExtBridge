@@ -16,5 +16,8 @@ public final class BridgeRuntimeEntry{
     public static void moveCursor(float x,float y,boolean pressing){service.moveCursor(x,y,pressing);}
     public static boolean blackoutActive(){return service.blackoutActive();}
     public static void toggleBlackout(Context ctx){service.toggleBlackout(ctx);}
+    public static void dockHidden(boolean v){service.dockHidden(v);}
+    public static void hostTouch(float x,float y){service.hostTouch(x,y);}
+    public static void assignSplit(int slot,int tid,String pkg,String cls){service.assignSplit(slot,tid,pkg,cls);}
     public static void edgeCapture(boolean enter){service.edgeCapture(enter);}
 }

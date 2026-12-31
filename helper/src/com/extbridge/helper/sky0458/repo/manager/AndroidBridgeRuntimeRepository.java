@@ -5,8 +5,13 @@ import android.os.Build;
 import com.extbridge.helper.sky0458.repo.BridgeRuntimeRepository;
 import com.extbridge.helper.sky0458.protocol.ManifestComponents;
 public final class AndroidBridgeRuntimeRepository implements BridgeRuntimeRepository<Context>{
+    @FunctionalInterface public interface SplitAssign{void assign(int slot,String pkg,String cls);}
     private final Runnable remoteBlackout;
-    public AndroidBridgeRuntimeRepository(Runnable remoteBlackout){this.remoteBlackout=remoteBlackout;}
+    private final SplitAssign split;
+    public AndroidBridgeRuntimeRepository(Runnable remoteBlackout,SplitAssign split){this.remoteBlackout=remoteBlackout;this.split=split;}
+    public void fallbackAssign(int slot,String pkg,String cls,Runnable refresh){
+        new Thread(()->{split.assign(slot,pkg,cls);if(refresh!=null)refresh.run();}).start();
+    }
     public void toggleRemoteBlackout(){new Thread(remoteBlackout).start();}
     public void start(Context ctx){
         try{

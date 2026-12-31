@@ -17,6 +17,10 @@ public final class BridgeRuntimeService<C>{
     public int rightClickTarget(int x,int y){return domain.rightClickTarget(x,y);}
     public boolean blackoutActive(){return domain.blackoutActive();}
     public void toggleBlackout(C ctx){domain.toggleBlackout(ctx);}
+    public void dockHidden(boolean v){domain.dockHidden(v);}
+    public void overlayHostChanged(){domain.overlayHostChanged();}
+    public void hostTouch(float x,float y){domain.hostTouch(x,y);}
+    public void assignSplit(int slot,int tid,String pkg,String cls){domain.assignSplit(slot,tid,pkg,cls);}
     public void noteCapturedPointer(){domain.noteCapturedPointer();}
     public void edgeCapture(boolean enter){domain.edgeCapture(enter);}
 }
