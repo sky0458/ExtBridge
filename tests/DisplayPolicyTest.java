@@ -108,6 +108,12 @@ public final class DisplayPolicyTest {
         check(!helper.stillValid(basic.local,basic.epoch,ready),"F04 active legacy disallows basic window");
         remote.state=new Snapshot(Snapshot.Transport.READY,44,-1,true,Set.of(),List.of());
         check(helper.stillValid(basic.local,basic.epoch,helper.refresh()),"F04 suspended legacy permits window");
+        local.set(0,new Screen(30,"screen 30","thirdparty30",true,true,5,false,false,1920,1080,0,160,120,0));
+        Screen current=helper.currentScreen(basic.local,basic.epoch,helper.refresh());
+        check(current!=null&&current.generation==basic.local.generation&&current.refreshHz==120&&current.sameGeometry(basic.local),"D14 attached basic metrics refresh returns same-generation FPS snapshot");
+        local.set(0,new Screen(30,"screen 30","thirdparty30",true,true,5,false,false,1280,720,1,180,120,0));
+        current=helper.currentScreen(basic.local,basic.epoch,helper.refresh());
+        check(current!=null&&current.generation==basic.local.generation&&!current.sameGeometry(basic.local),"D14 resize/rotate/density update same window lease");
         remote.state=new Snapshot(Snapshot.Transport.READY,45,-1,true,Set.of(),List.of());
         check(!helper.prepareBasic(basic)&&!helper.selectLegacy(legacy),"F10 reject stale remote epoch");
         helper.removed(30);check(!helper.prepareBasic(basic),"F03 stale local ID rejected after remove");

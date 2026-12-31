@@ -29,12 +29,13 @@ public final class OutputService {
         return choice.local!=null && local.matches(choice.local.id,choice.local.generation)
                 && output.prepareBasic(choice,output.remote());
     }
-    public boolean stillValid(Screen screen, long epoch, State state) {
-        if (epoch != state.remote.epoch) return false;
+    public Screen currentScreen(Screen screen,long epoch,State state) {
+        if(screen==null||epoch!=state.remote.epoch)return null;
         for(Choice choice:state.choices)
-            if(choice.local!=null && choice.local.id==screen.id && choice.local.generation==screen.generation
-                    && choice.basicAllowed && (state.remote.transport==Snapshot.Transport.OFFLINE
-                    || (state.remote.activeLegacy<0 && state.remote.suspended))) return true;
-        return false;
+            if(choice.local!=null&&choice.local.id==screen.id&&choice.local.generation==screen.generation
+                    &&choice.basicAllowed&&(state.remote.transport==Snapshot.Transport.OFFLINE
+                    ||(state.remote.activeLegacy<0&&state.remote.suspended)))return choice.local;
+        return null;
     }
+    public boolean stillValid(Screen screen,long epoch,State state){return currentScreen(screen,epoch,state)!=null;}
 }

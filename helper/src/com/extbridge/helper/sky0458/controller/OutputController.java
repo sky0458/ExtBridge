@@ -7,6 +7,7 @@ import android.os.Handler;
 import android.os.Looper;
 import android.view.Display;
 import android.widget.Toast;
+import android.widget.ArrayAdapter;
 import com.extbridge.helper.sky0458.R;
 import com.extbridge.common.model.Screen;
 import com.extbridge.helper.sky0458.service.OutputService;
@@ -27,6 +28,9 @@ public final class OutputController implements DisplayManager.DisplayListener, A
     private boolean running,closed,refreshing;
     private long revision;
     private AlertDialog chooser;
+    private ArrayAdapter<String> chooserAdapter;
+    private List<String> chooserLabels=Collections.emptyList();
+    private List<Runnable> chooserActions=Collections.emptyList();
 
     public OutputController(Activity activity,DisplayManager manager,OutputService service) {
         this.activity=activity;this.manager=manager;this.service=service;
@@ -59,7 +63,6 @@ public final class OutputController implements DisplayManager.DisplayListener, A
         revision++;
         service.removed(id);
         if(output!=null&&output.id==id)dismiss();
-        if(chooser!=null){chooser.dismiss(); chooser=null;}
         refresh();
     }
     private void refresh() {
@@ -76,7 +79,12 @@ public final class OutputController implements DisplayManager.DisplayListener, A
             ui.post(()->{
                 refreshing=false;
                 if(!running||token!=revision)return;
-                if(output!=null&&!service.stillValid(output,outputEpoch,state))dismiss();
+                if(output!=null){
+                    Screen latest=service.currentScreen(output,outputEpoch,state);
+                    if(latest==null)dismiss();
+                    else if(window!=null){output=latest;window.updateMetrics(latest);}
+                }
+                if(chooser!=null&&chooser.isShowing())renderChooser(state);
             });
         });
     }
@@ -84,35 +92,50 @@ public final class OutputController implements DisplayManager.DisplayListener, A
         if(!running||closed)return;
         final long token=++revision;
         worker.execute(()->{
-            OutputService.State state=service.refresh();
-            ui.post(()->{
-                if(!running||token!=revision)return;
-                List<String> labels=new ArrayList<>();
-                List<Runnable> commands=new ArrayList<>();
-                if(window!=null) {
-                    labels.add(activity.getString(R.string.presentation_close));commands.add(this::dismiss);
-                }
-                for(Choice choice:state.choices) {
-                    String label=choice.local!=null
-                            ? activity.getString(R.string.presentation_local_label,choice.local.id,choice.local.name,
-                                    choice.local.width,choice.local.height,Math.round(choice.local.refreshHz))
-                                + activity.getString(R.string.presentation_metrics_suffix,choice.local.densityDpi,choice.local.rotation*90,choice.local.state,choice.local.flags)
-                            : activity.getString(R.string.presentation_remote_label,choice.remote.id);
-                    if(choice.basicAllowed) {labels.add(label+activity.getString(R.string.presentation_basic_suffix));commands.add(()->select(choice,false));}
-                    if(choice.legacyAllowed()) {labels.add(label+activity.getString(R.string.presentation_legacy_suffix));commands.add(()->select(choice,true));}
-                    if(!choice.basicAllowed&&!choice.legacyAllowed()) {
-                        labels.add(label+activity.getString(R.string.presentation_unavailable_suffix));commands.add(()->toast(R.string.presentation_unavailable));
-                    }
-                }
-                if(chooser!=null) chooser.dismiss();
-                AlertDialog.Builder builder=new AlertDialog.Builder(activity)
-                    .setTitle(R.string.presentation_dialog).setNegativeButton(android.R.string.cancel,null);
-                if(labels.isEmpty()) builder.setMessage(R.string.presentation_empty);
-                else builder.setItems(labels.toArray(new String[0]),(dialog,index)->commands.get(index).run());
-                chooser=builder.show();
-            });
+            try {
+                OutputService.State state=service.refresh();
+                ui.post(()->{if(running&&token==revision)renderChooser(state);});
+            }catch(RuntimeException failure){ui.post(()->{if(running&&token==revision)toast(R.string.presentation_unavailable);});}
         });
     }
+
+    /** Chooser rows update separately from the mounted Presentation. Keep the dialog/list instance;
+     * update click actions even if labels are identical (e.g. reused ID and new generation).
+     */
+    private void renderChooser(OutputService.State state) {
+        List<String> labels=new ArrayList<>();
+        List<Runnable> commands=new ArrayList<>();
+        if(window!=null){labels.add(activity.getString(R.string.presentation_close));commands.add(this::dismiss);}
+        for(Choice choice:state.choices){
+            String label=choice.local!=null
+                ? activity.getString(R.string.presentation_local_label,choice.local.id,choice.local.name,
+                        choice.local.width,choice.local.height,Math.round(choice.local.refreshHz))
+                    + activity.getString(R.string.presentation_metrics_suffix,choice.local.densityDpi,choice.local.rotation*90,choice.local.state,choice.local.flags)
+                : activity.getString(R.string.presentation_remote_label,choice.remote.id);
+            if(choice.basicAllowed){labels.add(label+activity.getString(R.string.presentation_basic_suffix));commands.add(()->select(choice,false));}
+            if(choice.legacyAllowed()){labels.add(label+activity.getString(R.string.presentation_legacy_suffix));commands.add(()->select(choice,true));}
+            if(!choice.basicAllowed&&!choice.legacyAllowed()){labels.add(label+activity.getString(R.string.presentation_unavailable_suffix));commands.add(()->toast(R.string.presentation_unavailable));}
+        }
+        if(labels.isEmpty()){labels.add(activity.getString(R.string.presentation_empty));commands.add(()->{});}
+        chooserActions=commands;
+        if(chooser!=null&&chooser.isShowing()&&chooserAdapter!=null){
+            if(!chooserLabels.equals(labels)){
+                chooserAdapter.setNotifyOnChange(false);
+                chooserAdapter.clear();chooserAdapter.addAll(labels);chooserAdapter.notifyDataSetChanged();
+                chooserLabels=new ArrayList<>(labels);
+            }
+            return;
+        }
+        chooserLabels=new ArrayList<>(labels);
+        chooserAdapter=new ArrayAdapter<>(activity,android.R.layout.simple_list_item_1,new ArrayList<>(labels));
+        AlertDialog next=new AlertDialog.Builder(activity)
+            .setTitle(R.string.presentation_dialog).setNegativeButton(android.R.string.cancel,null)
+            .setAdapter(chooserAdapter,(dialog,index)->{if(index>=0&&index<chooserActions.size())chooserActions.get(index).run();})
+            .show();
+        chooser=next;
+        next.setOnDismissListener(dialog->{if(chooser==next){chooser=null;chooserAdapter=null;chooserActions=Collections.emptyList();chooserLabels=Collections.emptyList();}});
+    }
+
     private void select(Choice choice,boolean legacy) {
         if(!running)return;
         long token=++revision;
@@ -124,8 +147,9 @@ public final class OutputController implements DisplayManager.DisplayListener, A
                 if(!running||token!=revision)return;
                 if(!accepted){toast(R.string.presentation_stale);return;}
                 if(legacy){toast(R.string.presentation_legacy_accepted);return;}
-                if(!service.stillValid(choice.local,choice.epoch,now)){toast(R.string.presentation_changed);return;}
-                show(choice.local,choice.epoch);
+                Screen latest=service.currentScreen(choice.local,choice.epoch,now);
+                if(latest==null){toast(R.string.presentation_changed);return;}
+                show(latest,choice.epoch);
             });
         });
     }
@@ -137,6 +161,7 @@ public final class OutputController implements DisplayManager.DisplayListener, A
             next.show();
             ExternalPresentation previous=window;
             window=next;output=screen;outputEpoch=epoch;
+            next.updateMetrics(screen);
             next.setOnDismissListener(dialog->{if(window==next){window=null;output=null;}});
             if(previous!=null)previous.dismiss();
             toast(R.string.presentation_shown);
