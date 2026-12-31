@@ -46,7 +46,7 @@ renderer=(ROOT/"bridge/src/com/extbridge/daemon/repo/manager/AndroidMirrorCursor
 cursor=re.search(r"^    public void render\([^\n]*\)\s*\{",renderer,re.M)
 cursor_body=renderer[cursor.end():renderer.index("\n    }",cursor.end())].replace("resources.","OUTPUT_RESOURCES.")
 # Original cursor render ran between attachMirrorDisplay and mirror geometry/reassert.
-position=actual.index("    private static void notifyMirrorEdgeCapture")
+position=actual.index("    private static boolean updateMirrorGeometry")
 actual=actual[:position]+cursor_body+"\n"+actual[position:]
 actual=re.sub(r'OUTPUT_RESOURCES\.get([A-Za-z0-9]+)\(\)',r's\1',actual)
 actual=actual.replace("SkyBridgeDaemon.CONFIG.physicalWidth()","sPhysW")

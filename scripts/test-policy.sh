@@ -129,3 +129,8 @@ python3 scripts/check-compat-cursor-owner.py
 javac --release 11 -encoding UTF-8 -cp "$out" -d "$out" tests/ProjectionConfigPolicyTest.java
 java -cp "$out" ProjectionConfigPolicyTest
 python3 scripts/check-projection-config-owner.py
+mkdir -p "$out/binder-entry"
+javac --release 11 -encoding UTF-8 -cp "$out" -d "$out/binder-entry" \
+    $(find tests/binder-entry-fixture -name '*.java') bridge/src/com/extbridge/daemon/controller/DaemonBinderEntry.java tests/DaemonBinderEntryTest.java
+java -cp "$out/binder-entry:$out" DaemonBinderEntryTest
+python3 scripts/check-daemon-entry-owner.py

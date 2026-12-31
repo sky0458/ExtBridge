@@ -50,7 +50,7 @@ print(f"PASS migrated architecture imports {len(files)} files + 4 negative fixtu
 baseline=subprocess.check_output(['git','show','ee4eca4b793311d1f41e10fb0c38b0ba3155e369:bridge/src/com/extbridge/daemon/ExtBridge.java'],cwd=ROOT,text=True)
 actual=(daemon/'SkyBridgeDaemon.java').read_text()
 def branches(s):
-    end=s.index('            return super.onTransact(code, data, reply, flags);')
+    end=re.search(r'^[ \t]+return super\.onTransact\(code, data, reply, flags\);',s,re.M).start()
     s=s[:end]
     pattern=r'^(?:            if|            } else if) \(code == (\d+)\) \{'
     found=list(re.finditer(pattern,s,re.M));bodies={}
@@ -60,7 +60,7 @@ def branches(s):
             assert body.endswith('            }\n');body=body[:-14]
         bodies[int(m[1])]=body.replace('MirrorGeom ','MirrorGeometry ').replace('com.extbridge.helper.sky0458','com.extbridge.helper')
     return bodies
-old=branches(baseline);new=branches(actual)
+old=branches(baseline);new=branches((daemon/'controller/DaemonBinderEntry.java').read_text())
 input_codes={10,11,13,14,17,18,19,41,42,43}
 output_codes={15,16,21,28,29,34,38,99}
 task_codes={12,20,23,24,25,30,31,32,33,35,36,37}
@@ -72,8 +72,9 @@ assert not new and moved==set(old)
 assert new=={code:body for code,body in old.items() if code not in moved}, "unmigrated legacy wire branch changed"
 def shape(s):
     return re.findall(r'\b(data\.(?:readInt|readFloat|readString|dataAvail)|reply\.write(?:Int|String|ByteArray))\(',s)
-auth=actual.index('if (!isTrustedCaller(Binder.getCallingUid()))')
-enforce=actual.index('data.enforceInterface(BINDER_DESC);',actual.index('if (code >= 10 && code <= 99)',auth))
+entry=(daemon/'controller/DaemonBinderEntry.java').read_text()
+auth=entry.index('if (!isTrustedCaller(Binder.getCallingUid()))')
+enforce=entry.index('data.enforceInterface(BINDER_DESC);',entry.index('if (code >= 10 && code <= 99)',auth))
 for name,expected,dispatch in [('LegacyInputWireCodec',input_codes,'legacyInputWire'),('LegacyOutputWireCodec',output_codes,'legacyOutputWire'),('LegacyTaskWireCodec',task_codes,'legacyTaskWire'),('LegacySystemWireCodec',system_codes,'legacySystemWire'),('LegacyGraphicsWireCodec',graphics_codes,'legacyGraphicsWire')]:
     codec=(daemon/'controller'/(name+'.java')).read_text()
     observed=set(map(int,re.findall(r'case (\d+):',codec)))
@@ -90,7 +91,10 @@ for name,expected,dispatch in [('LegacyInputWireCodec',input_codes,'legacyInputW
         if code==39:
             expected_shape=['reply.writeString']*3+['reply.writeInt']+['reply.writeString']*5
         assert shape(parts[i+1])==expected_shape, f'v1 field shape changed: {code}'
-    assert auth<enforce<actual.index(dispatch+'.handles(code)',enforce)
+    assert auth<enforce<entry.index('for(Route route:legacy)if(route.handles(code))',enforce)
+    assert dispatch+'.handles(c)' in actual and dispatch+'.transact(c,d,r)' in actual
+order=[actual.index(name+'.handles(c)') for name in ('legacyInputWire','legacyOutputWire','legacyTaskWire','legacySystemWire','legacyGraphicsWire')]
+assert order==sorted(order), "legacy route order changed"
 # Preserve actual original hardware-buffer/JPEG encoding, failure and finally
 # behavior in the Android graphics repository, with only typed port qualifiers.
 def snapshot_body(source,marker):
