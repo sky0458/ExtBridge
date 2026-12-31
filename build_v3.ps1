@@ -57,7 +57,13 @@ New-Item -ItemType Directory -Force "$BUILD\out" | Out-Null
 Remove-Item -Recurse -Force "$BUILD\bridge_classes\*" -ErrorAction SilentlyContinue
 
 Write-Host "=== 1. Compiling ExtBridge daemon -> extbridge.jar ==="
-& javac -encoding UTF-8 --release 11 -cp $ANDROID_JAR -d "$BUILD\bridge_classes" "$ROOT\bridge\src\com\extbridge\daemon\ExtBridge.java"
+Push-Location $ROOT
+try {
+    & python scripts/generate-identity.py
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+} finally { Pop-Location }
+$javaSources = Get-ChildItem -Recurse -Filter "*.java" "$ROOT\bridge\src", "$ROOT\common\src", "$BUILD\generated\identity" | ForEach-Object { $_.FullName }
+& javac -encoding UTF-8 --release 11 -cp $ANDROID_JAR -d "$BUILD\bridge_classes" @javaSources
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 $bridgeClasses = Get-ChildItem -Recurse -Filter "*.class" "$BUILD\bridge_classes" | ForEach-Object { $_.FullName }
@@ -94,7 +100,7 @@ try {
     Pop-Location
 }
 
-$EXPECTED_CERT_SHA256 = "e4f67b3012a16633006c64bfc9d5a95c7bdda10826bd729777c2a3066f49117c"
+$EXPECTED_CERT_SHA256 = $env:EXTBRIDGE_FORK_CERT_SHA256
 $OFFICIAL_REPO = "duppjuzo/ExtBridge"
 $isOfficialCiRepo = (-not $env:GITHUB_REPOSITORY) -or ($env:GITHUB_REPOSITORY -ieq $OFFICIAL_REPO)
 if ($env:GITHUB_REPOSITORY -and (-not $isOfficialCiRepo)) {
@@ -113,8 +119,8 @@ if ($signedApk) {
         if ($LASTEXITCODE -ne 0) {
             throw "APK signature verification failed:`n$certOut"
         }
-        if (($env:ALLOW_CUSTOM_RELEASE_CERT -ne "1") -and ($certOut -notmatch $EXPECTED_CERT_SHA256)) {
-            throw "APK signer SHA-256 does not match official release certificate ($EXPECTED_CERT_SHA256):`n$certOut"
+        if ((-not $EXPECTED_CERT_SHA256) -or ($certOut -notmatch $EXPECTED_CERT_SHA256)) {
+            throw "APK signer SHA-256 does not match pinned fork certificate ($EXPECTED_CERT_SHA256):`n$certOut"
         }
     }
     Copy-Item -Path $signedApk.FullName -Destination "$BUILD\out\exthelper.apk" -Force

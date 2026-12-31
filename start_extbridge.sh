@@ -21,23 +21,23 @@ if [ "$(id -u 2>/dev/null)" = "0" ]; then
 fi
 
 is_daemon_alive() {
-    pgrep -f '^app_process.*ExtBridge' >/dev/null 2>&1 || pgrep -f '^/system/bin/app_process.*ExtBridge' >/dev/null 2>&1
+    pgrep -f '^app_process.*com[.]extbridge[.]daemon[.]SkyBridgeDaemon( |$)' >/dev/null 2>&1 || pgrep -f '^/system/bin/app_process.*com[.]extbridge[.]daemon[.]SkyBridgeDaemon( |$)' >/dev/null 2>&1
 }
 
 kill_old_daemon() {
     if is_daemon_alive; then
-        (pkill -f '^app_process.*ExtBridge' 2>/dev/null || true)
-        (pkill -f '^/system/bin/app_process.*ExtBridge' 2>/dev/null || true)
+        (pkill -f '^app_process.*com[.]extbridge[.]daemon[.]SkyBridgeDaemon( |$)' 2>/dev/null || true)
+        (pkill -f '^/system/bin/app_process.*com[.]extbridge[.]daemon[.]SkyBridgeDaemon( |$)' 2>/dev/null || true)
         sleep 1.0
-        (pkill -f -l KILL '^app_process.*ExtBridge' 2>/dev/null || true)
-        (pkill -f -l KILL '^/system/bin/app_process.*ExtBridge' 2>/dev/null || true)
+        (pkill -f -l KILL '^app_process.*com[.]extbridge[.]daemon[.]SkyBridgeDaemon( |$)' 2>/dev/null || true)
+        (pkill -f -l KILL '^/system/bin/app_process.*com[.]extbridge[.]daemon[.]SkyBridgeDaemon( |$)' 2>/dev/null || true)
     fi
 }
 
-APK_PATH=$(pm path com.extbridge.helper 2>/dev/null | sed -n 's/^package://p' | tr -d '\r' | head -n1)
+APK_PATH=$(pm path com.extbridge.helper.sky0458 2>/dev/null | sed -n 's/^package://p' | tr -d '\r' | head -n1)
 
 if [ -n "$APK_PATH" ]; then
-    TMP_JAR=$(mktemp /data/local/tmp/extbridge.XXXXXX 2>/dev/null)
+    TMP_JAR=$(mktemp /data/local/tmp/extbridge_sky0458.XXXXXX 2>/dev/null)
     if [ -z "$TMP_JAR" ] || [ -L "$TMP_JAR" ]; then
         rm -f "$TMP_JAR" 2>/dev/null
         echo "ERR_STAGE_JAR: failed to create exclusive temp file in /data/local/tmp" >&2
@@ -64,66 +64,62 @@ if [ -n "$APK_PATH" ]; then
 
     chmod 644 "$TMP_JAR" || { rm -f "$TMP_JAR" 2>/dev/null; exit 21; }
 
-    if ! timeout 6 env CLASSPATH="$TMP_JAR" app_process /data/local/tmp com.extbridge.daemon.ExtBridge --verify-helper >/dev/null 2>&1; then
+    if ! timeout 6 env CLASSPATH="$TMP_JAR" app_process /data/local/tmp com.extbridge.daemon.SkyBridgeDaemon --verify-helper >/dev/null 2>&1; then
         rm -f "$TMP_JAR" 2>/dev/null
-        echo "ERR_UNTRUSTED_APK: extracted daemon rejected com.extbridge.helper signing certificate" >&2
+        echo "ERR_UNTRUSTED_APK: extracted daemon rejected com.extbridge.helper.sky0458 signing certificate" >&2
         exit 24
     fi
 
-    (timeout 8 env CLASSPATH="$TMP_JAR" /system/bin/app_process /data/local/tmp com.extbridge.daemon.ExtBridge --stop >/dev/null 2>&1 || true)
+    (timeout 8 env CLASSPATH="$TMP_JAR" /system/bin/app_process /data/local/tmp com.extbridge.daemon.SkyBridgeDaemon --stop >/dev/null 2>&1 || true)
     kill_old_daemon
 
-    rm -f /data/local/tmp/extbridge.jar 2>/dev/null
-    if ! mv -f "$TMP_JAR" /data/local/tmp/extbridge.jar \
-        || [ -L /data/local/tmp/extbridge.jar ] \
-        || [ ! -s /data/local/tmp/extbridge.jar ]; then
+    rm -f /data/local/tmp/extbridge_sky0458.jar 2>/dev/null
+    if ! mv -f "$TMP_JAR" /data/local/tmp/extbridge_sky0458.jar \
+        || [ -L /data/local/tmp/extbridge_sky0458.jar ] \
+        || [ ! -s /data/local/tmp/extbridge_sky0458.jar ]; then
         rm -f "$TMP_JAR" 2>/dev/null
-        echo "ERR_SWAP_JAR: failed to replace /data/local/tmp/extbridge.jar" >&2
+        echo "ERR_SWAP_JAR: failed to replace /data/local/tmp/extbridge_sky0458.jar" >&2
         exit 22
     fi
 
-    appops set com.extbridge.helper SYSTEM_ALERT_WINDOW allow 2>/dev/null
-    appops set com.extbridge.helper POST_NOTIFICATION allow 2>/dev/null
-    appops set com.extbridge.helper RUN_ANY_IN_BACKGROUND allow 2>/dev/null
-    appops set com.extbridge.helper 10021 allow 2>/dev/null
-    appops set com.extbridge.helper ACCESS_RESTRICTED_SETTINGS allow 2>/dev/null
-    pm grant com.extbridge.helper android.permission.POST_NOTIFICATIONS 2>/dev/null
-    dumpsys deviceidle whitelist +com.extbridge.helper >/dev/null 2>&1
+    appops set com.extbridge.helper.sky0458 SYSTEM_ALERT_WINDOW allow 2>/dev/null
+    appops set com.extbridge.helper.sky0458 POST_NOTIFICATION allow 2>/dev/null
+    appops set com.extbridge.helper.sky0458 RUN_ANY_IN_BACKGROUND allow 2>/dev/null
+    appops set com.extbridge.helper.sky0458 10021 allow 2>/dev/null
+    appops set com.extbridge.helper.sky0458 ACCESS_RESTRICTED_SETTINGS allow 2>/dev/null
+    pm grant com.extbridge.helper.sky0458 android.permission.POST_NOTIFICATIONS 2>/dev/null
+    dumpsys deviceidle whitelist +com.extbridge.helper.sky0458 >/dev/null 2>&1
 else
-    if [ -L /data/local/tmp/extbridge.jar ] || [ ! -s /data/local/tmp/extbridge.jar ] || [ "$(dd if=/data/local/tmp/extbridge.jar bs=1 count=2 2>/dev/null)" != "PK" ]; then
-        echo "ERR_NO_JAR: com.extbridge.helper not installed and /data/local/tmp/extbridge.jar missing or invalid" >&2
-        exit 23
-    fi
-    (CLASSPATH=/data/local/tmp/extbridge.jar /system/bin/app_process /data/local/tmp com.extbridge.daemon.ExtBridge --stop >/dev/null 2>&1 || true)
-    kill_old_daemon
+    echo "ERR_NO_HELPER: install the separately signed Sky0458 helper; no daemon swap performed" >&2
+    exit 23
 fi
 
 LOG_DST=/dev/null
-rm -f /data/local/tmp/extbridge.log 2>/dev/null
-if (umask 022; set -C; : > /data/local/tmp/extbridge.log) 2>/dev/null && [ -f /data/local/tmp/extbridge.log ] && [ ! -L /data/local/tmp/extbridge.log ]; then
-    chown -h 2000:2000 /data/local/tmp/extbridge.log 2>/dev/null
-    LOG_DST=/data/local/tmp/extbridge.log
+rm -f /data/local/tmp/extbridge_sky0458.log 2>/dev/null
+if (umask 022; set -C; : > /data/local/tmp/extbridge_sky0458.log) 2>/dev/null && [ -f /data/local/tmp/extbridge_sky0458.log ] && [ ! -L /data/local/tmp/extbridge_sky0458.log ]; then
+    chown -h 2000:2000 /data/local/tmp/extbridge_sky0458.log 2>/dev/null
+    LOG_DST=/data/local/tmp/extbridge_sky0458.log
 fi
-chown -h 2000:2000 /data/local/tmp/extbridge.jar /data/local/tmp/extbridge.conf /data/local/tmp/extbridge_apps.conf /data/local/tmp/extbridge_healed_v2 2>/dev/null
+chown -h 2000:2000 /data/local/tmp/extbridge_sky0458.jar /data/local/tmp/extbridge_sky0458.conf /data/local/tmp/extbridge_sky0458_apps.conf /data/local/tmp/extbridge_sky0458_healed_v2 2>/dev/null
 
-export CLASSPATH=/data/local/tmp/extbridge.jar
+export CLASSPATH=/data/local/tmp/extbridge_sky0458.jar
 CUR_CTX=$(id -Z 2>/dev/null || echo "")
 case "$CUR_CTX" in
     *:shell:*)
-        (setsid /system/bin/app_process /data/local/tmp com.extbridge.daemon.ExtBridge </dev/null >>"$LOG_DST" 2>&1 &)
+        (setsid /system/bin/app_process /data/local/tmp com.extbridge.daemon.SkyBridgeDaemon </dev/null >>"$LOG_DST" 2>&1 &)
         sleep 0.5
         ;;
     *)
-        (setsid runcon u:r:shell:s0 /system/bin/app_process /data/local/tmp com.extbridge.daemon.ExtBridge </dev/null >>"$LOG_DST" 2>&1 &)
+        (setsid runcon u:r:shell:s0 /system/bin/app_process /data/local/tmp com.extbridge.daemon.SkyBridgeDaemon </dev/null >>"$LOG_DST" 2>&1 &)
         sleep 0.5
         if ! is_daemon_alive; then
-            (setsid /system/bin/app_process /data/local/tmp com.extbridge.daemon.ExtBridge </dev/null >>"$LOG_DST" 2>&1 &)
+            (setsid /system/bin/app_process /data/local/tmp com.extbridge.daemon.SkyBridgeDaemon </dev/null >>"$LOG_DST" 2>&1 &)
             sleep 0.5
         fi
         ;;
 esac
 if ! is_daemon_alive; then
-    nohup app_process /data/local/tmp com.extbridge.daemon.ExtBridge >>"$LOG_DST" 2>&1 </dev/null &
+    nohup app_process /data/local/tmp com.extbridge.daemon.SkyBridgeDaemon >>"$LOG_DST" 2>&1 </dev/null &
 fi
 sleep 1.0
 [ "$LOG_DST" != "/dev/null" ] && cat "$LOG_DST"

@@ -12,7 +12,7 @@ kotlin {
 
 @Suppress("UnstableApiUsage")
 android {
-    namespace = "com.extbridge.helper"
+    namespace = "com.extbridge.helper.sky0458"
     buildToolsVersion = "37.0.0"
     compileSdk {
         version = release(37) {
@@ -32,11 +32,11 @@ android {
         // 2. 若需公开发布非官方修改版，请修改 applicationId（例如追加 .<yourname> 后缀以允许与官方版共存），
         //    并在版本字符串与发布标题中显式附加 Fork 标识（例如 3.5.5-fork.<owner>），切勿冒用官方版本号。
         // =========================================================================
-        applicationId = "com.extbridge.helper"
+        applicationId = "com.extbridge.helper.sky0458"
         minSdk = 30
         targetSdk = 35
         versionCode = 29
-        versionName = "3.5.6"
+        versionName = "3.5.6-fork.sky0458.1"
         ndk {
             abiFilters += "arm64-v8a"
         }
@@ -47,6 +47,8 @@ android {
             manifest.srcFile("AndroidManifest.xml")
             java.directories.clear()
             java.directories.add("src")
+            java.directories.add("../common/src")
+            java.directories.add("../build/generated/identity")
             kotlin.directories.clear()
             kotlin.directories.add("src")
             res.directories.clear()
@@ -66,8 +68,8 @@ android {
         noCompress += "jar"
     }
 
-    val expectedReleaseCertSha256 = "e4f67b3012a16633006c64bfc9d5a95c7bdda10826bd729777c2a3066f49117c"
-    val p12File = rootProject.file("exthelper.p12")
+    val expectedReleaseCertSha256 = System.getenv("EXTBRIDGE_FORK_CERT_SHA256")?.lowercase() ?: ""
+    val p12File = rootProject.file("exthelper-sky0458.p12")
     val envKs = System.getenv("EXTBRIDGE_KEYSTORE")?.takeIf { it.isNotBlank() }?.let { file(it) }
     if (envKs != null && !envKs.exists()) {
         throw GradleException("EXTBRIDGE_KEYSTORE points to non-existent file: ${envKs.absolutePath}")
@@ -93,7 +95,7 @@ android {
         (System.getenv("EXTBRIDGE_ALLOW_UNSIGNED_RELEASE") == "1")
             || (project.findProperty("allowUnsignedRelease")?.toString()?.equals("true", ignoreCase = true) == true)
         )
-    val allowCustomCert = project.findProperty("allowCustomReleaseCert")?.toString()?.equals("true", ignoreCase = true) == true
+    val allowCustomCert = false
     val isReleaseTaskRequested = gradle.startParameter.taskNames.any { it.contains("Release", ignoreCase = true) }
 
     if ((requireReleaseKey || (isReleaseTaskRequested && !allowUnsignedRelease)) && activeKs == null) {
@@ -132,7 +134,8 @@ android {
         val actualSha256 = MessageDigest.getInstance("SHA-256")
             .digest(cert.encoded)
             .joinToString("") { b -> "%02x".format(b) }
-        if (!allowCustomCert && !actualSha256.equals(expectedReleaseCertSha256, ignoreCase = true)) {
+        if (!actualSha256.equals(expectedReleaseCertSha256, ignoreCase = true) ||
+            expectedReleaseCertSha256 == "e4f67b3012a16633006c64bfc9d5a95c7bdda10826bd729777c2a3066f49117c") {
             throw GradleException(
                 "Release keystore certificate SHA-256 mismatch! Expected $expectedReleaseCertSha256, got $actualSha256"
             )

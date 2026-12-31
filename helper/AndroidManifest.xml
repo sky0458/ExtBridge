@@ -32,15 +32,15 @@
         android:allowBackup="false"
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher"
-        android:label="ExtBridge"
+        android:label="ExtBridge (Sky0458)"
         android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
 
         <activity
             android:name=".MainActivity"
             android:exported="true"
-            android:label="ExtBridge"
+            android:label="ExtBridge (Sky0458)"
             android:launchMode="singleTask"
-            android:taskAffinity="com.extbridge.helper.tablet"
+            android:taskAffinity="com.extbridge.helper.sky0458.tablet"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|uiMode">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
@@ -53,7 +53,7 @@
             android:exported="false"
             android:label="ExtBridge 触摸板"
             android:launchMode="singleTask"
-            android:taskAffinity="com.extbridge.helper.tablet"
+            android:taskAffinity="com.extbridge.helper.sky0458.tablet"
             android:windowSoftInputMode="adjustResize|stateHidden"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|uiMode" />
 
@@ -62,7 +62,7 @@
             android:exported="false"
             android:label="ExtBridge 副屏直控"
             android:launchMode="singleTask"
-            android:taskAffinity="com.extbridge.helper.tablet"
+            android:taskAffinity="com.extbridge.helper.sky0458.tablet"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|uiMode" />
 
         <activity
@@ -73,7 +73,7 @@
             android:resizeableActivity="false"
             android:launchMode="singleInstance"
             android:theme="@android:style/Theme.Translucent.NoTitleBar.Fullscreen"
-            android:taskAffinity="com.extbridge.helper.capture"
+            android:taskAffinity="com.extbridge.helper.sky0458.capture"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize" />
 
         <activity
@@ -81,7 +81,7 @@
             android:exported="true"
             android:label="ExtBridge 桌面"
             android:launchMode="singleTask"
-            android:taskAffinity="com.extbridge.helper.extdesktop"
+            android:taskAffinity="com.extbridge.helper.sky0458.extdesktop"
             android:resizeableActivity="true"
             android:windowSoftInputMode="stateAlwaysHidden|adjustNothing"
             android:theme="@android:style/Theme.DeviceDefault.NoActionBar.Fullscreen"
@@ -114,17 +114,17 @@
             android:exported="true"
             android:permission="android.permission.INJECT_EVENTS">
             <intent-filter>
-                <action android:name="com.extbridge.helper.BINDER_PUSH" />
-                <action android:name="com.extbridge.helper.TOGGLE_INPUT" />
-                <action android:name="com.extbridge.helper.STATE_SYNC" />
-                <action android:name="com.extbridge.helper.REBUILD" />
-                <action android:name="com.extbridge.helper.LAUNCH_EXT_HOME" />
-                <action android:name="com.extbridge.helper.TOGGLE_MIRROR" />
-                <action android:name="com.extbridge.helper.SET_MIRROR_SIDE_MODE" />
-                <action android:name="com.extbridge.helper.SPLIT_ACTION" />
-                <action android:name="com.extbridge.helper.SET_ROTATION" />
-                <action android:name="com.extbridge.helper.SET_DOCK_AUTO_HIDE" />
-                <action android:name="com.extbridge.helper.EXIT_ALL" />
+                <action android:name="com.extbridge.helper.sky0458.BINDER_PUSH" />
+                <action android:name="com.extbridge.helper.sky0458.TOGGLE_INPUT" />
+                <action android:name="com.extbridge.helper.sky0458.STATE_SYNC" />
+                <action android:name="com.extbridge.helper.sky0458.REBUILD" />
+                <action android:name="com.extbridge.helper.sky0458.LAUNCH_EXT_HOME" />
+                <action android:name="com.extbridge.helper.sky0458.TOGGLE_MIRROR" />
+                <action android:name="com.extbridge.helper.sky0458.SET_MIRROR_SIDE_MODE" />
+                <action android:name="com.extbridge.helper.sky0458.SPLIT_ACTION" />
+                <action android:name="com.extbridge.helper.sky0458.SET_ROTATION" />
+                <action android:name="com.extbridge.helper.sky0458.SET_DOCK_AUTO_HIDE" />
+                <action android:name="com.extbridge.helper.sky0458.EXIT_ALL" />
             </intent-filter>
         </receiver>
 
@@ -138,7 +138,7 @@
 
         <provider
             android:name=".BridgeProvider"
-            android:authorities="com.extbridge.helper.provider"
+            android:authorities="com.extbridge.helper.sky0458.provider"
             android:exported="true" />
 
         <provider
