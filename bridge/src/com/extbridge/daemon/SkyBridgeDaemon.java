@@ -156,9 +156,6 @@ public class SkyBridgeDaemon implements Runnable {
     private static Method sMMoveDisplayToTop;
     private static Method sMStartActivity;
     private static Method sMFocusTopTask;
-    private static Method sMSetUserPreferredMode;
-    private static Object sSetUserPreferredTarget;
-    private static int sSetUserPreferredArgCount = 0;
 
     private static volatile int sExtId = -1;
     private static volatile int sLastPushedExtId = -1;
@@ -166,16 +163,8 @@ public class SkyBridgeDaemon implements Runnable {
     private static volatile String sVdUniqueId;
     private static volatile String sRenderMode = "NONE";
 
-    private static volatile int sPhysW = 2560;
-    private static volatile int sPhysH = 1440;
-    private static volatile float sPhysFps = 60.0f;
-    private static volatile int sVirtW = 2560;
-    private static volatile int sVirtH = 1440;
     private static volatile int sCreatedVdW = 0;
     private static volatile int sCreatedVdH = 0;
-    private static volatile int sVirtDpi = 240;
-    private static volatile float sVirtFps = 60.0f;
-    private static volatile int sVirtRot = 0; // 0=0°, 1=90° CW, 2=180°, 3=270° CW
 
     private static final int EDGE_MARGIN_MIN_PX = 48;
 
@@ -199,8 +188,6 @@ public class SkyBridgeDaemon implements Runnable {
     private static volatile MirrorGeometry sMirGeom = new MirrorGeometry(0, 0, 0, 0, 0, 0);
 
 
-    private static Object sIDm;
-    private static Method sMGetDisplayInfo;
     private static volatile int sD0W = 0;
     private static volatile int sD0H = 0;
     private static volatile int sMirX = 0;
@@ -210,7 +197,6 @@ public class SkyBridgeDaemon implements Runnable {
     private static volatile int sLastAppliedMirSideMode = -1;
     private static volatile DisplayManager.DisplayListener sMirrorDisplayListener;
     private static volatile int sFullscreenPolicy = 1; // 1=强制横屏大屏全屏策略, 0=兼容
-    private static volatile boolean sHasUserConf = false;
 
     private static volatile long sLastHomeCheckMs = 0L;
     private static volatile long sLastHomeSanitizeMs = 0L;
@@ -514,7 +500,7 @@ public class SkyBridgeDaemon implements Runnable {
                 cleanupDisplay(true);
             }));
 
-            System.out.println("EXTBRIDGE_V3_DAEMON_STARTED cfg=" + sVirtW + "x" + sVirtH + "@" + sVirtDpi + "dpi," + sVirtFps + "fps");
+            System.out.println("EXTBRIDGE_V3_DAEMON_STARTED cfg=" + SkyBridgeDaemon.CONFIG.virtualWidth() + "x" + SkyBridgeDaemon.CONFIG.virtualHeight() + "@" + SkyBridgeDaemon.CONFIG.dpi() + "dpi," + SkyBridgeDaemon.CONFIG.virtualFps() + "fps");
             System.out.flush();
 
             sBgIoExec.execute(() -> {
@@ -569,95 +555,13 @@ public class SkyBridgeDaemon implements Runnable {
                 }
             }
         } catch (Throwable ignored) {}
-        try {
-            Class<?> dmgCls = Class.forName("android.hardware.display.DisplayManagerGlobal");
-            try { dmgCls.getMethod("disableLocalDisplayInfoCaches").invoke(null); } catch (Throwable ignored) {}
-        } catch (Throwable ignored) {}
-        try {
-            Class<?> smCls = Class.forName("android.os.ServiceManager");
-            IBinder dmB = (IBinder) smCls.getMethod("getService", String.class).invoke(null, "display");
-            if (dmB != null) {
-                sIDm = Class.forName("android.hardware.display.IDisplayManager$Stub")
-                        .getMethod("asInterface", IBinder.class).invoke(null, dmB);
-                if (sIDm != null) {
-                    sMGetDisplayInfo = sIDm.getClass().getMethod("getDisplayInfo", int.class);
-                }
-            }
-        } catch (Throwable ignored) {}
-        initUserPreferredModeReflection();
+        MODE_PLATFORM.initialize();
         initSurfaceReflection();
     }
 
     private static void initSurfaceReflection(){AndroidSurfaceTransactions.initSurfaceReflection();}
     private static Object newSurfaceTx() throws Exception{return AndroidSurfaceTransactions.newSurfaceTx();}
     private static void closeSurfaceTx(Object tx){AndroidSurfaceTransactions.closeSurfaceTx(tx);}
-
-    private static void initUserPreferredModeReflection() {
-        // 1. DisplayManager (Android 17+ has 3-arg; some ROMs have 2-arg)
-        try {
-            sMSetUserPreferredMode = DisplayManager.class.getMethod("setUserPreferredDisplayMode", int.class, Display.Mode.class, boolean.class);
-            sSetUserPreferredTarget = sDm;
-            sSetUserPreferredArgCount = 3;
-            System.out.println("EXTBRIDGE_PHYS_API=DisplayManager(3)");
-            return;
-        } catch (Throwable ignored) {}
-        try {
-            sMSetUserPreferredMode = DisplayManager.class.getMethod("setUserPreferredDisplayMode", int.class, Display.Mode.class);
-            sSetUserPreferredTarget = sDm;
-            sSetUserPreferredArgCount = 2;
-            System.out.println("EXTBRIDGE_PHYS_API=DisplayManager(2)");
-            return;
-        } catch (Throwable ignored) {}
-
-        // 2. DisplayManagerGlobal (Android 13-16 standard hidden API: 2-arg / 3-arg)
-        try {
-            Class<?> dmgCls = Class.forName("android.hardware.display.DisplayManagerGlobal");
-            Object dmg = dmgCls.getMethod("getInstance").invoke(null);
-            if (dmg != null) {
-                try {
-                    sMSetUserPreferredMode = dmgCls.getMethod("setUserPreferredDisplayMode", int.class, Display.Mode.class);
-                    sSetUserPreferredTarget = dmg;
-                    sSetUserPreferredArgCount = 2;
-                    System.out.println("EXTBRIDGE_PHYS_API=DisplayManagerGlobal(2)");
-                    return;
-                } catch (Throwable ignored) {}
-                try {
-                    sMSetUserPreferredMode = dmgCls.getMethod("setUserPreferredDisplayMode", int.class, Display.Mode.class, boolean.class);
-                    sSetUserPreferredTarget = dmg;
-                    sSetUserPreferredArgCount = 3;
-                    System.out.println("EXTBRIDGE_PHYS_API=DisplayManagerGlobal(3)");
-                    return;
-                } catch (Throwable ignored) {}
-            }
-        } catch (Throwable ignored) {}
-
-        // 3. IDisplayManager Binder proxy directly (2-arg / 3-arg)
-        try {
-            Class<?> smCls = Class.forName("android.os.ServiceManager");
-            IBinder dmB = (IBinder) smCls.getMethod("getService", String.class).invoke(null, "display");
-            if (dmB != null) {
-                Object idm = Class.forName("android.hardware.display.IDisplayManager$Stub")
-                        .getMethod("asInterface", IBinder.class).invoke(null, dmB);
-                if (idm != null) {
-                    try {
-                        sMSetUserPreferredMode = idm.getClass().getMethod("setUserPreferredDisplayMode", int.class, Display.Mode.class);
-                        sSetUserPreferredTarget = idm;
-                        sSetUserPreferredArgCount = 2;
-                        System.out.println("EXTBRIDGE_PHYS_API=IDisplayManager(2)");
-                        return;
-                    } catch (Throwable ignored) {}
-                    try {
-                        sMSetUserPreferredMode = idm.getClass().getMethod("setUserPreferredDisplayMode", int.class, Display.Mode.class, boolean.class);
-                        sSetUserPreferredTarget = idm;
-                        sSetUserPreferredArgCount = 3;
-                        System.out.println("EXTBRIDGE_PHYS_API=IDisplayManager(3)");
-                        return;
-                    } catch (Throwable ignored) {}
-                }
-            }
-        } catch (Throwable ignored) {}
-        System.err.println("EXTBRIDGE_PHYS_API=NONE (will fallback to cmd display)");
-    }
 
     private static float clampFps(float fps, float def) {
         return DisplaySettings.clampFps(fps, def);
@@ -666,24 +570,6 @@ public class SkyBridgeDaemon implements Runnable {
     private static boolean isValidPackageName(String pkg) { return com.extbridge.daemon.service.TaskAuthorityService.validPackage(pkg); }
 
     private static boolean isValidClassName(String cls) { return com.extbridge.daemon.service.TaskAuthorityService.validClass(cls); }
-
-    private static SettingsDomain.Config configSnapshot() {
-        return new SettingsDomain.Config(sVirtW,sVirtH,sVirtDpi,sVirtFps,sFullscreenPolicy,sVirtRot,sMirrorSideMode,sHasUserConf);
-    }
-
-    private static void loadConf() {
-        SettingsDomain.Config loaded=SETTINGS.load(configSnapshot());
-        if(loaded==null) return;
-        sVirtW=loaded.w; sVirtH=loaded.h; sVirtDpi=loaded.dpi; sVirtFps=loaded.fps;
-        sFullscreenPolicy=loaded.fullscreen; sVirtRot=loaded.rotation; sMirrorSideMode=loaded.sideMode;
-        sHasUserConf=loaded.hasUserConf; sMirrorMode=0;
-        if(sHasUserConf){POINTER.center(sVirtW*.5f,sVirtH*.5f);}
-        loadAppModes();
-    }
-
-    private static void saveConf() {
-        SETTINGS.save(configSnapshot());
-    }
 
     @Override
     public void run() {
@@ -821,18 +707,9 @@ public class SkyBridgeDaemon implements Runnable {
             com.extbridge.common.model.Screen geometryBefore = lastLegacyGeometry;
             com.extbridge.common.model.Screen geometryNow = legacyTarget;
             lastLegacyGeometry = geometryNow;
-            int prevPhysW = sPhysW;
-            int prevPhysH = sPhysH;
-            float prevPhysFps = sPhysFps;
-            Display.Mode curMode = ext.getMode();
-            if (curMode != null) {
-                sPhysW = curMode.getPhysicalWidth();
-                sPhysH = curMode.getPhysicalHeight();
-                sPhysFps = curMode.getRefreshRate();
-            }
-            boolean physSizeChanged = (prevPhysW != sPhysW || prevPhysH != sPhysH)
-                    || (geometryBefore != null && geometryNow != null && !geometryNow.sameGeometry(geometryBefore));
-            boolean physFpsChanged = Math.abs(prevPhysFps - sPhysFps) > 0.2f;
+            com.extbridge.daemon.model.PhysicalModeDelta delta=CONFIG.observeCurrent();
+            boolean physSizeChanged=delta.size||(geometryBefore!=null&&geometryNow!=null&&!geometryNow.sameGeometry(geometryBefore));
+            boolean physFpsChanged=delta.fps;
 
             legacyProjection.update(extId,physSizeChanged,physFpsChanged);
         }
@@ -850,59 +727,19 @@ public class SkyBridgeDaemon implements Runnable {
         return DisplaySettings.autoDpi(w,h);
     }
 
-    /**
-     * Picks the best native panel EDID mode (preferring >=50Hz so 4K@30Hz compatibility timings
-     * do not override true native 3440x1440@60Hz or 2560x1440@60Hz+ panel modes).
-     */
-    private static Display.Mode pickBestNativeEdidMode(Display ext) {
-        if(ext==null)return null;
-        try {
-            Display.Mode[] modes=ext.getSupportedModes();
-            int selected=com.extbridge.daemon.domain.NativeModeDomain.chooseIndex(
-                    com.extbridge.daemon.repo.manager.AndroidNativeModes.describe(modes));
-            return selected<0?null:modes[selected];
-        } catch(Throwable ignored){return null;}
-    }
-
     private static void attachDisplay(int extId) {
         if(OUTPUT_RESOURCES.getVd()!=null||OUTPUT_RESOURCES.getSideVd()!=null){System.err.println("EXTBRIDGE_RELEASE_PENDING");return;}
         sForceRebuild = false;
         try {
-            if (!sHasUserConf) {
-                Display extDisp = findExternalDisplay();
-                Display.Mode bestNative = pickBestNativeEdidMode(extDisp);
-                if (extDisp != null && bestNative != null) {
-                    long curArea = (long) Math.max(0, sPhysW) * (long) Math.max(0, sPhysH);
-                    long bestArea = (long) bestNative.getPhysicalWidth() * (long) bestNative.getPhysicalHeight();
-                    if (bestArea > curArea || (bestArea == curArea && sPhysFps < 49.5f && bestNative.getRefreshRate() >= 49.5f)) {
-                        if (invokeSetUserPreferredMode(extId, bestNative)) {
-                            SystemClock.sleep(120);
-                            Display refreshed = findExternalDisplay();
-                            Display.Mode nm = (refreshed != null) ? refreshed.getMode() : null;
-                            if (nm != null) {
-                                sPhysW = nm.getPhysicalWidth();
-                                sPhysH = nm.getPhysicalHeight();
-                                sPhysFps = nm.getRefreshRate();
-                            }
-                        }
-                    }
-                }
-                if (isValidDims(sPhysW, sPhysH)) {
-                    boolean physSwap = (normalizeRot(sVirtRot) & 1) == 1;
-                    sVirtW = physSwap ? sPhysH : sPhysW;
-                    sVirtH = physSwap ? sPhysW : sPhysH;
-                    sVirtDpi = computeAutoDpi(sVirtW, sVirtH);
-                    sVirtFps = (sPhysFps >= 20f && sPhysFps <= 240f) ? sPhysFps : 60f;
-                }
-            }
-            System.out.println("EXTBRIDGE_ATTACHING extId=" + extId + " phys=" + sPhysW + "x" + sPhysH + "@" + sPhysFps + " virt=" + sVirtW + "x" + sVirtH + "@" + sVirtDpi + " rot=" + (sVirtRot * 90));
+            CONFIG.prepareDesktop();
+            System.out.println("EXTBRIDGE_ATTACHING extId=" + extId + " phys=" + SkyBridgeDaemon.CONFIG.physicalWidth() + "x" + SkyBridgeDaemon.CONFIG.physicalHeight() + "@" + SkyBridgeDaemon.CONFIG.physicalFps() + " virt=" + SkyBridgeDaemon.CONFIG.virtualWidth() + "x" + SkyBridgeDaemon.CONFIG.virtualHeight() + "@" + SkyBridgeDaemon.CONFIG.dpi() + " rot=" + (SkyBridgeDaemon.CONFIG.rotation() * 90));
             Class<?> scCls = Class.forName("android.view.SurfaceControl");
             Class<?> bCls = Class.forName("android.view.SurfaceControl$Builder");
 
-            boolean bbqOk=OUTPUT_RESOURCES.prepareDesktopSurface(scCls,bCls,sVirtW,sVirtH,sVirtFps,mode->sRenderMode=mode);
+            boolean bbqOk=OUTPUT_RESOURCES.prepareDesktopSurface(scCls,bCls,SkyBridgeDaemon.CONFIG.virtualWidth(),SkyBridgeDaemon.CONFIG.virtualHeight(),SkyBridgeDaemon.CONFIG.virtualFps(),mode->sRenderMode=mode);
 
             int vdFlags=(sFullscreenPolicy==1)?VD_FLAGS_DEX_FIXED:VD_FLAGS_COMPAT;
-            OUTPUT_RESOURCES.createDesktopDisplay(sDm,sVirtW,sVirtH,sVirtDpi,sVirtFps,vdFlags);
+            OUTPUT_RESOURCES.createDesktopDisplay(sDm,SkyBridgeDaemon.CONFIG.virtualWidth(),SkyBridgeDaemon.CONFIG.virtualHeight(),SkyBridgeDaemon.CONFIG.dpi(),SkyBridgeDaemon.CONFIG.virtualFps(),vdFlags);
 
             if (OUTPUT_RESOURCES.getVd() == null || OUTPUT_RESOURCES.getVd().getDisplay() == null) {
                 System.out.println("EXTBRIDGE_CREATE_VD_FAILED");
@@ -911,8 +748,8 @@ public class SkyBridgeDaemon implements Runnable {
             }
             Display vdDisp = OUTPUT_RESOURCES.getVd().getDisplay();
             sVdId = vdDisp.getDisplayId();
-            sCreatedVdW = sVirtW;
-            sCreatedVdH = sVirtH;
+            sCreatedVdW = SkyBridgeDaemon.CONFIG.virtualWidth();
+            sCreatedVdH = SkyBridgeDaemon.CONFIG.virtualHeight();
             try {
                 sVdUniqueId = (String) Display.class.getMethod("getUniqueId").invoke(vdDisp);
             } catch (Throwable t) {
@@ -936,7 +773,7 @@ public class SkyBridgeDaemon implements Runnable {
 
             sExtId = extId;
             if(!applySurfaceTransform()||!reassert()){failedLegacyAttach("DESKTOP_REQUEST_REJECTED");return;}
-            POINTER.center(sVirtW*.5f,sVirtH*.5f);
+            POINTER.center(SkyBridgeDaemon.CONFIG.virtualWidth()*.5f,SkyBridgeDaemon.CONFIG.virtualHeight()*.5f);
             syncInput();
             launchLauncher();
             sBgIoExec.execute(() -> sanitizeSystemHomeTasks(false));
@@ -1037,11 +874,11 @@ public class SkyBridgeDaemon implements Runnable {
                 sSideVdAttempted = true;
                 sLastSideVdAttemptMode = sMirrorSideMode;
                 try {
-                    OUTPUT_RESOURCES.prepareSideSurface(scCls,bCls,sPhysW,sPhysH);
+                    OUTPUT_RESOURCES.prepareSideSurface(scCls,bCls,SkyBridgeDaemon.CONFIG.physicalWidth(),SkyBridgeDaemon.CONFIG.physicalHeight());
 
                     if (OUTPUT_RESOURCES.getSideSurf() != null) {
-                        int sideDpi = Math.max(120, Math.min(360, Math.round(Math.min(sPhysW, sPhysH) * 200f / 1440f)));
-                        int chosenFlags=OUTPUT_RESOURCES.createSideDisplay(sDm,sPhysW,sPhysH,sideDpi,clampFps(sPhysFps,60f));
+                        int sideDpi = Math.max(120, Math.min(360, Math.round(Math.min(SkyBridgeDaemon.CONFIG.physicalWidth(), SkyBridgeDaemon.CONFIG.physicalHeight()) * 200f / 1440f)));
+                        int chosenFlags=OUTPUT_RESOURCES.createSideDisplay(sDm,SkyBridgeDaemon.CONFIG.physicalWidth(),SkyBridgeDaemon.CONFIG.physicalHeight(),sideDpi,clampFps(SkyBridgeDaemon.CONFIG.physicalFps(),60f));
                         if (OUTPUT_RESOURCES.getSideVd() != null && OUTPUT_RESOURCES.getSideVd().getDisplay() != null) {
                             sSideVdId = OUTPUT_RESOURCES.getSideVd().getDisplay().getDisplayId();
                             applyDisplayFullscreenPolicy(sSideVdId, false);
@@ -1060,7 +897,7 @@ public class SkyBridgeDaemon implements Runnable {
 
             sExtId = extId;
             sVdId = -1;
-            POINTER.centerMirror(sPhysW*.5f,sPhysH*.5f);
+            POINTER.centerMirror(SkyBridgeDaemon.CONFIG.physicalWidth()*.5f,SkyBridgeDaemon.CONFIG.physicalHeight()*.5f);
             sRenderMode = sideReady ? "MIRROR_SIDEBAR" : "MIRROR_COMP";
             sLastAppliedMirSideMode = -1;
             initMirrorCursorOverlay(scCls, bCls);
@@ -1090,32 +927,6 @@ public class SkyBridgeDaemon implements Runnable {
         } catch (Throwable ignored) {}
     }
 
-    private static Point readDisplay0RealSize() {
-        Point p = new Point(0, 0);
-        try {
-            if (sIDm != null && sMGetDisplayInfo != null) {
-                Object di = sMGetDisplayInfo.invoke(sIDm, 0);
-                if (di != null) {
-                    int lw = readIntField(di, "logicalWidth", 0);
-                    int lh = readIntField(di, "logicalHeight", 0);
-                    if (lw > 0 && lh > 0) {
-                        p.set(lw, lh);
-                        return p;
-                    }
-                }
-            }
-        } catch (Throwable ignored) {}
-        try {
-            if (sDm != null) {
-                Display d0 = sDm.getDisplay(0);
-                if (d0 != null) {
-                    d0.getRealSize(p);
-                }
-            }
-        } catch (Throwable ignored) {}
-        return p;
-    }
-
     private static boolean updateMirrorGeometry(boolean notifyOnChange) {
         try {
             if (OUTPUT_RESOURCES.getRootSc() == null || OUTPUT_RESOURCES.getBgSc() == null || OUTPUT_RESOURCES.getMir0Sc() == null || OUTPUT_RESOURCES.getMir0WrapSc() == null || sDm == null) return false;
@@ -1123,8 +934,8 @@ public class SkyBridgeDaemon implements Runnable {
             int curD0W = (d0Pt.x > 0 && d0Pt.y > 0) ? d0Pt.x : 1920;
             int curD0H = (d0Pt.x > 0 && d0Pt.y > 0) ? d0Pt.y : 1200;
 
-            MirrorGeometry next = MirrorGeometry.fit(sPhysW,sPhysH,curD0W,curD0H,sMirrorSideMode,EDGE_MARGIN_MIN_PX);
-            float fit=Math.min(sPhysW/(float)curD0W,sPhysH/(float)curD0H);
+            MirrorGeometry next = MirrorGeometry.fit(SkyBridgeDaemon.CONFIG.physicalWidth(),SkyBridgeDaemon.CONFIG.physicalHeight(),curD0W,curD0H,sMirrorSideMode,EDGE_MARGIN_MIN_PX);
+            float fit=Math.min(SkyBridgeDaemon.CONFIG.physicalWidth()/(float)curD0W,SkyBridgeDaemon.CONFIG.physicalHeight()/(float)curD0H);
             int mirX=next.mirX, mirY=next.mirY, mirW=next.mirW, mirH=next.mirH;
 
             boolean changed = (curD0W != sD0W || curD0H != sD0H
@@ -1142,9 +953,9 @@ public class SkyBridgeDaemon implements Runnable {
             sLastAppliedMirSideMode = sMirrorSideMode;
 
             int leftW = Math.max(0, mirX);
-            int rightW = Math.max(0, sPhysW - (mirX + mirW));
+            int rightW = Math.max(0, SkyBridgeDaemon.CONFIG.physicalWidth() - (mirX + mirW));
             int topH = Math.max(0, mirY);
-            int bottomH = Math.max(0, sPhysH - (mirY + mirH));
+            int bottomH = Math.max(0, SkyBridgeDaemon.CONFIG.physicalHeight() - (mirY + mirH));
             boolean hasHoriz = (leftW >= EDGE_MARGIN_MIN_PX || rightW >= EDGE_MARGIN_MIN_PX);
             boolean hasVert = !hasHoriz && (topH >= EDGE_MARGIN_MIN_PX || bottomH >= EDGE_MARGIN_MIN_PX);
             boolean singleWing = hasHoriz
@@ -1153,7 +964,7 @@ public class SkyBridgeDaemon implements Runnable {
                     : ((topH < EDGE_MARGIN_MIN_PX && bottomH >= EDGE_MARGIN_MIN_PX)
                             || (bottomH < EDGE_MARGIN_MIN_PX && topH >= EDGE_MARGIN_MIN_PX));
 
-            OUTPUT_RESOURCES.applyMirrorLayout(sPhysW,sPhysH,curD0W,curD0H,mirX,mirY,mirW,mirH,fit,
+            OUTPUT_RESOURCES.applyMirrorLayout(SkyBridgeDaemon.CONFIG.physicalWidth(),SkyBridgeDaemon.CONFIG.physicalHeight(),curD0W,curD0H,mirX,mirY,mirW,mirH,fit,
                     sMirrorSideMode,EDGE_MARGIN_MIN_PX,leftW,topH,hasHoriz,hasVert,singleWing);
 
             if (notifyOnChange && changed) {
@@ -1167,7 +978,7 @@ public class SkyBridgeDaemon implements Runnable {
     }
 
     private static boolean applySurfaceTransform(){
-        return OUTPUT_RESOURCES.applyDesktopTransform(sPhysW,sPhysH,sVirtW,sVirtH,normalizeRot(sVirtRot));
+        return OUTPUT_RESOURCES.applyDesktopTransform(SkyBridgeDaemon.CONFIG.physicalWidth(),SkyBridgeDaemon.CONFIG.physicalHeight(),SkyBridgeDaemon.CONFIG.virtualWidth(),SkyBridgeDaemon.CONFIG.virtualHeight(),normalizeRot(SkyBridgeDaemon.CONFIG.rotation()));
     }
 
     private static boolean reassert(){
@@ -1260,184 +1071,6 @@ public class SkyBridgeDaemon implements Runnable {
         }
     }
 
-    private static volatile int sLastPhysResult = 0; // 0=ok/unchanged, 1=switched, -1=edid unsupported, -2=invoke failed, -3=system locked physical mode
-
-    private static boolean invokeSetUserPreferredMode(int extDisplayId, Display.Mode chosenMode) {
-        if (chosenMode == null) return false;
-        if (sMSetUserPreferredMode != null && sSetUserPreferredTarget != null) {
-            try {
-                if (sSetUserPreferredArgCount == 3) {
-                    sMSetUserPreferredMode.invoke(sSetUserPreferredTarget, extDisplayId, chosenMode, false);
-                } else {
-                    sMSetUserPreferredMode.invoke(sSetUserPreferredTarget, extDisplayId, chosenMode);
-                }
-                return true;
-            } catch (Throwable t) {
-                System.err.println("EXTBRIDGE_PHYS_INVOKE_FAILED: " + t);
-                t.printStackTrace();
-            }
-        }
-        try {
-            String w = String.valueOf(chosenMode.getPhysicalWidth());
-            String h = String.valueOf(chosenMode.getPhysicalHeight());
-            String fps = String.format(java.util.Locale.US, "%.2f", chosenMode.getRefreshRate());
-            String did = String.valueOf(extDisplayId);
-            String out = runCmdOut("cmd", "display", "set-user-preferred-display-mode", w, h, fps, did, "false");
-            if (out != null && out.toLowerCase().contains("error")) {
-                out = runCmdOut("cmd", "display", "set-user-preferred-display-mode", w, h, fps, did);
-            }
-            System.out.println("EXTBRIDGE_PHYS_CMD_OUT=" + (out == null ? "" : out.trim()));
-            return out == null || !out.toLowerCase().contains("error");
-        } catch (Throwable t) {
-            System.err.println("EXTBRIDGE_PHYS_CMD_FAILED: " + t);
-        }
-        return false;
-    }
-
-    private static void syncPhysicalModeIfChanged() {
-        synchronized (sDisplayLock) {
-            Display ext = findExternalDisplay();
-            if (ext == null || ext.getDisplayId() != sExtId) return;
-            Display.Mode curMode = ext.getMode();
-            if (curMode == null) return;
-            int cw = curMode.getPhysicalWidth();
-            int ch = curMode.getPhysicalHeight();
-            float cf = curMode.getRefreshRate();
-            boolean sizeChanged = (cw != sPhysW || ch != sPhysH);
-            boolean fpsChanged = Math.abs(cf - sPhysFps) > 0.2f;
-            if (sizeChanged || fpsChanged) {
-                sPhysW = cw;
-                sPhysH = ch;
-                sPhysFps = cf;
-                if (sMirrorMode == 1 && sizeChanged) {
-                    sForceRebuild = true;
-                    sSideVdAttempted = false;
-                    tick();
-                    return;
-                }
-                if (sizeChanged) {
-                    applySurfaceTransform();
-                }
-                reassert();
-                notifyHelperSync();
-            }
-        }
-    }
-
-    private static boolean applyConfig(int reqW, int reqH, int reqDpi, int reqFpsX100, int physModeId, int reqRot) {
-        synchronized (sDisplayLock) {
-            try {
-                sLastPhysResult = 0;
-                if (!isValidDims(reqW, reqH) || reqDpi < 80 || reqDpi > 640) {
-                    return false;
-                }
-                float fps = reqFpsX100 > 0 ? clampFps(reqFpsX100 / 100.0f, sVirtFps) : sVirtFps;
-                sVirtW = reqW;
-                sVirtH = reqH;
-                sVirtDpi = reqDpi;
-                sVirtFps = fps;
-                if (reqRot >= 0) {
-                    sVirtRot = normalizeRot(reqRot);
-                }
-                sHasUserConf = true;
-                saveConf();
-
-                // 1. Apply physical external display mode if supported & requested
-                Display ext = findExternalDisplay();
-                if (ext != null) {
-                    Display.Mode chosenMode = null;
-                    Display.Mode[] modes = ext.getSupportedModes();
-                    if (modes != null && modes.length > 0) {
-                        if (physModeId > 0) {
-                            for (Display.Mode m : modes) {
-                                if (m.getModeId() == physModeId) { chosenMode = m; break; }
-                            }
-                        } else if (reqFpsX100 > 0) {
-                            int matchW = ((sVirtRot & 1) == 1) ? reqH : reqW;
-                            int matchH = ((sVirtRot & 1) == 1) ? reqW : reqH;
-                            float bestScore = Float.MAX_VALUE;
-                            for (Display.Mode m : modes) {
-                                float diff = Math.abs(m.getRefreshRate() - fps);
-                                if (diff > 2.5f) continue;
-                                int mw = m.getPhysicalWidth();
-                                int mh = m.getPhysicalHeight();
-                                boolean resMatch = (mw == matchW && mh == matchH) || (mw == matchH && mh == matchW);
-                                long area = (long) mw * (long) mh;
-                                float areaBias = Math.max(0f, 4.0f - (area / 2073600f));
-                                float score = diff + (resMatch ? 0f : (5.0f + areaBias));
-                                if (score < bestScore) {
-                                    bestScore = score;
-                                    chosenMode = m;
-                                }
-                            }
-                            if (chosenMode == null) {
-                                sLastPhysResult = -1;
-                                System.out.println("EXTBRIDGE_PHYS_SKIP no EDID mode near " + fps + "Hz for " + matchW + "x" + matchH);
-                            }
-                        }
-                        if (chosenMode != null) {
-                            boolean invoked = invokeSetUserPreferredMode(ext.getDisplayId(), chosenMode);
-                            if (invoked) {
-                                SystemClock.sleep(120);
-                                Display extNow = findExternalDisplay();
-                                Display.Mode cur = (extNow != null) ? extNow.getMode() : null;
-                                if (cur != null) {
-                                    sPhysW = cur.getPhysicalWidth();
-                                    sPhysH = cur.getPhysicalHeight();
-                                    sPhysFps = cur.getRefreshRate();
-                                }
-                                boolean curMatched = cur == null
-                                        || (((cur.getPhysicalWidth() == chosenMode.getPhysicalWidth()
-                                                && cur.getPhysicalHeight() == chosenMode.getPhysicalHeight())
-                                            || (cur.getPhysicalWidth() == chosenMode.getPhysicalHeight()
-                                                && cur.getPhysicalHeight() == chosenMode.getPhysicalWidth()))
-                                            && Math.abs(cur.getRefreshRate() - chosenMode.getRefreshRate()) <= 2.5f);
-                                sLastPhysResult = curMatched ? 1 : -3;
-                                if (sHandler != null) {
-                                    postForLease(SkyBridgeDaemon::syncPhysicalModeIfChanged, 250);
-                                    postForLease(SkyBridgeDaemon::syncPhysicalModeIfChanged, 700);
-                                }
-                                System.out.println("EXTBRIDGE_PHYS_REQ mode=" + chosenMode.getModeId()
-                                        + " target=" + chosenMode.getPhysicalWidth() + "x" + chosenMode.getPhysicalHeight() + "@" + chosenMode.getRefreshRate()
-                                        + " actual=" + sPhysW + "x" + sPhysH + "@" + sPhysFps + " res=" + sLastPhysResult);
-                            } else {
-                                sLastPhysResult = -2;
-                            }
-                        }
-                    }
-                }
-
-                // 2. Live resize VirtualDisplay + BBQ + hardware scale without tearing down running apps!
-                liveResizeOrRebuild();
-                return true;
-            } catch (Throwable t) {
-                t.printStackTrace();
-                return false;
-            }
-        }
-    }
-
-    private static int setRotation(int reqRot) {
-        synchronized (sDisplayLock) {
-            int next = (reqRot < 0) ? ((sVirtRot + 1) % 4) : normalizeRot(reqRot);
-            boolean wantPortrait = (next & 1) == 1;
-            if (wantPortrait && sVirtW > sVirtH) {
-                int tmp = sVirtW;
-                sVirtW = sVirtH;
-                sVirtH = tmp;
-            } else if (!wantPortrait && sVirtH > sVirtW) {
-                int tmp = sVirtW;
-                sVirtW = sVirtH;
-                sVirtH = tmp;
-            }
-            sVirtRot = next;
-            sHasUserConf = true;
-            saveConf();
-            liveResizeOrRebuild();
-            return sVirtRot;
-        }
-    }
-
     private static ArrayList<Integer> collectExtUserTaskIds(int vdId) {
         ArrayList<Integer> tids = new ArrayList<>();
         if (vdId <= 0) return tids;
@@ -1462,7 +1095,7 @@ public class SkyBridgeDaemon implements Runnable {
 
     private static void liveResizeOrRebuild() {
         boolean orientationAspectFlipped = (OUTPUT_RESOURCES.getVd() != null && sCreatedVdW > 0 && sCreatedVdH > 0)
-                && ((sCreatedVdW > sCreatedVdH) != (sVirtW > sVirtH));
+                && ((sCreatedVdW > sCreatedVdH) != (SkyBridgeDaemon.CONFIG.virtualWidth() > SkyBridgeDaemon.CONFIG.virtualHeight()));
         if (orientationAspectFlipped) {
             // Android VirtualDisplayDevice letterboxes if landscape<->portrait flips via resize() while
             // display rotation is frozen at 0; rebuild VD natively at the new aspect and migrate tasks!
@@ -1495,12 +1128,12 @@ public class SkyBridgeDaemon implements Runnable {
                 Surface oldSurf = OUTPUT_RESOURCES.getSurf();
 
                 newBbq = bbqCls.getConstructor(String.class, boolean.class).newInstance("ExtBBQ", true);
-                bbqCls.getMethod("update", scCls, int.class, int.class, int.class).invoke(newBbq, OUTPUT_RESOURCES.getMirrorSc(), sVirtW, sVirtH, 1);
+                bbqCls.getMethod("update", scCls, int.class, int.class, int.class).invoke(newBbq, OUTPUT_RESOURCES.getMirrorSc(), SkyBridgeDaemon.CONFIG.virtualWidth(), SkyBridgeDaemon.CONFIG.virtualHeight(), 1);
                 newSurf = (Surface) bbqCls.getMethod("createSurface").invoke(newBbq);
                 if (newSurf != null && Build.VERSION.SDK_INT >= 30) {
-                    try { newSurf.setFrameRate(sVirtFps, Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE); } catch (Throwable ignored) {}
+                    try { newSurf.setFrameRate(SkyBridgeDaemon.CONFIG.virtualFps(), Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE); } catch (Throwable ignored) {}
                 }
-                OUTPUT_RESOURCES.getVd().resize(sVirtW, sVirtH, sVirtDpi);
+                OUTPUT_RESOURCES.getVd().resize(SkyBridgeDaemon.CONFIG.virtualWidth(), SkyBridgeDaemon.CONFIG.virtualHeight(), SkyBridgeDaemon.CONFIG.dpi());
                 OUTPUT_RESOURCES.getVd().setSurface(newSurf);
                 applyDisplayLocalImePolicy(sVdId);
 
@@ -1512,7 +1145,7 @@ public class SkyBridgeDaemon implements Runnable {
 
                 applySurfaceTransform();
                 if (sHandler != null) postForLease(SkyBridgeDaemon::applySurfaceTransform, 150);
-                POINTER.limit(sVirtW-1f,sVirtH-1f);
+                POINTER.limit(SkyBridgeDaemon.CONFIG.virtualWidth()-1f,SkyBridgeDaemon.CONFIG.virtualHeight()-1f);
                 reassert();
                 if (SPLIT.active()) {
                     if (sHandler != null) {
@@ -1524,7 +1157,7 @@ public class SkyBridgeDaemon implements Runnable {
                     }
                 }
                 notifyHelperSync();
-                System.out.println("EXTBRIDGE_RESIZED " + sVirtW + "x" + sVirtH + "@" + sVirtDpi + "fps=" + sVirtFps + " rot=" + (sVirtRot * 90));
+                System.out.println("EXTBRIDGE_RESIZED " + SkyBridgeDaemon.CONFIG.virtualWidth() + "x" + SkyBridgeDaemon.CONFIG.virtualHeight() + "@" + SkyBridgeDaemon.CONFIG.dpi() + "fps=" + SkyBridgeDaemon.CONFIG.virtualFps() + " rot=" + (SkyBridgeDaemon.CONFIG.rotation() * 90));
                 return;
             } catch (Throwable t) {
                 t.printStackTrace();
@@ -1791,8 +1424,8 @@ public class SkyBridgeDaemon implements Runnable {
     }
 
     private static Rect calcFreeformRect() {
-        int sw = Math.max(600, sVirtW);
-        int sh = Math.max(600, sVirtH);
+        int sw = Math.max(600, SkyBridgeDaemon.CONFIG.virtualWidth());
+        int sh = Math.max(600, SkyBridgeDaemon.CONFIG.virtualHeight());
         boolean port = sh > sw;
         int w = Math.max(540, Math.min(sw - 120, Math.round(sw * (port ? 0.78f : 0.44f))));
         int h = Math.max(500, Math.min(sh - 120, Math.round(sh * (port ? 0.62f : 0.84f))));
@@ -2080,13 +1713,13 @@ public class SkyBridgeDaemon implements Runnable {
                     com.extbridge.daemon.model.LegacyOutputStatus st=new com.extbridge.daemon.model.LegacyOutputStatus();
                     st.extId=sExtId;
                     st.vdId=sVdId;
-                    st.physW=sPhysW;
-                    st.physH=sPhysH;
-                    st.physFpsX100=Math.round(sPhysFps * 100f);
-                    st.virtW=sMirrorMode == 1 ? sPhysW : sVirtW;
-                    st.virtH=sMirrorMode == 1 ? sPhysH : sVirtH;
-                    st.virtDpi=sVirtDpi;
-                    st.virtFpsX100=Math.round(sVirtFps * 100f);
+                    st.physW=SkyBridgeDaemon.CONFIG.physicalWidth();
+                    st.physH=SkyBridgeDaemon.CONFIG.physicalHeight();
+                    st.physFpsX100=Math.round(SkyBridgeDaemon.CONFIG.physicalFps() * 100f);
+                    st.virtW=sMirrorMode == 1 ? SkyBridgeDaemon.CONFIG.physicalWidth() : SkyBridgeDaemon.CONFIG.virtualWidth();
+                    st.virtH=sMirrorMode == 1 ? SkyBridgeDaemon.CONFIG.physicalHeight() : SkyBridgeDaemon.CONFIG.virtualHeight();
+                    st.virtDpi=SkyBridgeDaemon.CONFIG.dpi();
+                    st.virtFpsX100=Math.round(SkyBridgeDaemon.CONFIG.virtualFps() * 100f);
                     st.inputMode=INPUT_ROUTING.mode();
                     st.cursorX=cx;
                     st.cursorY=cy;
@@ -2095,7 +1728,7 @@ public class SkyBridgeDaemon implements Runnable {
                     st.renderMode=sRenderMode;
                     st.mirrorMode=sMirrorMode;
                     st.fullscreenPolicy=sFullscreenPolicy;
-                    st.rotation=sVirtRot;
+                    st.rotation=SkyBridgeDaemon.CONFIG.rotation();
                     st.lastInjectStatus=sLastInjectStatus;
                     st.splitActive=splitAct;
                     st.splitRatioPct=splitRatioPct;
@@ -2112,10 +1745,10 @@ public class SkyBridgeDaemon implements Runnable {
                     return st;
                 }
                 public boolean applyConfig(int w,int h,int dpi,int fpsX100,int phys,int rotation){return SkyBridgeDaemon.applyConfig(w,h,dpi,fpsX100,phys,rotation);}
-                public int lastPhysicalResult(){return sLastPhysResult;}
-                public int physicalWidth(){return sPhysW;}
-                public int physicalHeight(){return sPhysH;}
-                public int physicalFpsX100(){return Math.round(sPhysFps*100f);}
+                public int lastPhysicalResult(){return SkyBridgeDaemon.CONFIG.lastPhysicalResult();}
+                public int physicalWidth(){return SkyBridgeDaemon.CONFIG.physicalWidth();}
+                public int physicalHeight(){return SkyBridgeDaemon.CONFIG.physicalHeight();}
+                public int physicalFpsX100(){return Math.round(SkyBridgeDaemon.CONFIG.physicalFps()*100f);}
                 public void rebuild(){sForceRebuild=true;sSideVdAttempted=false;tick();}
                 public void setMirrorMode(int req){
                     int prev = sMirrorMode;
@@ -2362,7 +1995,7 @@ public class SkyBridgeDaemon implements Runnable {
     }
 
     private static Rect calcSplitRect(int slot, float ratio) {
-        int[] r = DisplaySettings.splitRect(sVirtW,sVirtH,SPLIT_GAP_PX,slot,ratio);
+        int[] r = DisplaySettings.splitRect(SkyBridgeDaemon.CONFIG.virtualWidth(),SkyBridgeDaemon.CONFIG.virtualHeight(),SPLIT_GAP_PX,slot,ratio);
         return new Rect(r[0],r[1],r[2],r[3]);
     }
 
@@ -2605,7 +2238,7 @@ public class SkyBridgeDaemon implements Runnable {
         return r==null?null:new Rect(r.left,r.top,r.right,r.bottom);
     }
     private static void forceTaskWindowingMode(int id,int mode){TASK_WINDOW.forceMode(id,mode);}
-    private static void detachFreeformAndEnsureFullscreen(int id,boolean sync){TASK_WINDOW.detachFullscreen(id,sync,sVirtW,sVirtH);}
+    private static void detachFreeformAndEnsureFullscreen(int id,boolean sync){TASK_WINDOW.detachFullscreen(id,sync,SkyBridgeDaemon.CONFIG.virtualWidth(),SkyBridgeDaemon.CONFIG.virtualHeight());}
     private static void ensureTaskResizeableAndMultiWindow(int id,Rect r){ensureTaskResizeableAndMultiWindow(id,r,false);}
     private static void ensureTaskResizeableAndMultiWindow(int id,Rect r,boolean force){TASK_WINDOW.multiWindow(id,toTaskRect(r),force);}
     private static boolean bringSplitTaskFront(int id,Rect r){return TASK_WINDOW.bringSplitFront(id,toTaskRect(r));}
@@ -2626,7 +2259,7 @@ public class SkyBridgeDaemon implements Runnable {
             public com.extbridge.daemon.model.TaskRect taskBounds(int id){return TASK_WINDOW.bounds(id);}
             public com.extbridge.daemon.model.TaskRect splitBounds(int slot,float ratio){return toTaskRect(calcSplitRect(slot,ratio));}
             public float clampRatio(float ratio){return clampSplitRatio(ratio);}
-            public int width(){return sVirtW;}public int height(){return sVirtH;}
+            public int width(){return SkyBridgeDaemon.CONFIG.virtualWidth();}public int height(){return SkyBridgeDaemon.CONFIG.virtualHeight();}
             public void compat(String pkg,int mode,boolean force){applyAppModeCompat(pkg,mode,force);}
             public void fullscreen(int id,boolean sync){detachFreeformAndEnsureFullscreen(id,sync);}
             public void multiWindow(int id,com.extbridge.daemon.model.TaskRect b,boolean force){TASK_WINDOW.multiWindow(id,b,force);}
@@ -2652,12 +2285,12 @@ public class SkyBridgeDaemon implements Runnable {
             public boolean schedulerAvailable(){return sHandler!=null;}
             public int mirrorMode(){return sMirrorMode;}public int mirrorSideMode(){return sMirrorSideMode;}
             public int desktopId(){return sVdId;}public int sideId(){return sSideVdId;}
-            public int physicalW(){return sPhysW;}public int physicalH(){return sPhysH;}
-            public int virtualW(){return sVirtW;}public int virtualH(){return sVirtH;}
+            public int physicalW(){return SkyBridgeDaemon.CONFIG.physicalWidth();}public int physicalH(){return SkyBridgeDaemon.CONFIG.physicalHeight();}
+            public int virtualW(){return SkyBridgeDaemon.CONFIG.virtualWidth();}public int virtualH(){return SkyBridgeDaemon.CONFIG.virtualHeight();}
             public com.extbridge.daemon.model.PointerGeometry geometry(){return toPointerGeometry(sMirGeom);}
             public boolean insideMain(float x,float y){return sMirGeom.inside(x,y);}
             public float[] map(boolean mirror,int target,float x,float y){
-                MirrorGeometry g=sMirGeom;return mirror?new float[]{g.mapX(target,x,sPhysW),g.mapY(target,y,sPhysH)}:new float[]{x,y};
+                MirrorGeometry g=sMirGeom;return mirror?new float[]{g.mapX(target,x,SkyBridgeDaemon.CONFIG.physicalWidth()),g.mapY(target,y,SkyBridgeDaemon.CONFIG.physicalHeight())}:new float[]{x,y};
             }
             public long uptime(){return SystemClock.uptimeMillis();}
             public boolean helperTopDisplay0(){return isHelperTopOnDisplay0();}
@@ -2705,7 +2338,7 @@ public class SkyBridgeDaemon implements Runnable {
 
     private static final com.extbridge.daemon.repo.manager.AndroidMirrorCursorRenderer CURSOR_RENDERER=
         com.extbridge.daemon.app.MirrorCursorGraph.renderer(OUTPUT_RESOURCES,()->sHandler,()->sShuttingDown,
-            POINTER::gestureActive,()->sMirrorMode,()->sPhysW,()->sPhysH,POINTER::position);
+            POINTER::gestureActive,()->sMirrorMode,()->SkyBridgeDaemon.CONFIG.physicalWidth(),()->SkyBridgeDaemon.CONFIG.physicalHeight(),POINTER::position);
     private static final com.extbridge.daemon.repo.manager.AndroidMirrorCursorPoller CURSOR_POLLER=
         com.extbridge.daemon.app.MirrorCursorGraph.poller(()->sHandler,()->sMGetCursorPos,()->sIIm,
         new com.extbridge.daemon.repo.MirrorCursorPollCallbacks(){
@@ -2750,4 +2383,34 @@ public class SkyBridgeDaemon implements Runnable {
     private static boolean shouldCompatOverridePkg(String pkg){return com.extbridge.daemon.service.AppCompatService.allowedPackage(pkg);}
     private static void applyAppModeCompat(String pkg,int mode,boolean force){APP_COMPAT.apply(pkg,mode,force);}
     private static void resetAppFullscreenCompatAll(){APP_COMPAT.restoreOwned();}
+
+    private static final com.extbridge.daemon.repo.manager.AndroidDisplayModeControls MODE_PLATFORM=
+        new com.extbridge.daemon.repo.manager.AndroidDisplayModeControls(()->sDm,SkyBridgeDaemon::findExternalDisplay,SkyBridgeDaemon::runCmdOut,(obj,key)->readIntField(obj,key,0));
+    private static final com.extbridge.daemon.service.ProjectionConfigService CONFIG=
+        com.extbridge.daemon.app.ProjectionConfigGraph.create(new com.extbridge.daemon.repo.ProjectionConfigRepository(){
+            public com.extbridge.daemon.model.ProjectionConfigRecord load(com.extbridge.daemon.model.ProjectionConfigRecord d){
+                SettingsDomain.Config c=SETTINGS.load(new SettingsDomain.Config(d.width,d.height,d.dpi,d.fps,d.fullscreen,d.rotation,d.sideMode,d.explicit));
+                return c==null?null:new com.extbridge.daemon.model.ProjectionConfigRecord(c.w,c.h,c.dpi,c.fps,c.fullscreen,c.rotation,c.sideMode,c.hasUserConf);
+            }
+            public void save(com.extbridge.daemon.model.ProjectionConfigRecord d){SETTINGS.save(new SettingsDomain.Config(d.width,d.height,d.dpi,d.fps,d.fullscreen,d.rotation,d.sideMode,d.explicit));}
+            public int fullscreenPolicy(){return sFullscreenPolicy;}public int sideMode(){return sMirrorSideMode;}
+            public void loadPolicy(int fullscreen,int side){sFullscreenPolicy=fullscreen;sMirrorSideMode=side;}
+            public java.util.List<ReportedMode> reportedModes(){return MODE_PLATFORM.modes();}
+            public com.extbridge.daemon.model.NativeModeFacts currentMode(){return MODE_PLATFORM.currentMode();}
+            public int selectedId(){return MODE_PLATFORM.selectedId();}public int activeId(){return sExtId;}public int mirrorMode(){return sMirrorMode;}
+            public boolean schedulerAvailable(){return sHandler!=null;}
+            public void sleep(long ms){SystemClock.sleep(ms);}
+            public void post(Runnable r,long delay){postForLease(()->{synchronized(sDisplayLock){r.run();}},delay);}
+            public void resizeOrRebuild(){liveResizeOrRebuild();}
+            public void requestMirrorRebuild(){sForceRebuild=true;sSideVdAttempted=false;tick();}
+            public void transform(){applySurfaceTransform();}
+            public void reassert(){SkyBridgeDaemon.reassert();}
+            public void notifyHelper(){notifyHelperSync();}
+        });
+    private static Point readDisplay0RealSize(){return MODE_PLATFORM.readDisplay0Size();}
+    private static void loadConf(){if(!CONFIG.load())return;sMirrorMode=0;if(CONFIG.explicit())POINTER.center(CONFIG.virtualWidth()*.5f,CONFIG.virtualHeight()*.5f);loadAppModes();}
+    private static void saveConf(){CONFIG.save();}
+    private static boolean applyConfig(int w,int h,int dpi,int fps,int mode,int rot){synchronized(sDisplayLock){return CONFIG.apply(w,h,dpi,fps,mode,rot);}}
+    private static void syncPhysicalModeIfChanged(){synchronized(sDisplayLock){CONFIG.syncPhysical();}}
+    private static int setRotation(int req){synchronized(sDisplayLock){return CONFIG.rotate(req);}}
 }

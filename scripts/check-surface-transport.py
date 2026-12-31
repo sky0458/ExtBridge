@@ -49,6 +49,16 @@ cursor_body=renderer[cursor.end():renderer.index("\n    }",cursor.end())].replac
 position=actual.index("    private static void notifyMirrorEdgeCapture")
 actual=actual[:position]+cursor_body+"\n"+actual[position:]
 actual=re.sub(r'OUTPUT_RESOURCES\.get([A-Za-z0-9]+)\(\)',r's\1',actual)
+actual=actual.replace("SkyBridgeDaemon.CONFIG.physicalWidth()","sPhysW")
+actual=actual.replace("SkyBridgeDaemon.CONFIG.physicalHeight()","sPhysH")
+actual=actual.replace("SkyBridgeDaemon.CONFIG.physicalFps()","sPhysFps")
+actual=actual.replace("SkyBridgeDaemon.CONFIG.virtualWidth()","sVirtW")
+actual=actual.replace("SkyBridgeDaemon.CONFIG.virtualHeight()","sVirtH")
+actual=actual.replace("SkyBridgeDaemon.CONFIG.dpi()","sVirtDpi")
+actual=actual.replace("SkyBridgeDaemon.CONFIG.virtualFps()","sVirtFps")
+actual=actual.replace("SkyBridgeDaemon.CONFIG.rotation()","sVirtRot")
+actual=actual.replace("SkyBridgeDaemon.CONFIG.explicit()","sHasUserConf")
+actual=actual.replace("SkyBridgeDaemon.CONFIG.lastPhysicalResult()","sLastPhysResult")
 names="|".join(list(mapping.values())+["release"])
 def call_lines(source):
     return [line.strip() for line in source.splitlines() if re.search(r'AndroidSurfaceTransactions\.('+names+r')\(',line)]
