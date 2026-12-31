@@ -6,7 +6,7 @@ import android.text.TextUtils;
 import android.util.TypedValue;
 import android.view.*;
 import android.widget.*;
-import com.extbridge.helper.sky0458.HyperUi;
+import com.extbridge.helper.sky0458.controller.components.HyperUi;
 public final class MiniIconView extends View {
     public static final int KIND_WIFI = 1;
     public static final int KIND_BT = 2;

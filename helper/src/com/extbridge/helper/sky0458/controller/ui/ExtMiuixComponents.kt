@@ -1,4 +1,4 @@
-package com.extbridge.helper.sky0458.ui
+package com.extbridge.helper.sky0458.controller.ui
 
 import android.content.Context
 import androidx.compose.foundation.Canvas
@@ -53,23 +53,7 @@ import top.yukonga.miuix.kmp.theme.lightColorScheme
 import top.yukonga.miuix.kmp.utils.PressFeedbackType
 
 object ExtThemePrefs {
-    private const val PREF_NAME = "extbridge_ui_prefs"
-    private const val KEY_THEME_MODE = "theme_mode" // 0=System, 1=Light, 2=Dark
-
     val THEME_LABELS = listOf("跟随系统外观", "澎湃浅色模式", "澎湃深色模式")
-
-    fun getThemeModeIndex(ctx: Context): Int {
-        return ctx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
-            .getInt(KEY_THEME_MODE, 0)
-            .coerceIn(0, 2)
-    }
-
-    fun setThemeModeIndex(ctx: Context, idx: Int) {
-        ctx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
-            .edit()
-            .putInt(KEY_THEME_MODE, idx.coerceIn(0, 2))
-            .apply()
-    }
 
     fun toColorSchemeMode(idx: Int): ColorSchemeMode = when (idx) {
         1 -> ColorSchemeMode.Light

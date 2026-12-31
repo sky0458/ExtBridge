@@ -65,13 +65,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.view.WindowCompat
-import com.extbridge.helper.sky0458.ui.ExtHyperTheme
-import com.extbridge.helper.sky0458.ui.ExtThemePrefs
-import com.extbridge.helper.sky0458.ui.ExtVectorIcons
-import com.extbridge.helper.sky0458.ui.HyperAmber
-import com.extbridge.helper.sky0458.ui.HyperBlue
-import com.extbridge.helper.sky0458.ui.HyperRed
-import com.extbridge.helper.sky0458.ui.isEffectiveDark
+import com.extbridge.helper.sky0458.controller.ui.ExtHyperTheme
+import com.extbridge.helper.sky0458.controller.ui.ExtThemePrefs
+import com.extbridge.helper.sky0458.controller.ui.ExtVectorIcons
+import com.extbridge.helper.sky0458.controller.ui.HyperAmber
+import com.extbridge.helper.sky0458.controller.ui.HyperBlue
+import com.extbridge.helper.sky0458.controller.ui.HyperRed
+import com.extbridge.helper.sky0458.controller.ui.isEffectiveDark
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.CardDefaults
@@ -133,7 +133,7 @@ class TouchpadActivity : ComponentActivity() {
         if (ensureOnDisplay0()) return
         window.decorView.filterTouchesWhenObscured = true
         enableEdgeToEdge()
-        themeModeIdx = ExtThemePrefs.getThemeModeIndex(this)
+        themeModeIdx = com.extbridge.helper.sky0458.app.UiThemeGraph.create(this).get()
         BridgeService.ensureStarted(this)
         refreshStatus()
 
@@ -153,7 +153,7 @@ class TouchpadActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
-        themeModeIdx = ExtThemePrefs.getThemeModeIndex(this)
+        themeModeIdx = com.extbridge.helper.sky0458.app.UiThemeGraph.create(this).get()
         BridgeClient.setOnBinderReady(binderReadyCb)
         if (BridgeClient.getService() == null) BridgeClient.requestBinder(this)
         refreshStatus()

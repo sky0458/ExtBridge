@@ -44,6 +44,8 @@ jobs:
         run: |
           bash scripts/build-unsigned.sh
           bash scripts/build-presentation-fixture.sh
+      - name: Actual compiled dependency inventory
+        run: python3 scripts/audit-compiled-architecture.py
       - name: Verify APK identity and paired daemon
         run: |
           apk=$(find helper/build/outputs/apk/release -name '*-unsigned.apk' -print -quit)

@@ -1,4 +1,4 @@
-package com.extbridge.helper.sky0458.ui
+package com.extbridge.helper.sky0458.controller.ui
 
 import android.appwidget.AppWidgetProviderInfo
 import androidx.compose.foundation.Image
@@ -41,8 +41,8 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.extbridge.helper.sky0458.AdbBootstrap
-import com.extbridge.helper.sky0458.BridgeClient
+import com.extbridge.helper.sky0458.model.LegacyStatusRecord
+import com.extbridge.helper.sky0458.controller.components.DisplayUiText
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.CardDefaults
@@ -68,7 +68,7 @@ data class WidgetCandidateItem(
 @Composable
 fun DiagnosticsSheet(
     show: Boolean,
-    status: BridgeClient.Status,
+    status: LegacyStatusRecord,
     onRebuild: () -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -88,7 +88,7 @@ fun DiagnosticsSheet(
             ) {
                 DiagRow("核心守护进程", if (status.connected) "在线 (Binder 已连接)" else "未激活")
                 DiagDivider()
-                DiagRow("当前输出模式", if (status.connected) BridgeClient.mirrorModeLabel(status.mirrorMode) else "--")
+                DiagRow("当前输出模式", if (status.connected) DisplayUiText.mirrorModeLabel(status.mirrorMode) else "--")
                 DiagDivider()
                 DiagRow(
                     "物理外接显示器",
@@ -102,7 +102,7 @@ fun DiagnosticsSheet(
                 DiagRow(
                     "虚拟扩展画布",
                     if (status.connected && status.vdId > 0) {
-                        "Display #${status.vdId} · ${status.virtW}×${status.virtH} (${BridgeClient.rotationLabel(status.virtRot)}) · ${status.virtDpi}dpi"
+                        "Display #${status.vdId} · ${status.virtW}×${status.virtH} (${DisplayUiText.rotationLabel(status.virtRot)}) · ${status.virtDpi}dpi"
                     } else {
                         "预设 ${status.virtW}×${status.virtH} @ ${status.virtDpi}dpi"
                     },
@@ -136,7 +136,7 @@ fun DiagnosticsSheet(
                     insideMargin = PaddingValues(14.dp),
                 ) {
                     Text(
-                        text = BridgeClient.getOemInjectHint(),
+                        text = DisplayUiText.getOemInjectHint(),
                         fontSize = 12.5.sp,
                         color = HyperRed,
                     )
@@ -902,10 +902,10 @@ fun MirrorPresetManagerSheet(
                     modifier = Modifier.weight(1f, fill = false),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    items(BridgeClient.MIRROR_PRESET_KEYS.indices.toList()) { i ->
-                        val key = BridgeClient.MIRROR_PRESET_KEYS[i]
-                        val title = BridgeClient.MIRROR_PRESET_TITLES[i]
-                        val desc = BridgeClient.MIRROR_PRESET_DESCS[i]
+                    items(DisplayUiText.MIRROR_PRESET_KEYS.indices.toList()) { i ->
+                        val key = DisplayUiText.MIRROR_PRESET_KEYS[i]
+                        val title = DisplayUiText.MIRROR_PRESET_TITLES[i]
+                        val desc = DisplayUiText.MIRROR_PRESET_DESCS[i]
                         Card(
                             insideMargin = PaddingValues(horizontal = 14.dp, vertical = 11.dp),
                             onClick = {
@@ -963,14 +963,14 @@ fun MirrorPresetManagerSheet(
                                         .clickable { pickingSlotIdx = idx },
                                 ) {
                                     Text(
-                                        text = "${idx + 1}. ${BridgeClient.mirrorPresetTitle(key)}",
+                                        text = "${idx + 1}. ${DisplayUiText.mirrorPresetTitle(key)}",
                                         fontSize = 14.sp,
                                         fontWeight = FontWeight.SemiBold,
                                     )
-                                    val pIdx = BridgeClient.mirrorPresetIndex(key)
+                                    val pIdx = DisplayUiText.mirrorPresetIndex(key)
                                     if (pIdx >= 0) {
                                         Text(
-                                            text = BridgeClient.MIRROR_PRESET_DESCS[pIdx],
+                                            text = DisplayUiText.MIRROR_PRESET_DESCS[pIdx],
                                             fontSize = 11.5.sp,
                                             color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                                             maxLines = 1,
@@ -1218,8 +1218,8 @@ fun MirrorWidgetSlotSheet(
                     OverlayDropdownPreference(
                         title = "当前已绑定：$boundWidgetLabel",
                         summary = "调整小组件长宽比例防止拉伸变形",
-                        items = BridgeClient.MIRROR_WIDGET_RATIO_LABELS.toList(),
-                        selectedIndex = currentRatioIdx.coerceIn(0, BridgeClient.MIRROR_WIDGET_RATIO_LABELS.lastIndex),
+                        items = DisplayUiText.MIRROR_WIDGET_RATIO_LABELS.toList(),
+                        selectedIndex = currentRatioIdx.coerceIn(0, DisplayUiText.MIRROR_WIDGET_RATIO_LABELS.lastIndex),
                         onSelectedIndexChange = onChangeRatio,
                     )
                 }

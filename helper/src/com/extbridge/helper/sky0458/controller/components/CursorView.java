@@ -6,7 +6,7 @@ import android.text.TextUtils;
 import android.util.TypedValue;
 import android.view.*;
 import android.widget.*;
-import com.extbridge.helper.sky0458.HyperUi;
+import com.extbridge.helper.sky0458.controller.components.HyperUi;
 public final class CursorView extends View {
     private final Paint mFill = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint mStroke = new Paint(Paint.ANTI_ALIAS_FLAG);

@@ -69,30 +69,30 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
-import com.extbridge.helper.sky0458.ui.ActivationSheet
-import com.extbridge.helper.sky0458.ui.CustomMirrorColorDialog
-import com.extbridge.helper.sky0458.ui.CustomResolutionDialog
-import com.extbridge.helper.sky0458.ui.DevOptionsGuideDialog
-import com.extbridge.helper.sky0458.ui.DiagnosticsSheet
-import com.extbridge.helper.sky0458.ui.EdidAndRefreshSheet
-import com.extbridge.helper.sky0458.ui.ExtHyperTheme
-import com.extbridge.helper.sky0458.ui.ExtTextField
-import com.extbridge.helper.sky0458.ui.ExtThemePrefs
-import com.extbridge.helper.sky0458.ui.ExtVectorIcons
-import com.extbridge.helper.sky0458.ui.HyperAmber
-import com.extbridge.helper.sky0458.ui.HyperBentoTile
-import com.extbridge.helper.sky0458.ui.HyperBlue
-import com.extbridge.helper.sky0458.ui.HyperGreen
-import com.extbridge.helper.sky0458.ui.HyperPurple
-import com.extbridge.helper.sky0458.ui.HyperRed
-import com.extbridge.helper.sky0458.ui.MirrorLayoutSelectorGrid
-import com.extbridge.helper.sky0458.ui.MirrorMemoDialog
-import com.extbridge.helper.sky0458.ui.MirrorPresetManagerSheet
-import com.extbridge.helper.sky0458.ui.MirrorWidgetSlotSheet
-import com.extbridge.helper.sky0458.ui.PermissionChecklistDialog
-import com.extbridge.helper.sky0458.ui.StatusPillBadge
-import com.extbridge.helper.sky0458.ui.WidgetCandidateItem
-import com.extbridge.helper.sky0458.ui.isEffectiveDark
+import com.extbridge.helper.sky0458.controller.ui.ActivationSheet
+import com.extbridge.helper.sky0458.controller.ui.CustomMirrorColorDialog
+import com.extbridge.helper.sky0458.controller.ui.CustomResolutionDialog
+import com.extbridge.helper.sky0458.controller.ui.DevOptionsGuideDialog
+import com.extbridge.helper.sky0458.controller.ui.DiagnosticsSheet
+import com.extbridge.helper.sky0458.controller.ui.EdidAndRefreshSheet
+import com.extbridge.helper.sky0458.controller.ui.ExtHyperTheme
+import com.extbridge.helper.sky0458.controller.ui.ExtTextField
+import com.extbridge.helper.sky0458.controller.ui.ExtThemePrefs
+import com.extbridge.helper.sky0458.controller.ui.ExtVectorIcons
+import com.extbridge.helper.sky0458.controller.ui.HyperAmber
+import com.extbridge.helper.sky0458.controller.ui.HyperBentoTile
+import com.extbridge.helper.sky0458.controller.ui.HyperBlue
+import com.extbridge.helper.sky0458.controller.ui.HyperGreen
+import com.extbridge.helper.sky0458.controller.ui.HyperPurple
+import com.extbridge.helper.sky0458.controller.ui.HyperRed
+import com.extbridge.helper.sky0458.controller.ui.MirrorLayoutSelectorGrid
+import com.extbridge.helper.sky0458.controller.ui.MirrorMemoDialog
+import com.extbridge.helper.sky0458.controller.ui.MirrorPresetManagerSheet
+import com.extbridge.helper.sky0458.controller.ui.MirrorWidgetSlotSheet
+import com.extbridge.helper.sky0458.controller.ui.PermissionChecklistDialog
+import com.extbridge.helper.sky0458.controller.ui.StatusPillBadge
+import com.extbridge.helper.sky0458.controller.ui.WidgetCandidateItem
+import com.extbridge.helper.sky0458.controller.ui.isEffectiveDark
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.CardDefaults
@@ -333,7 +333,7 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         outputController = com.extbridge.helper.sky0458.app.OutputGraph.create(this)
 
-        themeModeIdx = ExtThemePrefs.getThemeModeIndex(this)
+        themeModeIdx = com.extbridge.helper.sky0458.app.UiThemeGraph.create(this).get()
         BridgeService.sUserStopping = false
         BridgeService.ensureStarted(this)
 
@@ -1515,7 +1515,7 @@ class MainActivity : ComponentActivity() {
                     selectedIndex = themeModeIdx,
                     onSelectedIndexChange = { idx ->
                         themeModeIdx = idx
-                        ExtThemePrefs.setThemeModeIndex(this@MainActivity, idx)
+                        com.extbridge.helper.sky0458.app.UiThemeGraph.create(this@MainActivity).set(idx)
                     },
                 )
             }

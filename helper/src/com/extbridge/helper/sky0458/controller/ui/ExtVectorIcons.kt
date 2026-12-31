@@ -1,4 +1,4 @@
-package com.extbridge.helper.sky0458.ui
+package com.extbridge.helper.sky0458.controller.ui
 
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathFillType

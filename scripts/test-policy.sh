@@ -43,6 +43,16 @@ java -cp "$out" LegacySystemGraphicsWireTest
 javac --release 11 -encoding UTF-8 -cp "$out" -d "$out" tests/LegacyProjectionTest.java tests/LegacyRestoreTest.java
 java -cp "$out" LegacyProjectionTest
 java -cp "$out" LegacyRestoreTest
+javac --release 11 -encoding UTF-8 -cp "$out" -d "$out" \
+    "$helper/model/LegacyTaskRecord.java" "$helper/model/LegacySystemRecord.java" "$helper/model/LegacyTelemetryRecord.java" \
+    "$helper/model/MirrorSideConfig.java" "$helper/repo/LegacyOverlayRepository.java" \
+    "$helper/domain/LegacyOverlayDomain.java" "$helper/domain/DockAutoHideDomain.java" "$helper/service/LegacyOverlayService.java" \
+    "$helper/repo/UiThemePreferences.java" "$helper/domain/UiThemeDomain.java" "$helper/service/UiThemeService.java" tests/LegacyOverlayTest.java
+java -cp "$out" LegacyOverlayTest
+javac --release 11 -encoding UTF-8 -cp "$out" -d "$out" \
+    "$helper/model/CapturedDelta.java" "$helper/model/CapturedMotionSettings.java" "$helper/repo/CapturedInputRepository.java" \
+    "$helper/domain/CapturedMotionDomain.java" "$helper/service/CapturedInputService.java" tests/CapturedInputTest.java
+java -cp "$out" CapturedInputTest
 python3 scripts/check-architecture.py
 python3 scripts/audit-full-architecture.py
 python3 scripts/check-helper-wire.py

@@ -61,6 +61,14 @@ def self_test():
     assert REF.search(lexical('com.extbridge.daemon.repo.Manager.call()'))
 
 
+def generated_resources():
+    # Android Gradle namespace creates R; it isn't a handwritten business class.
+    cfg=(ROOT/"helper/build.gradle.kts").read_text()
+    match=re.search(r'^\s*namespace\s*=\s*"([\w.]+)"',cfg,re.M)
+    assert match,"Android namespace absent"
+    return match.group(1)+".R"
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--require-full", action="store_true")
@@ -86,6 +94,8 @@ def main():
     if not files:
         raise AssertionError("No shipped Java/Kotlin sources discovered")
 
+    generated_r=generated_resources()
+    resource_usage=set()
     debt = collections.defaultdict(set)
     legacy = []
     count = collections.Counter()
@@ -115,6 +125,11 @@ def main():
         for ref in refs:
             if ref.startswith(("android.", "androidx.")) and layer in ("model", "protocol", "service", "domain"):
                 debt[name].add(layer+" -> Android: "+ref)
+            if ref==generated_r or ref.startswith(generated_r+"."):
+                resource_usage.add(name)
+                if layer not in ("controller","app"):
+                    debt[name].add(layer+" -> generated Android resources: "+ref)
+                continue
             if PREFIX.fullmatch(ref):
                 target = reference_layer(ref)
                 if not allowable(layer, target):
@@ -126,6 +141,7 @@ def main():
     for name in sorted(debt):
         for reason in sorted(debt[name]):
             print(f"DEBT dependency: {name}: {reason}")
+    print(f"Generated Android R from Gradle namespace: {len(resource_usage)} callers checked")
     failed = bool(legacy or debt)
     print(f"FULL ARCHITECTURE {'INCOMPLETE' if failed else 'SOURCE CHECK PASSED'}: {len(files)} files, "
           f"{len(legacy)} unclassified, {len(debt)} with forbidden references; "

@@ -95,7 +95,7 @@ public class SideMouseCaptureActivity extends Activity {
         mCaptureView.setFocusableInTouchMode(true);
         if (Build.VERSION.SDK_INT >= 26) {
             mCaptureView.setOnCapturedPointerListener((v, ev) ->
-                    BridgeService.handleCapturedPointerEventStatic(ev, mExec, () -> runOnUiThread(this::finishSilently)));
+                    BridgeService.handleCapturedPointerEventStatic(ev, mExec, token -> runOnUiThread(() -> { if(BridgeService.isCaptureGenerationCurrent(token))finishSilently(); })));
         }
         setContentView(mCaptureView);
 

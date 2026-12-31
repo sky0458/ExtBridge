@@ -1,5 +1,9 @@
 package com.extbridge.helper.sky0458;
 
+import com.extbridge.helper.sky0458.controller.components.StageTransitionView;
+
+import com.extbridge.helper.sky0458.controller.components.HyperUi;
+
 import com.extbridge.helper.sky0458.controller.components.*;
 
 import android.animation.ValueAnimator;
@@ -294,10 +298,12 @@ public class BridgeService extends Service {
     private static final String PREF_MIRROR_CURSOR_SPEED = "mirror_cursor_speed_idx";
     private static final String PREF_MIRROR_WIDGET_RATIO_L = "mirror_widget_ratio_l";
     private static final String PREF_MIRROR_WIDGET_RATIO_R = "mirror_widget_ratio_r";
-    private static final Object sCapMoveLock = new Object();
-    private static float sCapPendingDx = 0f;
-    private static float sCapPendingDy = 0f;
-    private static boolean sCapMoveInFlight = false;
+    private static final com.extbridge.helper.sky0458.controller.CapturedPointerController CAPTURED_POINTER =
+            com.extbridge.helper.sky0458.app.CapturedInputGraph.create(()->{
+                BridgeService svc=sInstance;
+                return new com.extbridge.helper.sky0458.model.CapturedMotionSettings(
+                    getMirrorCursorSpeedMult(svc),svc==null?0:svc.mSidePhysW,svc==null?0:svc.mSidePhysH);
+            });
     private AppWidgetManager mAppWidgetMgr;
     private AppWidgetHost mAppWidgetHost;
     private boolean mWidgetHostListening = false;
@@ -953,126 +959,89 @@ public class BridgeService extends Service {
         });
     }
 
-    private void applyStateOnUi(
-            BridgeClient.Status st,
-            List<BridgeClient.TaskEntry> tasks,
-            BridgeClient.SysStatus sys,
-            BridgeClient.MirrorTelemetry mt) {
-        if (mDestroyed) return;
-        mLastStatus = st;
-        if (sys != null && sys.valid) mLastSys = sys;
-        if (mt != null && mt.valid) mLastMirTel = mt;
-        notifyIfChanged(st);
-
-        boolean a11yNow = NavAssistService.isRunning();
-        if (st.connected && st.mirrorMode == 1) {
-            if (mBlackoutActive) {
-                setDexBlackout(false);
-            }
-            detachExtOverlays(false);
-            if ((a11yNow || Settings.canDrawOverlays(this))
-                    && st.sideVdId > 0 && st.mirrorSideMode > 0 && st.mirW > 0) {
-                int lw = getMirrorWidgetId(this, 0);
-                int rw = getMirrorWidgetId(this, 1);
-                String presetSig = getMirrorPresetSlotsRaw(this);
-                String memoTxt = getMirrorMemoText(this);
-                String themeSig = getMirrorThemeId(this) + ":" + Integer.toHexString(getMirrorCustomBg(this));
-                String ratioSig = getMirrorWidgetRatio(this, 0) + ":" + getMirrorWidgetRatio(this, 1);
-                if ((mMirLeftRoot == null && mMirRightRoot == null)
-                        || st.sideVdId != mSideAttachedVdId
-                        || st.physW != mSidePhysW
-                        || st.physH != mSidePhysH
-                        || st.mirX != mSideMirX
-                        || st.mirY != mSideMirY
-                        || st.mirW != mSideMirW
-                        || st.mirH != mSideMirH
-                        || st.mirrorSideMode != mSideModeAttached
-                        || a11yNow != mLastObservedA11y
-                        || lw != mSideAttachedLeftWidgetId
-                        || rw != mSideAttachedRightWidgetId
-                        || !presetSig.equals(mSidePresetSigAttached)
-                        || !memoTxt.equals(mSideMemoAttached)
-                        || !themeSig.equals(mSideThemeSigAttached)
-                        || !ratioSig.equals(mSideWidgetRatioSigAttached)) {
-                    attachMirrorSidebars(st, lw, rw);
+    private final com.extbridge.helper.sky0458.service.LegacyOverlayService<BridgeClient.Status,BridgeClient.TaskEntry,BridgeClient.SysStatus,BridgeClient.MirrorTelemetry> legacyOverlay =
+            com.extbridge.helper.sky0458.app.LegacyOverlayGraph.create(new com.extbridge.helper.sky0458.repo.LegacyOverlayRepository<BridgeClient.Status,BridgeClient.TaskEntry,BridgeClient.SysStatus,BridgeClient.MirrorTelemetry>(){
+                public boolean destroyed(){return mDestroyed;}
+                public void cache(BridgeClient.Status st,BridgeClient.SysStatus sys,BridgeClient.MirrorTelemetry mt){
+                    mLastStatus=st;
+                    if(sys!=null&&sys.valid)mLastSys=sys;
+                    if(mt!=null&&mt.valid)mLastMirTel=mt;
                 }
-                refreshMirrorSideViews(st);
-                syncMirrorEdgeSensor(st);
-            } else {
-                detachMirrorEdgeSensor();
-                detachMirrorSidebars();
-            }
-            return;
-        }
-
-        detachMirrorEdgeSensor();
-        detachMirrorSidebars();
-
-        if (!st.connected || st.vdId <= 0) {
-            if (mBlackoutActive) {
-                setDexBlackout(false);
-            }
-            detachExtOverlays(false);
-            return;
-        }
-        if (!a11yNow && !Settings.canDrawOverlays(this)) return;
-
-        int targetOverlayDpi = computeOverlayDpi(st);
-        if (st.vdId != mAttachedVdId
-                || a11yNow != mLastObservedA11y
-                || targetOverlayDpi != mOverlayDpi) {
-            attachExtOverlays(st);
-        } else if (st.virtW != mOverlayW || st.virtH != mOverlayH) {
-            mOverlayW = st.virtW;
-            mOverlayH = st.virtH;
-            mLastTaskSig = "";
-            if (mStageAnimView != null && mStageAnimLp != null && mExtWm != null) {
-                mStageAnimLp.width = mOverlayW;
-                mStageAnimLp.height = mOverlayH;
-                try { mExtWm.updateViewLayout(mStageAnimView, mStageAnimLp); } catch (Throwable ignored) {}
-            }
-            repositionDock();
-            repositionPanel();
-            repositionSplitDivider();
-            repositionSplitMenu();
-        }
-
-        boolean launcherTop = (tasks != null);
-        if (launcherTop) {
-            for (BridgeClient.TaskEntry t : tasks) {
-                if (t.isTopExt()) {
-                    if (!"com.extbridge.helper.sky0458".equals(t.pkg)) {
-                        launcherTop = false;
+                public void notifyStatus(BridgeClient.Status st){notifyIfChanged(st);}
+                public boolean accessibilityRunning(){return NavAssistService.isRunning();}
+                public boolean canDrawOverlays(){return Settings.canDrawOverlays(BridgeService.this);}
+                public boolean blackoutActive(){return mBlackoutActive;}
+                public void disableBlackout(){setDexBlackout(false);}
+                public void detachDesktop(){detachExtOverlays(false);}
+                public com.extbridge.helper.sky0458.model.MirrorSideConfig requestedMirror(BridgeClient.Status st,boolean a11y){
+                    Context ctx=BridgeService.this;
+                    int lw=getMirrorWidgetId(ctx,0),rw=getMirrorWidgetId(ctx,1);
+                    String presetSig=getMirrorPresetSlotsRaw(ctx);
+                    String memoTxt=getMirrorMemoText(ctx);
+                    String themeSig=getMirrorThemeId(ctx)+":"+Integer.toHexString(getMirrorCustomBg(ctx));
+                    String ratioSig=getMirrorWidgetRatio(ctx,0)+":"+getMirrorWidgetRatio(ctx,1);
+                    return new com.extbridge.helper.sky0458.model.MirrorSideConfig(st.sideVdId,st.physW,st.physH,st.mirX,st.mirY,st.mirW,st.mirH,st.mirrorSideMode,a11y,lw,rw,presetSig,memoTxt,themeSig,ratioSig);
+                }
+                public com.extbridge.helper.sky0458.model.MirrorSideConfig attachedMirror(){
+                    if(mMirLeftRoot==null&&mMirRightRoot==null)return null;
+                    return new com.extbridge.helper.sky0458.model.MirrorSideConfig(mSideAttachedVdId,mSidePhysW,mSidePhysH,mSideMirX,mSideMirY,mSideMirW,mSideMirH,mSideModeAttached,mLastObservedA11y,mSideAttachedLeftWidgetId,mSideAttachedRightWidgetId,mSidePresetSigAttached,mSideMemoAttached,mSideThemeSigAttached,mSideWidgetRatioSigAttached);
+                }
+                public void attachMirror(BridgeClient.Status st,com.extbridge.helper.sky0458.model.MirrorSideConfig cfg){attachMirrorSidebars(st,cfg.leftWidget,cfg.rightWidget);}
+                public void refreshMirror(BridgeClient.Status st){refreshMirrorSideViews(st);}
+                public void syncMirrorEdge(BridgeClient.Status st){syncMirrorEdgeSensor(st);}
+                public void detachMirrorEdge(){detachMirrorEdgeSensor();}
+                public void detachMirror(){detachMirrorSidebars();}
+                public int attachedDesktopId(){return mAttachedVdId;}
+                public boolean observedAccessibility(){return mLastObservedA11y;}
+                public int overlayDpi(){return mOverlayDpi;}
+                public int overlayWidth(){return mOverlayW;}
+                public int overlayHeight(){return mOverlayH;}
+                public void attachDesktop(BridgeClient.Status st){attachExtOverlays(st);}
+                public void resizeDesktop(BridgeClient.Status st){
+                    mOverlayW = st.virtW;
+                    mOverlayH = st.virtH;
+                    mLastTaskSig = "";
+                    if (mStageAnimView != null && mStageAnimLp != null && mExtWm != null) {
+                        mStageAnimLp.width = mOverlayW;
+                        mStageAnimLp.height = mOverlayH;
+                        try { mExtWm.updateViewLayout(mStageAnimView, mStageAnimLp); } catch (Throwable ignored) {}
                     }
-                    break;
+                    repositionDock();
+                    repositionPanel();
+                    repositionSplitDivider();
+                    repositionSplitMenu();
                 }
-            }
-        }
-        mIsOnLauncherHome = mInLauncherHost || launcherTop;
-
-        updateInputToggleUi(st.inputToExt);
-        if (tasks != null) updateTaskStrip(tasks);
-        refreshLocalHardwareViews();
-        refreshSysViews();
-        if (mBtnPanelFullscreen != null) {
-            boolean fsOn = st.fullscreenPolicy == 1;
-            mBtnPanelFullscreen.setText(fsOn ? "桌面横屏: 开" : "桌面横屏: 关");
-            HyperUi.styleHyperChip(mBtnPanelFullscreen, fsOn);
-            HyperUi.setStartIcon(mBtnPanelFullscreen, HyperUi.ICON_FULLSCREEN,
-                    fsOn ? Color.WHITE : 0xFFD8DEE9, 13f, 5f);
-        }
-        if (mBtnPanelRotate != null) {
-            boolean rotActive = st.virtRot != 0;
-            mBtnPanelRotate.setText("旋转: " + BridgeClient.rotationLabel(st.virtRot));
-            HyperUi.styleHyperChip(mBtnPanelRotate, rotActive);
-            HyperUi.setStartIcon(mBtnPanelRotate, HyperUi.ICON_ROTATE,
-                    rotActive ? Color.WHITE : 0xFFD8DEE9, 13f, 5f);
-        }
-        updatePanelModeChips(st.mirrorMode);
-        updateDockAutoHideUi();
-        updateBlackoutUi();
-        updateSplitUi(st);
-        evaluateDockAutoHide(false);
+                public boolean inLauncherHost(){return mInLauncherHost;}
+                public void setLauncherHome(boolean value){mIsOnLauncherHome=value;}
+                public void refreshDesktopControls(BridgeClient.Status st,List<BridgeClient.TaskEntry> tasks){
+                    updateInputToggleUi(st.inputToExt);
+                    if (tasks != null) updateTaskStrip(tasks);
+                    refreshLocalHardwareViews();
+                    refreshSysViews();
+                    if (mBtnPanelFullscreen != null) {
+                        boolean fsOn = st.fullscreenPolicy == 1;
+                        mBtnPanelFullscreen.setText(fsOn ? "桌面横屏: 开" : "桌面横屏: 关");
+                        HyperUi.styleHyperChip(mBtnPanelFullscreen, fsOn);
+                        HyperUi.setStartIcon(mBtnPanelFullscreen, HyperUi.ICON_FULLSCREEN,
+                                fsOn ? Color.WHITE : 0xFFD8DEE9, 13f, 5f);
+                    }
+                    if (mBtnPanelRotate != null) {
+                        boolean rotActive = st.virtRot != 0;
+                        mBtnPanelRotate.setText("旋转: " + BridgeClient.rotationLabel(st.virtRot));
+                        HyperUi.styleHyperChip(mBtnPanelRotate, rotActive);
+                        HyperUi.setStartIcon(mBtnPanelRotate, HyperUi.ICON_ROTATE,
+                                rotActive ? Color.WHITE : 0xFFD8DEE9, 13f, 5f);
+                    }
+                    updatePanelModeChips(st.mirrorMode);
+                    updateDockAutoHideUi();
+                    updateBlackoutUi();
+                    updateSplitUi(st);
+                    evaluateDockAutoHide(false);
+                }
+            });
+    private void applyStateOnUi(BridgeClient.Status st,List<BridgeClient.TaskEntry> tasks,
+                                BridgeClient.SysStatus sys,BridgeClient.MirrorTelemetry mt){
+        legacyOverlay.apply(st,tasks,sys,mt);
     }
 
     private void attachExtOverlays(BridgeClient.Status st) {
@@ -1112,12 +1081,7 @@ public class BridgeService extends Service {
     }
 
     private static int computeOverlayDpi(BridgeClient.Status st) {
-        int reqDpi = (st != null && st.virtDpi > 0) ? st.virtDpi : 240;
-        int virtW = (st != null && st.virtW > 0) ? st.virtW : 2560;
-        int virtH = (st != null && st.virtH > 0) ? st.virtH : 1440;
-        int minEdge = Math.min(virtW, virtH);
-        int maxDpiForEdge = Math.max(80, Math.round(minEdge * 160f / 720f));
-        return Math.max(80, Math.min(reqDpi, maxDpiForEdge));
+        return com.extbridge.helper.sky0458.domain.LegacyOverlayDomain.computeOverlayDpi(st);
     }
 
     private void attachWithContext(Context dispCtx, int winType, boolean isA11y, BridgeClient.Status st) {
@@ -2298,28 +2262,18 @@ public class BridgeService extends Service {
     }
 
     private void evaluateDockAutoHide(boolean forceDelay) {
-        if ((!mDockAutoHide && !mExtImeVisible) || mIsOnLauncherHome) {
-            mHandler.removeCallbacks(mAutoHideDockTask);
-            mAutoHideScheduled = false;
-            if (mDockHidden) applyDockHiddenAnimated(false);
-            return;
-        }
-        if (mPanelOpen || mSplitMenuOpen || mTaskBubbleOpen || mDockHovered || mTrayPressed) {
-            mHandler.removeCallbacks(mAutoHideDockTask);
-            mAutoHideScheduled = false;
-            return;
-        }
-        if (mExtImeVisible && !forceDelay) {
-            mHandler.removeCallbacks(mAutoHideDockTask);
-            mAutoHideScheduled = false;
-            if (!mDockHidden) applyDockHiddenAnimated(true);
-            return;
-        }
-        if (mDockHidden && !forceDelay) return;
-        if (!forceDelay && mAutoHideScheduled) return;
+        com.extbridge.helper.sky0458.domain.DockAutoHideDomain.Action action =
+                com.extbridge.helper.sky0458.domain.DockAutoHideDomain.decide(mDockAutoHide,mExtImeVisible,mIsOnLauncherHome,
+                    mPanelOpen,mSplitMenuOpen,mTaskBubbleOpen,mDockHovered,mTrayPressed,mDockHidden,mAutoHideScheduled,forceDelay);
+        if(action==com.extbridge.helper.sky0458.domain.DockAutoHideDomain.Action.LEAVE)return;
         mHandler.removeCallbacks(mAutoHideDockTask);
-        mAutoHideScheduled = true;
-        mHandler.postDelayed(mAutoHideDockTask, DOCK_AUTO_HIDE_DELAY_MS);
+        mAutoHideScheduled=false;
+        switch(action){
+            case CANCEL_AND_SHOW:applyDockHiddenAnimated(false);break;
+            case CANCEL_AND_HIDE:applyDockHiddenAnimated(true);break;
+            case SCHEDULE:mAutoHideScheduled=true;mHandler.postDelayed(mAutoHideDockTask,DOCK_AUTO_HIDE_DELAY_MS);break;
+            default:break;
+        }
     }
 
     private void switchPanelMode(int mode) {
@@ -6135,7 +6089,7 @@ public class BridgeService extends Service {
             attachEdgeHoverListener(mEdgeSensorView, mEdgeLp);
             if (Build.VERSION.SDK_INT >= 26) {
                 mEdgeSensorView.setOnCapturedPointerListener((v, ev) ->
-                        handleCapturedPointerEventStatic(ev, mInputBg, () -> safePost(this::revertEdgeOverlayToSensor)));
+                        handleCapturedPointerEventStatic(ev, mInputBg, token -> safePost(() -> { if(isCaptureGenerationCurrent(token))revertEdgeOverlayToSensor(); })));
             }
             mEdgeD0Wm.addView(mEdgeSensorView, mEdgeLp);
 
@@ -6272,129 +6226,14 @@ public class BridgeService extends Service {
         mEdgeD0Wm = null;
     }
 
-    public static void resetCapturedMouseMoveState() {
-        synchronized (sCapMoveLock) {
-            sCapPendingDx = 0f;
-            sCapPendingDy = 0f;
-            sCapMoveInFlight = false;
+    public static void resetCapturedMouseMoveState(){CAPTURED_POINTER.reset();}
+    public static boolean isCaptureGenerationCurrent(long token){return CAPTURED_POINTER.current(token);}
+    public static boolean handleCapturedPointerEventStatic(MotionEvent ev,ExecutorService exec,java.util.function.LongConsumer onExitToMain){
+        if(ev==null||exec==null||exec.isShutdown())return false;
+        BridgeService svc=sInstance;
+        if(svc!=null&&Build.VERSION.SDK_INT>=26&&svc.mEdgeSensorView!=null&&svc.mEdgeSensorView.hasPointerCapture()){
+            svc.mEdgePointerCaptured=true;
         }
-    }
-
-    public static boolean handleCapturedPointerEventStatic(
-            MotionEvent ev,
-            java.util.concurrent.ExecutorService exec,
-            Runnable onExitToMain) {
-        if (ev == null || exec == null || exec.isShutdown()) return false;
-        BridgeService svc = sInstance;
-        if (svc != null && Build.VERSION.SDK_INT >= 26 && svc.mEdgeSensorView != null && svc.mEdgeSensorView.hasPointerCapture()) {
-            svc.mEdgePointerCaptured = true;
-        }
-        int act = ev.getActionMasked();
-        if (act == MotionEvent.ACTION_MOVE || act == MotionEvent.ACTION_HOVER_MOVE) {
-            float rx = ev.getAxisValue(MotionEvent.AXIS_RELATIVE_X);
-            float ry = ev.getAxisValue(MotionEvent.AXIS_RELATIVE_Y);
-            if (rx == 0f && ry == 0f && (ev.getSource() & InputDevice.SOURCE_MOUSE_RELATIVE) == InputDevice.SOURCE_MOUSE_RELATIVE) {
-                rx = ev.getX();
-                ry = ev.getY();
-            }
-            if (rx != 0f || ry != 0f) {
-                boolean needLaunch = false;
-                synchronized (sCapMoveLock) {
-                    sCapPendingDx += rx;
-                    sCapPendingDy += ry;
-                    if (!sCapMoveInFlight) {
-                        sCapMoveInFlight = true;
-                        needLaunch = true;
-                    }
-                }
-                if (needLaunch) {
-                    try {
-                        exec.execute(() -> {
-                            try {
-                                while (!exec.isShutdown()) {
-                                    float curDx, curDy;
-                                    synchronized (sCapMoveLock) {
-                                        curDx = sCapPendingDx;
-                                        curDy = sCapPendingDy;
-                                        sCapPendingDx = 0f;
-                                        sCapPendingDy = 0f;
-                                        if (Math.abs(curDx) < 0.01f && Math.abs(curDy) < 0.01f) {
-                                            sCapMoveInFlight = false;
-                                            break;
-                                        }
-                                    }
-                                    BridgeService curSvc = sInstance;
-                                    float userMult = getMirrorCursorSpeedMult(curSvc);
-                                    float resMult = 1.0f;
-                                    if (curSvc != null && curSvc.mSidePhysW > 0 && curSvc.mSidePhysH > 0) {
-                                        resMult = Math.max(0.85f, Math.min(2.2f,
-                                                Math.min(curSvc.mSidePhysW, curSvc.mSidePhysH) / 1440f));
-                                    }
-                                    float mag = (float) Math.hypot(curDx, curDy);
-                                    float accel = 1.0f + Math.min(1.45f, mag * 0.045f);
-                                    float gain = userMult * resMult * accel;
-                                    int[] res = BridgeClient.sendCapturedMirrorMouse(
-                                            0, curDx * gain, curDy * gain, 0f);
-                                    if (res[0] == 0) {
-                                        synchronized (sCapMoveLock) {
-                                            sCapPendingDx = 0f;
-                                            sCapPendingDy = 0f;
-                                            sCapMoveInFlight = false;
-                                        }
-                                        if (onExitToMain != null) onExitToMain.run();
-                                        break;
-                                    }
-                                }
-                            } catch (Throwable ignored) {
-                            } finally {
-                                synchronized (sCapMoveLock) {
-                                    sCapMoveInFlight = false;
-                                }
-                            }
-                        });
-                    } catch (RejectedExecutionException ignored) {
-                        synchronized (sCapMoveLock) {
-                            sCapPendingDx = 0f;
-                            sCapPendingDy = 0f;
-                            sCapMoveInFlight = false;
-                        }
-                    }
-                }
-            }
-            return true;
-        }
-        if (act == MotionEvent.ACTION_DOWN || act == MotionEvent.ACTION_BUTTON_PRESS) {
-            final int btn = ev.getActionButton();
-            try {
-                if (btn == 0 || btn == MotionEvent.BUTTON_PRIMARY) {
-                    exec.execute(() -> BridgeClient.sendCapturedMirrorMouse(1, 0f, 0f, 0f));
-                    return true;
-                } else if (btn == MotionEvent.BUTTON_SECONDARY || btn == MotionEvent.BUTTON_TERTIARY) {
-                    exec.execute(() -> BridgeClient.sendCapturedMirrorMouse(6, btn, 0f, 0f));
-                    return true;
-                }
-            } catch (RejectedExecutionException ignored) {}
-        }
-        if (act == MotionEvent.ACTION_UP || act == MotionEvent.ACTION_BUTTON_RELEASE) {
-            final int btn = ev.getActionButton();
-            try {
-                if (btn == 0 || btn == MotionEvent.BUTTON_PRIMARY) {
-                    exec.execute(() -> BridgeClient.sendCapturedMirrorMouse(2, 0f, 0f, 0f));
-                    return true;
-                } else if (btn == MotionEvent.BUTTON_SECONDARY || btn == MotionEvent.BUTTON_TERTIARY) {
-                    exec.execute(() -> BridgeClient.sendCapturedMirrorMouse(7, btn, 0f, 0f));
-                    return true;
-                }
-            } catch (RejectedExecutionException ignored) {}
-        }
-        if (act == MotionEvent.ACTION_SCROLL) {
-            final float h = ev.getAxisValue(MotionEvent.AXIS_HSCROLL);
-            final float v = ev.getAxisValue(MotionEvent.AXIS_VSCROLL);
-            try {
-                exec.execute(() -> BridgeClient.sendCapturedMirrorMouse(4, h, 0f, v));
-            } catch (RejectedExecutionException ignored) {}
-            return true;
-        }
-        return false;
+        return CAPTURED_POINTER.handle(ev,exec,onExitToMain);
     }
 }

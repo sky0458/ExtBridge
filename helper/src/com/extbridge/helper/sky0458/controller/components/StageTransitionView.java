@@ -1,4 +1,4 @@
-package com.extbridge.helper.sky0458;
+package com.extbridge.helper.sky0458.controller.components;
 
 import android.animation.Animator;
 import android.animation.AnimatorListenerAdapter;
