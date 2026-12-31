@@ -10,6 +10,7 @@ public final class BridgeRuntimeEntry{
     public static boolean stopping(){return service.stopping();}
     public static void setStopping(boolean v){service.setStopping(v);}
     public static void publish(BridgeRuntimeHooks hooks){service.publish(hooks);}
+    public static void publish(Context context,BridgeRuntimeHooks hooks){service.publish(context,hooks);}
     public static void ensureStarted(Context ctx){service.ensureStarted(ctx);}
     public static void refresh(Context ctx){service.refresh(ctx);}
     public static void edgeCapture(boolean enter){service.edgeCapture(enter);}

@@ -74,27 +74,43 @@ def manifest_aliases():
     namespace=generated_resources().rsplit(".",1)[0]
     ns="{http://schemas.android.com/apk/res/android}"
     app=ET.parse(ROOT/"helper/AndroidManifest.xml").getroot().find("application")
-    names={namespace+e.get(ns+"name") for e in list(app)
+    entries={namespace+e.get(ns+"name"):e for e in list(app)
            if e.tag in ("activity","service","receiver","provider")
            and (e.get(ns+"name") or "").startswith(".")}
     aliases={}
-    for fqcn in names:
+    for fqcn in entries:
         if "$" in fqcn:continue
         path=ROOT/"helper/src"/Path(*fqcn.split(".")).with_suffix(".java")
         if not path.exists():continue
         package,cls=fqcn.rsplit(".",1)
-        target=thin_alias_target(lexical(path.read_text()),package,cls)
-        if target is None:continue
+        source=lexical(path.read_text())
+        target=thin_alias_target(source,package,cls)
+        nested=None
+        if target is None:
+            shape=nested_thin_alias(source,package,cls)
+            if shape is None:continue
+            target,nested=shape
+            # Only a real non-exported manifest nested component can inherit this alias.
+            entry=entries.get(fqcn+"$"+nested)
+            if entry is None or entry.get(ns+"exported")!="false":continue
         assert layer_of(target.rsplit(".",1)[0])=="controller",f"alias target not controller: {fqcn}"
         target_path=ROOT/"helper/src"/Path(*target.split(".")).with_suffix(".java")
         assert target_path.exists() and owner_of(target),f"alias target absent/unowned: {target}"
         aliases[fqcn]=target
+        if nested:aliases[fqcn+"$"+nested]=fqcn
     return aliases
 
 
 def thin_alias_target(source,package,cls):
     m=re.fullmatch(r"\s*package\s+"+re.escape(package)+r"\s*;\s*public\s+(?:final\s+)?class\s+"+re.escape(cls)+r"\s+extends\s+([\w.]+)\s*\{\s*\}\s*",source)
     return m[1] if m else None
+
+
+def nested_thin_alias(source,package,cls):
+    # Both outer and nested declarations are empty aliases. Any own method,
+    # initializer, field, additional class or external nested component fails.
+    m=re.fullmatch(r"\s*package\s+"+re.escape(package)+r"\s*;\s*public\s+(?:final\s+)?class\s+"+re.escape(cls)+r"\s+extends\s+([\w.]+)\s*\{\s*public\s+static\s+(?:final\s+)?class\s+(\w+)\s+extends\s+"+re.escape(cls)+r"\s*\{\s*\}\s*\}\s*",source)
+    return (m[1],m[2]) if m else None
 
 
 def symbol_layer(symbol):
@@ -140,6 +156,8 @@ def self_test():
     package="com.extbridge.helper.sky0458"
     assert thin_alias_target("package "+package+"; public class X extends "+package+".controller.Entry {} ",package,"X")==package+".controller.Entry"
     assert thin_alias_target("package "+package+"; public class X extends "+package+".controller.Entry { int hidden; }",package,"X") is None
+    assert nested_thin_alias("package "+package+"; public class X extends "+package+".controller.Entry { public static class Internal extends X {} }",package,"X")== (package+".controller.Entry","Internal")
+    assert nested_thin_alias("package "+package+"; public class X extends "+package+".controller.Entry { public static class Internal extends X { int x; } }",package,"X") is None
     assert not allowable("controller","repo.contract","a","a")
     assert not allowable("domain","repo.manager","a","a")
     assert not allowable("repo.manager","repo.database","a","a")

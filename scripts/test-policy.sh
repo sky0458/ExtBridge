@@ -77,6 +77,8 @@ javac --release 11 -encoding UTF-8 -cp "$out" -d "$out" "$helper/model/ProviderR
 java -cp "$out" HelperEntrypointTest
 javac --release 11 -encoding UTF-8 -cp "$out" -d "$out" "$helper/repo/SideCaptureRepository.java" "$helper/domain/SideCaptureDomain.java" "$helper/service/SideCaptureService.java" tests/SideCaptureTest.java
 java -cp "$out" SideCaptureTest
+javac --release 11 -encoding UTF-8 -cp "$out" -d "$out" "$helper/repo/BridgeExitRepository.java" "$helper/repo/DockControlRepository.java" "$helper/repo/ControlCommandRepository.java" "$helper/domain/BridgeExitDomain.java" "$helper/domain/DockControlDomain.java" "$helper/domain/ControlCommandDomain.java" "$helper/service/BridgeExitService.java" "$helper/service/DockControlService.java" "$helper/service/ControlCommandService.java" tests/ControlExitTest.java
+java -cp "$out" ControlExitTest
 python3 scripts/check-manifest-entrypoints.py
 python3 scripts/check-architecture.py
 python3 scripts/audit-full-architecture.py
@@ -91,3 +93,4 @@ python3 scripts/check-projection-transforms.py
 python3 scripts/check-input-target-safety.py
 python3 scripts/check-task-authority.py
 python3 scripts/check-side-capture.py
+python3 scripts/check-control-entry.py

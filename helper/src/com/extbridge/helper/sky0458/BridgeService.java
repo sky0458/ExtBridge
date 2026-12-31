@@ -100,7 +100,7 @@ import java.util.concurrent.atomic.AtomicLong;
 public class BridgeService extends Service {
     public static final String ACTION_EXIT_ALL = "com.extbridge.helper.sky0458.EXIT_ALL";
     private static final String CH_ID = "extbridge_ctrl_v3";
-    private static final int NOTIF_ID = 301;
+    private static final int NOTIF_ID = com.extbridge.helper.sky0458.protocol.ManifestComponents.CONTROL_NOTIFICATION_ID;
     private static volatile BridgeService sInstance;
 
 
@@ -541,95 +541,15 @@ public class BridgeService extends Service {
         }
     };
 
-    public static boolean isDockAutoHideEnabled(Context ctx) {
-        if (sInstance != null) return sInstance.mDockAutoHide;
-        if (ctx == null) return true;
-        return mirrorPrefs(ctx).dock();
-    }
+    public static boolean isDockAutoHideEnabled(Context ctx) { return com.extbridge.helper.sky0458.controller.DockControlEntry.enabled(ctx); }
 
-    public static void setDockAutoHideEnabled(Context ctx, boolean enabled) {
-        if (ctx != null) {
-            mirrorPrefs(ctx).dock(enabled);
-        }
-        BridgeService svc = sInstance;
-        if (svc == null) return;
-        Runnable r = () -> {
-            svc.mDockAutoHide = enabled;
-            svc.updateDockAutoHideUi();
-            if (!enabled) {
-                svc.mHandler.removeCallbacks(svc.mAutoHideDockTask);
-                svc.applyDockHiddenAnimated(false);
-            } else {
-                svc.evaluateDockAutoHide(false);
-            }
-        };
-        if (Looper.myLooper() == Looper.getMainLooper()) r.run();
-        else if (svc.mHandler != null) svc.mHandler.post(r);
-    }
+    public static void setDockAutoHideEnabled(Context ctx, boolean enabled) { com.extbridge.helper.sky0458.controller.DockControlEntry.set(ctx,enabled); }
 
     public static void ensureStarted(Context ctx) { com.extbridge.helper.sky0458.controller.BridgeRuntimeEntry.ensureStarted(ctx); }
 
     public static void refreshFromReceiver(Context ctx) { com.extbridge.helper.sky0458.controller.BridgeRuntimeEntry.refresh(ctx); }
 
-    public static void stopAllAndExit(Context ctx) {
-        com.extbridge.helper.sky0458.controller.BridgeRuntimeEntry.setStopping(true);
-        SideMouseCaptureActivity.finishActiveIfAny();
-        final Context appCtx = (ctx != null) ? ctx.getApplicationContext() : sInstance;
-        AdbBootstrap.killLocalAdbServerAsync(appCtx);
-        final BridgeService svc = sInstance;
-        if (svc != null && svc.mHandler != null) {
-            svc.mHandler.removeCallbacksAndMessages(null);
-            svc.mHandler.post(() -> {
-                try { svc.detachExtOverlays(false); } catch (Throwable ignored) {}
-                try { svc.detachMirrorSidebars(); } catch (Throwable ignored) {}
-                try {
-                    if (svc.mNm != null) svc.mNm.cancel(NOTIF_ID);
-                } catch (Throwable ignored) {}
-                try {
-                    if (Build.VERSION.SDK_INT >= 24) {
-                        svc.stopForeground(STOP_FOREGROUND_REMOVE);
-                    } else {
-                        svc.stopForeground(true);
-                    }
-                } catch (Throwable ignored) {}
-            });
-        } else if (appCtx != null) {
-            try {
-                NotificationManager nm = (NotificationManager) appCtx.getSystemService(NOTIFICATION_SERVICE);
-                if (nm != null) nm.cancel(NOTIF_ID);
-            } catch (Throwable ignored) {}
-        }
-
-        if (appCtx != null) {
-            try {
-                android.app.ActivityManager am = (android.app.ActivityManager) appCtx.getSystemService(ACTIVITY_SERVICE);
-                if (am != null) {
-                    List<android.app.ActivityManager.AppTask> tasks = am.getAppTasks();
-                    if (tasks != null) {
-                        for (android.app.ActivityManager.AppTask t : tasks) {
-                            try { t.finishAndRemoveTask(); } catch (Throwable ignored) {}
-                        }
-                    }
-                }
-            } catch (Throwable ignored) {}
-        }
-
-        new Thread(() -> {
-            try {
-                for (int i = 0; i < 8 && BridgeClient.getService() == null; i++) {
-                    Thread.sleep(200);
-                }
-                BridgeClient.shutdownDaemon(appCtx);
-            } catch (Throwable ignored) {}
-            try { Thread.sleep(160); } catch (Throwable ignored) {}
-            if (svc != null) {
-                try { svc.stopSelf(); } catch (Throwable ignored) {}
-            }
-            try { Thread.sleep(80); } catch (Throwable ignored) {}
-            android.os.Process.killProcess(android.os.Process.myPid());
-            System.exit(0);
-        }, "ExtBridgeExit").start();
-    }
+    public static void stopAllAndExit(Context ctx) { com.extbridge.helper.sky0458.controller.BridgeExitEntry.exit(ctx); }
 
     public static void moveCursor(float x, float y, boolean pressing) {
         BridgeService svc = sInstance;
@@ -656,8 +576,31 @@ public class BridgeService extends Service {
     public void onCreate() {
         super.onCreate();
         sInstance = this;
-        com.extbridge.helper.sky0458.controller.BridgeRuntimeEntry.publish(new com.extbridge.helper.sky0458.model.BridgeRuntimeHooks(){
+        com.extbridge.helper.sky0458.controller.BridgeRuntimeEntry.publish(this,new com.extbridge.helper.sky0458.model.BridgeRuntimeHooks(){
             public boolean destroyed(){return mDestroyed;}
+            public boolean prepareExit(){
+                if(mHandler==null)return false;
+                mHandler.removeCallbacksAndMessages(null);
+                mHandler.post(()->{
+                    try{detachExtOverlays(false);}catch(Throwable ignored){}
+                    try{detachMirrorSidebars();}catch(Throwable ignored){}
+                    try{if(mNm!=null)mNm.cancel(NOTIF_ID);}catch(Throwable ignored){}
+                    try{if(Build.VERSION.SDK_INT>=24)stopForeground(STOP_FOREGROUND_REMOVE);else stopForeground(true);}catch(Throwable ignored){}
+                });
+                return true;
+            }
+            public void stopSelf(){BridgeService.this.stopSelf();}
+            public boolean dockAutoHide(){return mDockAutoHide;}
+            public void setDockAutoHide(boolean enabled){
+                Runnable r=()->{
+                    mDockAutoHide=enabled;
+                    updateDockAutoHideUi();
+                    if(!enabled){mHandler.removeCallbacks(mAutoHideDockTask);applyDockHiddenAnimated(false);}
+                    else evaluateDockAutoHide(false);
+                };
+                if(Looper.myLooper()==Looper.getMainLooper())r.run();
+                else if(mHandler!=null)mHandler.post(r);
+            }
             public com.extbridge.helper.sky0458.model.CapturedMotionSettings captureSettings(){
                 return new com.extbridge.helper.sky0458.model.CapturedMotionSettings(getMirrorCursorSpeedMult(BridgeService.this),mSidePhysW,mSidePhysH);
             }
@@ -899,6 +842,29 @@ public class BridgeService extends Service {
     private final com.extbridge.helper.sky0458.service.LegacyOverlayService<BridgeClient.Status,BridgeClient.TaskEntry,BridgeClient.SysStatus,BridgeClient.MirrorTelemetry> legacyOverlay =
             com.extbridge.helper.sky0458.app.LegacyOverlayGraph.create(new com.extbridge.helper.sky0458.repo.LegacyOverlayRepository<BridgeClient.Status,BridgeClient.TaskEntry,BridgeClient.SysStatus,BridgeClient.MirrorTelemetry>(){
                 public boolean destroyed(){return mDestroyed;}
+            public boolean prepareExit(){
+                if(mHandler==null)return false;
+                mHandler.removeCallbacksAndMessages(null);
+                mHandler.post(()->{
+                    try{detachExtOverlays(false);}catch(Throwable ignored){}
+                    try{detachMirrorSidebars();}catch(Throwable ignored){}
+                    try{if(mNm!=null)mNm.cancel(NOTIF_ID);}catch(Throwable ignored){}
+                    try{if(Build.VERSION.SDK_INT>=24)stopForeground(STOP_FOREGROUND_REMOVE);else stopForeground(true);}catch(Throwable ignored){}
+                });
+                return true;
+            }
+            public void stopSelf(){BridgeService.this.stopSelf();}
+            public boolean dockAutoHide(){return mDockAutoHide;}
+            public void setDockAutoHide(boolean enabled){
+                Runnable r=()->{
+                    mDockAutoHide=enabled;
+                    updateDockAutoHideUi();
+                    if(!enabled){mHandler.removeCallbacks(mAutoHideDockTask);applyDockHiddenAnimated(false);}
+                    else evaluateDockAutoHide(false);
+                };
+                if(Looper.myLooper()==Looper.getMainLooper())r.run();
+                else if(mHandler!=null)mHandler.post(r);
+            }
             public com.extbridge.helper.sky0458.model.CapturedMotionSettings captureSettings(){
                 return new com.extbridge.helper.sky0458.model.CapturedMotionSettings(getMirrorCursorSpeedMult(BridgeService.this),mSidePhysW,mSidePhysH);
             }

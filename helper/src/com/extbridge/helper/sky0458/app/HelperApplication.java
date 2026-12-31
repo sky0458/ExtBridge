@@ -23,9 +23,25 @@ public final class HelperApplication extends Application {
             new com.extbridge.helper.sky0458.repo.manager.AndroidBridgeRuntimeRepository()));
         com.extbridge.helper.sky0458.controller.BridgeRuntimeEntry.install(runtime);
         com.extbridge.helper.sky0458.controller.CapturedPointerEntry.install(CapturedInputGraph.create(runtime::captureSettings),runtime::noteCapturedPointer);
-        com.extbridge.helper.sky0458.controller.SideMouseCaptureEntry.install(new SideCaptureService<>(
-            new com.extbridge.helper.sky0458.domain.SideCaptureDomain<>(
-                new com.extbridge.helper.sky0458.repo.manager.AndroidSideCaptureRepository(()->client.sendCapturedMirrorMouse(5,0f,0f,0f)))));
+        SideCaptureService<Context> side=new SideCaptureService<>(new com.extbridge.helper.sky0458.domain.SideCaptureDomain<>(
+            new com.extbridge.helper.sky0458.repo.manager.AndroidSideCaptureRepository(()->client.sendCapturedMirrorMouse(5,0f,0f,0f))));
+        com.extbridge.helper.sky0458.controller.SideMouseCaptureEntry.install(side);
+        BridgeExitService<Context> exit=new BridgeExitService<>(new com.extbridge.helper.sky0458.domain.BridgeExitDomain<>(
+            new com.extbridge.helper.sky0458.repo.manager.AndroidBridgeExitRepository(()->runtime.setStopping(true),side::finishActive,
+                runtime::runningContext,runtime::runningHooks,AdbBootstrap::killLocalAdbServerAsync,()->client.getService()!=null,
+                client::shutdownDaemon,com.extbridge.helper.sky0458.protocol.ManifestComponents.CONTROL_NOTIFICATION_ID)));
+        com.extbridge.helper.sky0458.controller.BridgeExitEntry.install(exit);
+        DockControlService<Context> dock=new DockControlService<>(new com.extbridge.helper.sky0458.domain.DockControlDomain<>(
+            new com.extbridge.helper.sky0458.repo.manager.AndroidDockControlRepository(runtime::runningHooks,
+                ctx->MirrorPreferencesGraph.create(ctx).dock(),(ctx,enabled)->MirrorPreferencesGraph.create(ctx).dock(enabled))));
+        com.extbridge.helper.sky0458.controller.DockControlEntry.install(dock);
+        com.extbridge.helper.sky0458.controller.ControlReceiverEntry.install(new ControlCommandService<>(
+            new com.extbridge.helper.sky0458.domain.ControlCommandDomain<>(
+                new com.extbridge.helper.sky0458.repo.manager.AndroidControlCommandRepository(BridgeClient.BINDER_DESC,runtime::stopping,
+                    client::setBinder,runtime::ensureStarted,runtime::refresh,exit::exit,dock::enabled,dock::set,
+                    client::toggleInput,client::rebuild,client::relaunchLauncher,client::setMirrorSideMode,client::setMirrorMode,client::setRotation,
+                    (action,arg,pkg,cls)->client.splitActionDetailed(action,arg,pkg,cls,new com.extbridge.helper.sky0458.model.LegacySplitRecord())))),
+            com.extbridge.helper.sky0458.controller.components.DisplayUiText::mirrorSideModeLabel);
         com.extbridge.helper.sky0458.controller.AdbPairingReceiverEntry.install(new PairNotificationService<>(
             new com.extbridge.helper.sky0458.domain.PairNotificationDomain<>(
                 new com.extbridge.helper.sky0458.repo.manager.activation.AndroidPairNotificationRepository(runtime::ensureStarted,
