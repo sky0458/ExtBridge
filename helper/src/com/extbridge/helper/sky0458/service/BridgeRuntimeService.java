@@ -9,5 +9,7 @@ public final class BridgeRuntimeService<C>{
     public void publish(BridgeRuntimeHooks hooks){domain.publish(hooks);}
     public void ensureStarted(C ctx){domain.ensureStarted(ctx);}
     public void refresh(C ctx){domain.refresh(ctx);}
+    public com.extbridge.helper.sky0458.model.CapturedMotionSettings captureSettings(){return domain.captureSettings();}
+    public void noteCapturedPointer(){domain.noteCapturedPointer();}
     public void edgeCapture(boolean enter){domain.edgeCapture(enter);}
 }

@@ -298,12 +298,6 @@ public class BridgeService extends Service {
     private static final String PREF_MIRROR_CURSOR_SPEED = "mirror_cursor_speed_idx";
     private static final String PREF_MIRROR_WIDGET_RATIO_L = "mirror_widget_ratio_l";
     private static final String PREF_MIRROR_WIDGET_RATIO_R = "mirror_widget_ratio_r";
-    private static final com.extbridge.helper.sky0458.controller.CapturedPointerController CAPTURED_POINTER =
-            com.extbridge.helper.sky0458.app.CapturedInputGraph.create(()->{
-                BridgeService svc=sInstance;
-                return new com.extbridge.helper.sky0458.model.CapturedMotionSettings(
-                    getMirrorCursorSpeedMult(svc),svc==null?0:svc.mSidePhysW,svc==null?0:svc.mSidePhysH);
-            });
     private AppWidgetManager mAppWidgetMgr;
     private AppWidgetHost mAppWidgetHost;
     private boolean mWidgetHostListening = false;
@@ -664,6 +658,12 @@ public class BridgeService extends Service {
         sInstance = this;
         com.extbridge.helper.sky0458.controller.BridgeRuntimeEntry.publish(new com.extbridge.helper.sky0458.model.BridgeRuntimeHooks(){
             public boolean destroyed(){return mDestroyed;}
+            public com.extbridge.helper.sky0458.model.CapturedMotionSettings captureSettings(){
+                return new com.extbridge.helper.sky0458.model.CapturedMotionSettings(getMirrorCursorSpeedMult(BridgeService.this),mSidePhysW,mSidePhysH);
+            }
+            public void noteCapturedPointer(){
+                if(Build.VERSION.SDK_INT>=26&&mEdgeSensorView!=null&&mEdgeSensorView.hasPointerCapture())mEdgePointerCaptured=true;
+            }
             public void refresh(){if(mHandler!=null)mHandler.post(BridgeService.this::pollRemoteStateAsync);}
             public void edgeCapture(boolean enter){
                 if(mHandler!=null)mHandler.post(()->{if(enter)enterSidePointerCapture();else exitSidePointerCapture();});
@@ -899,6 +899,12 @@ public class BridgeService extends Service {
     private final com.extbridge.helper.sky0458.service.LegacyOverlayService<BridgeClient.Status,BridgeClient.TaskEntry,BridgeClient.SysStatus,BridgeClient.MirrorTelemetry> legacyOverlay =
             com.extbridge.helper.sky0458.app.LegacyOverlayGraph.create(new com.extbridge.helper.sky0458.repo.LegacyOverlayRepository<BridgeClient.Status,BridgeClient.TaskEntry,BridgeClient.SysStatus,BridgeClient.MirrorTelemetry>(){
                 public boolean destroyed(){return mDestroyed;}
+            public com.extbridge.helper.sky0458.model.CapturedMotionSettings captureSettings(){
+                return new com.extbridge.helper.sky0458.model.CapturedMotionSettings(getMirrorCursorSpeedMult(BridgeService.this),mSidePhysW,mSidePhysH);
+            }
+            public void noteCapturedPointer(){
+                if(Build.VERSION.SDK_INT>=26&&mEdgeSensorView!=null&&mEdgeSensorView.hasPointerCapture())mEdgePointerCaptured=true;
+            }
                 public void cache(BridgeClient.Status st,BridgeClient.SysStatus sys,BridgeClient.MirrorTelemetry mt){
                     mLastStatus=st;
                     if(sys!=null&&sys.valid)mLastSys=sys;
@@ -5989,14 +5995,7 @@ public class BridgeService extends Service {
         mEdgeD0Wm = null;
     }
 
-    public static void resetCapturedMouseMoveState(){CAPTURED_POINTER.reset();}
-    public static boolean isCaptureGenerationCurrent(long token){return CAPTURED_POINTER.current(token);}
-    public static boolean handleCapturedPointerEventStatic(MotionEvent ev,ExecutorService exec,java.util.function.LongConsumer onExitToMain){
-        if(ev==null||exec==null||exec.isShutdown())return false;
-        BridgeService svc=sInstance;
-        if(svc!=null&&Build.VERSION.SDK_INT>=26&&svc.mEdgeSensorView!=null&&svc.mEdgeSensorView.hasPointerCapture()){
-            svc.mEdgePointerCaptured=true;
-        }
-        return CAPTURED_POINTER.handle(ev,exec,onExitToMain);
-    }
+    public static void resetCapturedMouseMoveState(){com.extbridge.helper.sky0458.controller.CapturedPointerEntry.reset();}
+    public static boolean isCaptureGenerationCurrent(long token){return com.extbridge.helper.sky0458.controller.CapturedPointerEntry.current(token);}
+    public static boolean handleCapturedPointerEventStatic(MotionEvent ev,ExecutorService exec,java.util.function.LongConsumer onExitToMain){ return com.extbridge.helper.sky0458.controller.CapturedPointerEntry.handle(ev,exec,onExitToMain); }
 }

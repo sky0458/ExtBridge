@@ -22,6 +22,10 @@ public final class HelperApplication extends Application {
         BridgeRuntimeService<Context> runtime=new BridgeRuntimeService<>(new com.extbridge.helper.sky0458.domain.BridgeRuntimeDomain<>(
             new com.extbridge.helper.sky0458.repo.manager.AndroidBridgeRuntimeRepository()));
         com.extbridge.helper.sky0458.controller.BridgeRuntimeEntry.install(runtime);
+        com.extbridge.helper.sky0458.controller.CapturedPointerEntry.install(CapturedInputGraph.create(runtime::captureSettings),runtime::noteCapturedPointer);
+        com.extbridge.helper.sky0458.controller.SideMouseCaptureEntry.install(new SideCaptureService<>(
+            new com.extbridge.helper.sky0458.domain.SideCaptureDomain<>(
+                new com.extbridge.helper.sky0458.repo.manager.AndroidSideCaptureRepository(()->client.sendCapturedMirrorMouse(5,0f,0f,0f)))));
         com.extbridge.helper.sky0458.controller.AdbPairingReceiverEntry.install(new PairNotificationService<>(
             new com.extbridge.helper.sky0458.domain.PairNotificationDomain<>(
                 new com.extbridge.helper.sky0458.repo.manager.activation.AndroidPairNotificationRepository(runtime::ensureStarted,

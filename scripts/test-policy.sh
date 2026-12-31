@@ -75,6 +75,8 @@ javac --release 11 -encoding UTF-8 -cp "$out" -d "$out" "$helper/repo/ShizukuAcc
 java -cp "$out" ActivationAccessTest
 javac --release 11 -encoding UTF-8 -cp "$out" -d "$out" "$helper/model/ProviderReply.java" "$helper/model/BridgeRuntimeHooks.java" "$helper/repo/ProviderCommandRepository.java" "$helper/repo/BridgeRuntimeRepository.java" "$helper/repo/PairNotificationRepository.java" "$helper/domain/ProviderCommandDomain.java" "$helper/domain/BridgeRuntimeDomain.java" "$helper/domain/NavigationDomain.java" "$helper/domain/PairNotificationDomain.java" "$helper/service/ProviderCommandService.java" "$helper/service/BridgeRuntimeService.java" "$helper/service/NavigationService.java" "$helper/service/PairNotificationService.java" tests/HelperEntrypointTest.java
 java -cp "$out" HelperEntrypointTest
+javac --release 11 -encoding UTF-8 -cp "$out" -d "$out" "$helper/repo/SideCaptureRepository.java" "$helper/domain/SideCaptureDomain.java" "$helper/service/SideCaptureService.java" tests/SideCaptureTest.java
+java -cp "$out" SideCaptureTest
 python3 scripts/check-manifest-entrypoints.py
 python3 scripts/check-architecture.py
 python3 scripts/audit-full-architecture.py
@@ -88,3 +90,4 @@ python3 scripts/check-projection-create-owner.py
 python3 scripts/check-projection-transforms.py
 python3 scripts/check-input-target-safety.py
 python3 scripts/check-task-authority.py
+python3 scripts/check-side-capture.py
