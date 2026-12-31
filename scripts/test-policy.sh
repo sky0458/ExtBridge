@@ -33,9 +33,13 @@ javac --release 11 -encoding UTF-8 -cp "$out" -d "$out" \
 java -cp "$out" ActivationFlowTest
 javac --release 11 -encoding UTF-8 -cp "$out" -d "$out" \
     bridge/src/com/extbridge/daemon/controller/LegacyInputWireCodec.java tests/LegacyInputWireTest.java \
-    bridge/src/com/extbridge/daemon/controller/LegacyOutputWireCodec.java tests/LegacyOutputWireTest.java
+    bridge/src/com/extbridge/daemon/controller/LegacyOutputWireCodec.java tests/LegacyOutputWireTest.java \
+    bridge/src/com/extbridge/daemon/controller/LegacyTaskWireCodec.java tests/LegacyTaskWireTest.java \
+    bridge/src/com/extbridge/daemon/controller/LegacySystemWireCodec.java bridge/src/com/extbridge/daemon/controller/LegacyGraphicsWireCodec.java tests/LegacySystemGraphicsWireTest.java
 java -cp "$out" LegacyInputWireTest
 java -cp "$out" LegacyOutputWireTest
+java -cp "$out" LegacyTaskWireTest
+java -cp "$out" LegacySystemGraphicsWireTest
 javac --release 11 -encoding UTF-8 -cp "$out" -d "$out" tests/LegacyProjectionTest.java tests/LegacyRestoreTest.java
 java -cp "$out" LegacyProjectionTest
 java -cp "$out" LegacyRestoreTest

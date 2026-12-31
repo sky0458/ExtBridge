@@ -4109,6 +4109,111 @@ public class SkyBridgeDaemon implements Runnable {
                 public void scheduleExit(){new Thread(()->{SystemClock.sleep(80);System.exit(0);}).start();}
             });
 
+    private static final com.extbridge.daemon.controller.LegacyTaskWireController legacyTaskWire =
+            com.extbridge.daemon.app.LegacyTaskCommandGraph.create(new com.extbridge.daemon.repo.LegacyTaskCommands(){
+                public boolean useHalfPicker(){synchronized(sSplitLock){return sSplitActive&&getEmptySplitSlot()>=0;}}
+                public void launchLauncher(){SkyBridgeDaemon.launchLauncher();}
+                public boolean launchComponent(String pkg,String cls){return launchComponentOnVd(pkg,cls);}
+                public java.util.List<com.extbridge.daemon.model.TaskFacts.Row> tasks(){return listLegacyTasks();}
+                public boolean switchToTask(int tid,String pkg){return switchToTaskOnVd(tid,pkg);}
+                public boolean removeTask(int tid){return removeTaskById(tid);}
+                public int appMode(String pkg){return getAppMode(pkg);}
+                public boolean mirrorMode(){return sMirrorMode==1;}
+                public void applyAppModeCompat(String pkg,int mode){SkyBridgeDaemon.applyAppModeCompat(pkg,mode,false);}
+                public Map<String,Integer> appModes(){synchronized(sAppModes){return new LinkedHashMap<>(sAppModes);}}
+                public boolean setAppMode(String pkg,int mode,int restart){
+                    boolean applied = false;
+                    if (shouldCompatOverridePkg(pkg)) {
+                        Intent launchIntent = null;
+                        try {
+                            if (sCtx != null) launchIntent = sCtx.getPackageManager().getLaunchIntentForPackage(pkg);
+                        } catch (Throwable ignored) {}
+                        synchronized (sAppModes) {
+                            if (mode == 0) {
+                                sAppModes.remove(pkg);
+                                applied = true;
+                            } else if (sAppModes.size() < 512 || sAppModes.containsKey(pkg)) {
+                                sAppModes.put(pkg, mode);
+                                applied = true;
+                            }
+                            if (applied) saveAppModesLocked();
+                        }
+                        if (applied) {
+                            if (restart == 1 && launchIntent != null) {
+                                runCmdOut("am", "force-stop", pkg);
+                            }
+                            SkyBridgeDaemon.applyAppModeCompat(pkg, mode, true);
+                            if (restart == 1 && launchIntent != null && sVdId > 0 && sMirrorMode != 1) {
+                                try {
+                                    launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED);
+                                    ActivityOptions opts = makeExtLaunchOptionsForMode(sVdId, mode);
+                                    sMStartActivity.invoke(sAtm, null, "com.android.shell", null, launchIntent, null, null, null, 0, 0, null, opts.toBundle());
+                                } catch (Throwable ignored) {}
+                            }
+                            notifyHelperSync();
+                        }
+                    }
+                    return applied;
+                }
+                public void resetAppModes(){
+                    HashSet<String> allPkgs = new HashSet<>();
+                    synchronized (sAppModes) {
+                        allPkgs.addAll(sAppModes.keySet());
+                        sAppModes.clear();
+                        saveAppModesLocked();
+                    }
+                    synchronized (sCompatOverriddenModes) {
+                        allPkgs.addAll(sCompatOverriddenModes.keySet());
+                        sCompatOverriddenModes.clear();
+                    }
+                    for (String p : allPkgs) {
+                        resetCompatForPkg(p);
+                    }
+                    healStrayCompatOverrides(true);
+                    notifyHelperSync();
+                }
+                public boolean splitAction(int action,int arg,String pkg,String cls){return handleSplitAction(action,arg,pkg,cls);}
+                public com.extbridge.daemon.model.LegacySplitStatus splitStatus(){
+                    MirrorGeometry g=sMirGeom;
+                    com.extbridge.daemon.model.LegacySplitStatus st=new com.extbridge.daemon.model.LegacySplitStatus();
+                    st.active=sSplitActive ? 1 : 0;
+                    st.ratioPct=Math.round(sSplitRatio * 100f);
+                    st.slot0=sSplitSlot0Pkg != null ? sSplitSlot0Pkg : "";
+                    st.slot1=sSplitSlot1Pkg != null ? sSplitSlot1Pkg : "";
+                    st.sideMode=sMirrorSideMode;
+                    st.sideId=sSideVdId;
+                    st.d0W=g.d0W;
+                    st.d0H=g.d0H;
+                    st.mirX=g.mirX;
+                    st.mirY=g.mirY;
+                    st.mirW=g.mirW;
+                    st.mirH=g.mirH;
+                    return st;
+                }
+                public int setTaskWindowMode(int tid,String pkg,int enableFreeform){return setTaskLiveWindowMode(tid,pkg,enableFreeform);}
+                public boolean minimize(int tid,String pkg){return minimizeToExtHome(tid,pkg);}
+            });
+
+    private static final com.extbridge.daemon.controller.LegacySystemWireController legacySystemWire =
+            com.extbridge.daemon.app.LegacySystemCommandGraph.create(new com.extbridge.daemon.repo.LegacySystemCommands(){
+                public com.extbridge.daemon.model.LegacySystemStatus status(){return readLegacySystemStatus();}
+                public boolean action(int act,int arg,String value){return execSysAction(act,arg,value);}
+                public com.extbridge.daemon.model.LegacyTelemetryStatus telemetry(){return readLegacyTelemetryStatus();}
+                public boolean grantWidgetBind(){return grantAppWidgetBind();}
+            });
+
+    private static final com.extbridge.daemon.controller.LegacyGraphicsWireController legacyGraphicsWire =
+            com.extbridge.daemon.app.LegacyGraphicsCommandGraph.create(
+                new com.extbridge.daemon.repo.manager.AndroidLegacyGraphicsRepository(
+                    new com.extbridge.daemon.repo.manager.AndroidLegacyGraphicsRepository.Access(){
+                        public boolean isValidPackageName(String pkg){return SkyBridgeDaemon.isValidPackageName(pkg);}
+                        public int findTaskIdForPkg(String pkg){return SkyBridgeDaemon.findTaskIdForPkg(pkg);}
+                        public boolean isTaskAllowedForExtControl(int tid,String pkg,boolean block){return SkyBridgeDaemon.isTaskAllowedForExtControl(tid,pkg,block);}
+                        public Rect getTaskBounds(int tid){return SkyBridgeDaemon.getTaskBounds(tid);}
+                        public Object invokeTaskSnapshotRaw(int tid,boolean live){return SkyBridgeDaemon.invokeTaskSnapshotRaw(tid,live);}
+                        public byte[] getWallpaperBytes(boolean force){return SkyBridgeDaemon.getWallpaperBytes(force);}
+                    }));
+
     private static class BridgeBinder extends Binder {
         BridgeBinder() {
             attachInterface(null, BINDER_DESC);
@@ -4136,178 +4241,9 @@ public class SkyBridgeDaemon implements Runnable {
             }
             if (legacyInputWire.handles(code)) return legacyInputWire.transact(code,data,reply);
             if (legacyOutputWire.handles(code)) return legacyOutputWire.transact(code,data,reply);
-            if (code == 12) {
-                boolean useHalfPicker;
-                synchronized (sSplitLock) {
-                    useHalfPicker = sSplitActive && getEmptySplitSlot() >= 0;
-                }
-                if (useHalfPicker) {
-                    launchLauncher();
-                } else {
-                    minimizeToExtHome(-1, null);
-                }
-                return true;
-            } else if (code == 20) {
-                String pkg = data.readString();
-                String cls = data.readString();
-                boolean ok = launchComponentOnVd(pkg, cls);
-                if (reply != null) reply.writeInt(ok ? 1 : 0);
-                return true;
-            } else if (code == 22) {
-                boolean force = data.readInt() == 1;
-                byte[] wp = getWallpaperBytes(force);
-                if (reply != null) reply.writeByteArray(wp);
-                return true;
-            } else if (code == 23) {
-                writeTasksToParcel(reply);
-                return true;
-            } else if (code == 24) {
-                int tid = data.readInt();
-                String pkg = data.readString();
-                boolean ok = switchToTaskOnVd(tid, pkg);
-                if (reply != null) reply.writeInt(ok ? 1 : 0);
-                return true;
-            } else if (code == 25) {
-                int tid = data.readInt();
-                boolean ok = removeTaskById(tid);
-                if (reply != null) reply.writeInt(ok ? 1 : 0);
-                return true;
-            } else if (code == 26) {
-                writeSysStatusToParcel(reply);
-                return true;
-            } else if (code == 27) {
-                int act = data.readInt();
-                int arg = data.readInt();
-                String str = data.readString();
-                boolean ok = execSysAction(act, arg, str);
-                if (reply != null) reply.writeInt(ok ? 1 : 0);
-                return true;
-            } else if (code == 30) {
-                String pkg = data.readString();
-                int mode = getAppMode(pkg);
-                if (sMirrorMode != 1) {
-                    applyAppModeCompat(pkg, mode, false);
-                }
-                if (reply != null) reply.writeInt(mode);
-                return true;
-            } else if (code == 31) {
-                StringBuilder sb = new StringBuilder();
-                synchronized (sAppModes) {
-                    for (Map.Entry<String, Integer> e : sAppModes.entrySet()) {
-                        if (e.getValue() == null || e.getValue() == 0) continue;
-                        if (sb.length() > 0) sb.append(';');
-                        sb.append(e.getKey()).append('=').append(e.getValue());
-                    }
-                }
-                if (reply != null) reply.writeString(sb.toString());
-                return true;
-            } else if (code == 32) {
-                String pkg = data.readString();
-                int mode = Math.max(0, Math.min(2, data.readInt()));
-                int restart = data.readInt();
-                boolean applied = false;
-                if (shouldCompatOverridePkg(pkg)) {
-                    Intent launchIntent = null;
-                    try {
-                        if (sCtx != null) launchIntent = sCtx.getPackageManager().getLaunchIntentForPackage(pkg);
-                    } catch (Throwable ignored) {}
-                    synchronized (sAppModes) {
-                        if (mode == 0) {
-                            sAppModes.remove(pkg);
-                            applied = true;
-                        } else if (sAppModes.size() < 512 || sAppModes.containsKey(pkg)) {
-                            sAppModes.put(pkg, mode);
-                            applied = true;
-                        }
-                        if (applied) saveAppModesLocked();
-                    }
-                    if (applied) {
-                        if (restart == 1 && launchIntent != null) {
-                            runCmdOut("am", "force-stop", pkg);
-                        }
-                        applyAppModeCompat(pkg, mode, true);
-                        if (restart == 1 && launchIntent != null && sVdId > 0 && sMirrorMode != 1) {
-                            try {
-                                launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED);
-                                ActivityOptions opts = makeExtLaunchOptionsForMode(sVdId, mode);
-                                sMStartActivity.invoke(sAtm, null, "com.android.shell", null, launchIntent, null, null, null, 0, 0, null, opts.toBundle());
-                            } catch (Throwable ignored) {}
-                        }
-                        notifyHelperSync();
-                    }
-                }
-                if (reply != null) reply.writeInt(applied ? 1 : 0);
-                return true;
-            } else if (code == 33) {
-                HashSet<String> allPkgs = new HashSet<>();
-                synchronized (sAppModes) {
-                    allPkgs.addAll(sAppModes.keySet());
-                    sAppModes.clear();
-                    saveAppModesLocked();
-                }
-                synchronized (sCompatOverriddenModes) {
-                    allPkgs.addAll(sCompatOverriddenModes.keySet());
-                    sCompatOverriddenModes.clear();
-                }
-                for (String p : allPkgs) {
-                    resetCompatForPkg(p);
-                }
-                healStrayCompatOverrides(true);
-                notifyHelperSync();
-                if (reply != null) reply.writeInt(1);
-                return true;
-            } else if (code == 35) {
-                int action = data.readInt();
-                int arg = data.readInt();
-                String pkg = data.readString();
-                String cls = data.readString();
-                boolean ok = handleSplitAction(action, arg, pkg, cls);
-                if (reply != null) {
-                    MirrorGeometry g = sMirGeom;
-                    reply.writeInt(ok ? 1 : 0);
-                    reply.writeInt(sSplitActive ? 1 : 0);
-                    reply.writeInt(Math.round(sSplitRatio * 100f));
-                    reply.writeString(sSplitSlot0Pkg != null ? sSplitSlot0Pkg : "");
-                    reply.writeString(sSplitSlot1Pkg != null ? sSplitSlot1Pkg : "");
-                    reply.writeInt(sMirrorSideMode);
-                    reply.writeInt(sSideVdId);
-                    reply.writeInt(g.d0W);
-                    reply.writeInt(g.d0H);
-                    reply.writeInt(g.mirX);
-                    reply.writeInt(g.mirY);
-                    reply.writeInt(g.mirW);
-                    reply.writeInt(g.mirH);
-                }
-                return true;
-            } else if (code == 36) {
-                int tid = data.readInt();
-                String pkg = data.readString();
-                int enableFreeform = data.readInt();
-                int res = setTaskLiveWindowMode(tid, pkg, enableFreeform);
-                if (reply != null) reply.writeInt(res);
-                return true;
-            } else if (code == 37) {
-                int tid = data.readInt();
-                String pkg = data.readString();
-                boolean ok = minimizeToExtHome(tid, pkg);
-                if (reply != null) reply.writeInt(ok ? 1 : 0);
-                return true;
-            } else if (code == 39) {
-                writeMirrorTelemetryToParcel(reply);
-                return true;
-            } else if (code == 40) {
-                boolean ok = grantAppWidgetBind();
-                if (reply != null) reply.writeInt(ok ? 1 : 0);
-                return true;
-            } else if (code == 44) {
-                int reqTid = data.readInt();
-                String pkg = data.readString();
-                int modeFlag = data.readInt();
-                if (reply != null) {
-                    captureTaskSnapshotToParcel(reqTid, pkg, modeFlag, reply);
-                }
-                return true;
-            }
+            if (legacyTaskWire.handles(code)) return legacyTaskWire.transact(code,data,reply);
+            if (legacySystemWire.handles(code)) return legacySystemWire.transact(code,data,reply);
+            if (legacyGraphicsWire.handles(code)) return legacyGraphicsWire.transact(code,data,reply);
             return super.onTransact(code, data, reply, flags);
         }
     }
@@ -4416,101 +4352,6 @@ public class SkyBridgeDaemon implements Runnable {
         return false;
     }
 
-    private static void captureTaskSnapshotToParcel(int reqTid, String pkg, int modeFlag, Parcel reply) {
-        String validPkg = isValidPackageName(pkg) ? pkg : null;
-        int tid = reqTid > 0 ? reqTid : findTaskIdForPkg(validPkg);
-        if (tid > 0 && !isTaskAllowedForExtControl(tid, validPkg, true)) {
-            tid = -1;
-        }
-        Rect bounds = (tid > 0) ? getTaskBounds(tid) : null;
-        if (bounds != null && bounds.width() > 0 && bounds.height() > 0) {
-            reply.writeInt(1);
-            reply.writeInt(bounds.left);
-            reply.writeInt(bounds.top);
-            reply.writeInt(bounds.right);
-            reply.writeInt(bounds.bottom);
-        } else {
-            reply.writeInt(0);
-        }
-        if (tid <= 0) {
-            reply.writeInt(0);
-            return;
-        }
-        boolean live = (modeFlag & 1) != 0;
-        boolean forceJpeg = (modeFlag & 2) != 0;
-        HardwareBuffer hb = null;
-        Bitmap hwBmp = null;
-        Bitmap swBmp = null;
-        try {
-            Object snap = invokeTaskSnapshotRaw(tid, live);
-            if (snap == null) {
-                reply.writeInt(0);
-                return;
-            }
-            try {
-                hb = (HardwareBuffer) snap.getClass().getMethod("getHardwareBuffer").invoke(snap);
-            } catch (Throwable ignored) {}
-            if (hb == null || hb.isClosed() || hb.getWidth() <= 0 || hb.getHeight() <= 0) {
-                reply.writeInt(0);
-                return;
-            }
-            ColorSpace cs = null;
-            try {
-                cs = (ColorSpace) snap.getClass().getMethod("getColorSpace").invoke(snap);
-            } catch (Throwable ignored) {}
-
-            if (!forceJpeg) {
-                int csOrdinal = ColorSpace.Named.SRGB.ordinal();
-                if (cs != null && cs.getId() >= 0 && cs.getId() < ColorSpace.Named.values().length) {
-                    csOrdinal = cs.getId();
-                }
-                reply.writeInt(1);
-                reply.writeInt(csOrdinal);
-                hb.writeToParcel(reply, 0);
-                return;
-            }
-
-            hwBmp = Bitmap.wrapHardwareBuffer(hb, cs != null ? cs : ColorSpace.get(ColorSpace.Named.SRGB));
-            if (hwBmp == null) {
-                reply.writeInt(0);
-                return;
-            }
-            swBmp = hwBmp.copy(Bitmap.Config.ARGB_8888, false);
-            if (swBmp == null) {
-                reply.writeInt(0);
-                return;
-            }
-            int w = swBmp.getWidth();
-            int h = swBmp.getHeight();
-            if (Math.max(w, h) > 600) {
-                float sc = 600f / Math.max(w, h);
-                Bitmap scaled = Bitmap.createScaledBitmap(swBmp,
-                        Math.max(1, Math.round(w * sc)), Math.max(1, Math.round(h * sc)), true);
-                if (scaled != swBmp) {
-                    swBmp.recycle();
-                    swBmp = scaled;
-                }
-            }
-            ByteArrayOutputStream baos = new ByteArrayOutputStream(32768);
-            swBmp.compress(Bitmap.CompressFormat.JPEG, 78, baos);
-            byte[] jpeg = baos.toByteArray();
-            reply.writeInt(2);
-            reply.writeByteArray(jpeg);
-        } catch (Throwable t) {
-            reply.writeInt(0);
-        } finally {
-            if (swBmp != null && !swBmp.isRecycled()) {
-                try { swBmp.recycle(); } catch (Throwable ignored) {}
-            }
-            if (hwBmp != null && !hwBmp.isRecycled()) {
-                try { hwBmp.recycle(); } catch (Throwable ignored) {}
-            }
-            if (hb != null && !hb.isClosed()) {
-                try { hb.close(); } catch (Throwable ignored) {}
-            }
-        }
-    }
-
     private static byte[] getWallpaperBytes(boolean force) {
         Bitmap bmp = null;
         try {
@@ -4613,16 +4454,12 @@ public class SkyBridgeDaemon implements Runnable {
         return com.extbridge.daemon.repo.manager.TaskReflection.invokeTaskQuery(sAtm,name);
     }
 
-    private static void writeTasksToParcel(Parcel reply) {
-        if(reply==null)return;
+    private static java.util.List<com.extbridge.daemon.model.TaskFacts.Row> listLegacyTasks() {
         com.extbridge.daemon.service.TaskListService tasks=com.extbridge.daemon.app.TaskListGraph.create(sAtm);
         Map<String,Integer> modes;
         synchronized(sAppModes){modes=new LinkedHashMap<>(sAppModes);}
         java.util.List<com.extbridge.daemon.model.TaskFacts.Row> rows=tasks.list(sVdId,sSplitActive,sSplitSlot0Pkg,sSplitSlot1Pkg,modes);
-        reply.writeInt(rows.size());
-        for(com.extbridge.daemon.model.TaskFacts.Row row:rows){
-            reply.writeInt(row.taskId);reply.writeString(row.pkg);reply.writeInt(row.flags);
-        }
+        return rows;
     }
 
     private static boolean switchToTaskOnVd(int taskId, String pkg) {
@@ -5639,8 +5476,7 @@ public class SkyBridgeDaemon implements Runnable {
         sCachedBtName = btDev;
     }
 
-    private static void writeSysStatusToParcel(Parcel reply) {
-        if (reply == null) return;
+    private static com.extbridge.daemon.model.LegacySystemStatus readLegacySystemStatus() {
         boolean wifiOn = false;
         boolean btOn = false;
         boolean airplaneOn = false;
@@ -5662,13 +5498,15 @@ public class SkyBridgeDaemon implements Runnable {
         } catch (Throwable ignored) {}
 
         refreshSysStringsIfNeeded(wifiOn, btOn);
-        reply.writeInt(wifiOn ? 1 : 0);
-        reply.writeString(sCachedWifiSsid);
-        reply.writeInt(btOn ? 1 : 0);
-        reply.writeString(sCachedBtName);
-        reply.writeInt(airplaneOn ? 1 : 0);
-        reply.writeInt(powerSaveOn ? 1 : 0);
-        reply.writeInt(sScreenDimmed ? 1 : 0);
+        com.extbridge.daemon.model.LegacySystemStatus st=new com.extbridge.daemon.model.LegacySystemStatus();
+        st.wifi=wifiOn ? 1 : 0;
+        st.ssid=sCachedWifiSsid;
+        st.bluetooth=btOn ? 1 : 0;
+        st.bluetoothName=sCachedBtName;
+        st.airplane=airplaneOn ? 1 : 0;
+        st.powerSave=powerSaveOn ? 1 : 0;
+        st.screenDimmed=sScreenDimmed ? 1 : 0;
+        return st;
     }
 
     private static final Object sScreenDimLock = new Object();
@@ -6098,17 +5936,18 @@ public class SkyBridgeDaemon implements Runnable {
         sCachedCalendarText = calText.isEmpty() ? "近两日暂无日历日程" : calText;
     }
 
-    private static void writeMirrorTelemetryToParcel(Parcel reply) {
-        if (reply == null) return;
+    private static com.extbridge.daemon.model.LegacyTelemetryStatus readLegacyTelemetryStatus() {
         refreshMirrorTelemetryIfNeeded();
-        reply.writeString(sCachedAudioRoute != null ? sCachedAudioRoute : "");
-        reply.writeString(sCachedAudioDetail != null ? sCachedAudioDetail : "");
-        reply.writeString(sCachedMediaPkg != null ? sCachedMediaPkg : "");
-        reply.writeInt(sCachedMediaState);
-        reply.writeString(sCachedMediaTitle != null ? sCachedMediaTitle : "");
-        reply.writeString(sCachedMediaSub != null ? sCachedMediaSub : "");
-        reply.writeString(sCachedCalendarText != null ? sCachedCalendarText : "");
-        reply.writeString(sCachedBattDetail != null ? sCachedBattDetail : "");
-        reply.writeString(sCachedWifiDetail != null ? sCachedWifiDetail : "");
+        com.extbridge.daemon.model.LegacyTelemetryStatus st=new com.extbridge.daemon.model.LegacyTelemetryStatus();
+        st.audioRoute=sCachedAudioRoute != null ? sCachedAudioRoute : "";
+        st.audioDetail=sCachedAudioDetail != null ? sCachedAudioDetail : "";
+        st.mediaPkg=sCachedMediaPkg != null ? sCachedMediaPkg : "";
+        st.mediaState=sCachedMediaState;
+        st.mediaTitle=sCachedMediaTitle != null ? sCachedMediaTitle : "";
+        st.mediaSubtitle=sCachedMediaSub != null ? sCachedMediaSub : "";
+        st.calendar=sCachedCalendarText != null ? sCachedCalendarText : "";
+        st.battery=sCachedBattDetail != null ? sCachedBattDetail : "";
+        st.wifi=sCachedWifiDetail != null ? sCachedWifiDetail : "";
+        return st;
     }
 }
