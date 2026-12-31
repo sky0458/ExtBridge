@@ -21,6 +21,11 @@ mapping={"SetLayer":"setLayer","SetColor":"setColor","SetAlpha":"setAlpha","SetW
 for k,v in mapping.items():old=old.replace("sTx"+k+".invoke(","AndroidSurfaceTransactions."+v+"(")
 old=old.replace("sScRelease.invoke(","AndroidSurfaceTransactions.release(")
 for source_field,method in (("sTxSetCrop","hasCrop"),("sTxApplySync","hasApplySync"),("sScRelease","hasRelease")):old=old.replace(source_field+" != null","AndroidSurfaceTransactions."+method+"()")
+# The owner now holds all Android handles. Normalize only the exact accessor
+# substitutions and insert the moved release sequence at the real call point.
+resource=(ROOT/"bridge/src/com/extbridge/daemon/repo/manager/AndroidProjectionResources.java").read_text()
+actual=re.sub(r'OUTPUT_RESOURCES\.get([A-Za-z0-9]+)\(\)',r's\1',actual)
+actual=actual.replace("public void releaseLayers(){OUTPUT_RESOURCES.releaseLayers();}",resource)
 names="|".join(list(mapping.values())+["release"])
 def call_lines(source):
     return [line.strip() for line in source.splitlines() if re.search(r'AndroidSurfaceTransactions\.('+names+r')\(',line)]

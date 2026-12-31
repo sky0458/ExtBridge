@@ -105,6 +105,7 @@ import java.util.regex.Pattern;
 public class SkyBridgeDaemon implements Runnable {
     private static final com.extbridge.common.repo.manager.OwnedDisplays OWNED = new com.extbridge.common.repo.manager.OwnedDisplays();
     private static final com.extbridge.common.repo.manager.VirtualDisplayResources VIRTUALS = new com.extbridge.common.repo.manager.VirtualDisplayResources(OWNED);
+    private static final com.extbridge.daemon.repo.manager.AndroidProjectionResources OUTPUT_RESOURCES = new com.extbridge.daemon.repo.manager.AndroidProjectionResources(VIRTUALS);
     private static com.extbridge.common.service.DisplaySessionService displaySession;
     private static com.extbridge.daemon.controller.DisplayEvents displayEvents;
     private static com.extbridge.daemon.controller.DisplayWireController displayWire;
@@ -169,14 +170,6 @@ public class SkyBridgeDaemon implements Runnable {
     private static volatile int sLastPushedExtId = -1;
     private static volatile int sVdId = -1;
     private static volatile String sVdUniqueId;
-    private static volatile VirtualDisplay sVd;
-    private static volatile Object sBbq;
-    private static volatile Surface sSurf;
-    private static volatile SurfaceTexture sSt;
-    private static volatile Object sRootSc;
-    private static volatile Object sBgSc;
-    private static volatile Object sScaleSc;
-    private static volatile Object sMirrorSc;
     private static volatile String sRenderMode = "NONE";
 
     private static volatile int sPhysW = 2560;
@@ -223,18 +216,7 @@ public class SkyBridgeDaemon implements Runnable {
     private static final int SPLIT_GAP_PX = 8;
     private static volatile int sMirrorMode = 0;       // 0=DeX独立桌面, 1=原生镜像
     private static volatile int sMirrorSideMode = 1;   // 0=纯黑原生镜像, 1=贴边信息条, 2=宽边栏+系统小组件
-    private static volatile VirtualDisplay sSideVd;
     private static volatile int sSideVdId = -1;
-    private static volatile Object sSideBbq;
-    private static volatile Surface sSideSurf;
-    private static volatile Object sSideMirSc;
-    private static volatile Object sMir0WrapSc;
-    private static volatile Object sMir0BgSc;
-    private static volatile Object sMir0Sc;
-    private static volatile Object sMirCursorWrapSc;
-    private static volatile Object sMirCursorSc;
-    private static volatile Object sMirCursorBbq;
-    private static volatile Surface sMirCursorSurf;
     private static volatile boolean sMirCursorVisible = false;
     private static volatile boolean sMirCursorLastDrawnPress = false;
     private static volatile int sMirDragDisplayId = -1;
@@ -242,7 +224,7 @@ public class SkyBridgeDaemon implements Runnable {
     private static final Runnable sMirCursorAutoHideRunnable = new Runnable() {
         @Override
         public void run() {
-            if (sShuttingDown || sMirrorMode != 1 || sMirCursorWrapSc == null) return;
+            if (sShuttingDown || sMirrorMode != 1 || OUTPUT_RESOURCES.getMirCursorWrapSc() == null) return;
             if (sMirMouseCaptured || sMouseButtons != 0) {
                 if (sHandler != null) sHandler.postDelayed(this, 3000L);
                 return;
@@ -541,7 +523,7 @@ public class SkyBridgeDaemon implements Runnable {
                     }
                     public void suspendLegacy(){
                         legacySuspended=true;
-                        if(sExtId>0||sVd!=null||sSideVd!=null)cleanupDisplay(true);
+                        if(sExtId>0||OUTPUT_RESOURCES.getVd()!=null||OUTPUT_RESOURCES.getSideVd()!=null)cleanupDisplay(true);
                         legacyTarget=null;
                         notifyHelperSync();
                     }
@@ -923,10 +905,10 @@ public class SkyBridgeDaemon implements Runnable {
     private static final com.extbridge.daemon.service.LegacyProjectionService legacyProjection =
             com.extbridge.daemon.app.LegacyProjectionGraph.create(new com.extbridge.daemon.repo.LegacyProjectionRepository(){
                 public boolean mirrorMode(){return sMirrorMode==1;}
-                public boolean desktopPresent(){return sVd!=null;}
-                public boolean mirrorPresent(){return sMir0Sc!=null;}
-                public boolean sidePresent(){return sSideVd!=null;}
-                public boolean rootPresent(){return sRootSc!=null;}
+                public boolean desktopPresent(){return OUTPUT_RESOURCES.getVd()!=null;}
+                public boolean mirrorPresent(){return OUTPUT_RESOURCES.getMir0Sc()!=null;}
+                public boolean sidePresent(){return OUTPUT_RESOURCES.getSideVd()!=null;}
+                public boolean rootPresent(){return OUTPUT_RESOURCES.getRootSc()!=null;}
                 public boolean stockFallback(){return "NATIVE_MIRROR_STOCK".equals(sRenderMode);}
                 public boolean forceRebuild(){return sForceRebuild;}
                 public void clearForceRebuild(){sForceRebuild=false;}
@@ -977,7 +959,7 @@ public class SkyBridgeDaemon implements Runnable {
             if (!legacySuspended && hasUpstreamVirtualDisplay()) {
                 legacySuspended=true;
                 displaySession.suspend();
-                if(sExtId>0 || sVd!=null || sSideVd!=null)cleanupDisplay(true);
+                if(sExtId>0 || OUTPUT_RESOURCES.getVd()!=null || OUTPUT_RESOURCES.getSideVd()!=null)cleanupDisplay(true);
                 legacyTarget=null;
                 notifyHelperSync();
                 return;
@@ -985,7 +967,7 @@ public class SkyBridgeDaemon implements Runnable {
             Display ext = refreshLegacyTarget();
             if (ext == null) {
                 sLastPushedExtId = -1;
-                if (sExtId >= 0 || sVd != null || sMir0Sc != null || sSideVd != null) {
+                if (sExtId >= 0 || OUTPUT_RESOURCES.getVd() != null || OUTPUT_RESOURCES.getMir0Sc() != null || OUTPUT_RESOURCES.getSideVd() != null) {
                     System.out.println("EXTBRIDGE_DETACHED");
                     cleanupDisplay(false);
                 }
@@ -1039,7 +1021,7 @@ public class SkyBridgeDaemon implements Runnable {
     }
 
     private static void attachDisplay(int extId) {
-        if(sVd!=null||sSideVd!=null){System.err.println("EXTBRIDGE_RELEASE_PENDING");return;}
+        if(OUTPUT_RESOURCES.getVd()!=null||OUTPUT_RESOURCES.getSideVd()!=null){System.err.println("EXTBRIDGE_RELEASE_PENDING");return;}
         sForceRebuild = false;
         try {
             if (!sHasUserConf) {
@@ -1077,60 +1059,60 @@ public class SkyBridgeDaemon implements Runnable {
             bCls.getMethod("setName", String.class).invoke(bRoot, "ExtRoot");
             bCls.getMethod("setContainerLayer").invoke(bRoot);
             bCls.getMethod("setHidden", boolean.class).invoke(bRoot, false);
-            sRootSc = bCls.getMethod("build").invoke(bRoot);
+            OUTPUT_RESOURCES.setRootSc(bCls.getMethod("build").invoke(bRoot));
 
             Object bBg = bCls.getConstructor().newInstance();
             bCls.getMethod("setName", String.class).invoke(bBg, "ExtBg");
             bCls.getMethod("setColorLayer").invoke(bBg);
-            bCls.getMethod("setParent", scCls).invoke(bBg, sRootSc);
+            bCls.getMethod("setParent", scCls).invoke(bBg, OUTPUT_RESOURCES.getRootSc());
             bCls.getMethod("setHidden", boolean.class).invoke(bBg, false);
-            sBgSc = bCls.getMethod("build").invoke(bBg);
+            OUTPUT_RESOURCES.setBgSc(bCls.getMethod("build").invoke(bBg));
 
             Object bScale = bCls.getConstructor().newInstance();
             bCls.getMethod("setName", String.class).invoke(bScale, "ExtScale");
             bCls.getMethod("setContainerLayer").invoke(bScale);
-            bCls.getMethod("setParent", scCls).invoke(bScale, sRootSc);
+            bCls.getMethod("setParent", scCls).invoke(bScale, OUTPUT_RESOURCES.getRootSc());
             bCls.getMethod("setHidden", boolean.class).invoke(bScale, false);
-            sScaleSc = bCls.getMethod("build").invoke(bScale);
+            OUTPUT_RESOURCES.setScaleSc(bCls.getMethod("build").invoke(bScale));
 
             boolean bbqOk = false;
             try {
                 Object bMir = bCls.getConstructor().newInstance();
                 bCls.getMethod("setName", String.class).invoke(bMir, "ExtDisplay");
                 bCls.getMethod("setBLASTLayer").invoke(bMir);
-                bCls.getMethod("setParent", scCls).invoke(bMir, sScaleSc);
+                bCls.getMethod("setParent", scCls).invoke(bMir, OUTPUT_RESOURCES.getScaleSc());
                 bCls.getMethod("setHidden", boolean.class).invoke(bMir, false);
-                sMirrorSc = bCls.getMethod("build").invoke(bMir);
+                OUTPUT_RESOURCES.setMirrorSc(bCls.getMethod("build").invoke(bMir));
 
                 Class<?> bbqCls = Class.forName("android.graphics.BLASTBufferQueue");
                 Constructor<?> bbqCtor = bbqCls.getConstructor(String.class, boolean.class);
-                sBbq = bbqCtor.newInstance("ExtBBQ", true);
-                bbqCls.getMethod("update", scCls, int.class, int.class, int.class).invoke(sBbq, sMirrorSc, sVirtW, sVirtH, 1);
-                sSurf = (Surface) bbqCls.getMethod("createSurface").invoke(sBbq);
-                bbqOk = (sSurf != null);
+                OUTPUT_RESOURCES.setBbq(bbqCtor.newInstance("ExtBBQ", true));
+                bbqCls.getMethod("update", scCls, int.class, int.class, int.class).invoke(OUTPUT_RESOURCES.getBbq(), OUTPUT_RESOURCES.getMirrorSc(), sVirtW, sVirtH, 1);
+                OUTPUT_RESOURCES.setSurf((Surface) bbqCls.getMethod("createSurface").invoke(OUTPUT_RESOURCES.getBbq()));
+                bbqOk = (OUTPUT_RESOURCES.getSurf() != null);
                 sRenderMode = "BBQ";
             } catch (Throwable t) {
                 t.printStackTrace();
-                if (sMirrorSc != null) {
+                if (OUTPUT_RESOURCES.getMirrorSc() != null) {
                     try {
                         Object txErr = newSurfaceTx();
-                        try { AndroidSurfaceTransactions.remove(txErr, sMirrorSc); AndroidSurfaceTransactions.apply(txErr); } finally { closeSurfaceTx(txErr); }
-                        AndroidSurfaceTransactions.release(sMirrorSc);
+                        try { AndroidSurfaceTransactions.remove(txErr, OUTPUT_RESOURCES.getMirrorSc()); AndroidSurfaceTransactions.apply(txErr); } finally { closeSurfaceTx(txErr); }
+                        AndroidSurfaceTransactions.release(OUTPUT_RESOURCES.getMirrorSc());
                     } catch (Throwable ignored) {}
-                    sMirrorSc = null;
+                    OUTPUT_RESOURCES.setMirrorSc(null);
                 }
                 sRenderMode = "MIRROR";
             }
 
             if (!bbqOk) {
-                sSt = new SurfaceTexture(0);
-                sSt.setDefaultBufferSize(sVirtW, sVirtH);
-                sSurf = new Surface(sSt);
+                OUTPUT_RESOURCES.setSt(new SurfaceTexture(0));
+                OUTPUT_RESOURCES.getSt().setDefaultBufferSize(sVirtW, sVirtH);
+                OUTPUT_RESOURCES.setSurf(new Surface(OUTPUT_RESOURCES.getSt()));
             }
 
-            if (sSurf != null && Build.VERSION.SDK_INT >= 30) {
+            if (OUTPUT_RESOURCES.getSurf() != null && Build.VERSION.SDK_INT >= 30) {
                 try {
-                    sSurf.setFrameRate(sVirtFps, Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE);
+                    OUTPUT_RESOURCES.getSurf().setFrameRate(sVirtFps, Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE);
                 } catch (Throwable ignored) {}
             }
 
@@ -1143,19 +1125,19 @@ public class SkyBridgeDaemon implements Runnable {
             try { vdcBCls.getMethod("setHomeSupported", boolean.class).invoke(vdcB, false); } catch (Throwable ignored) {}
             try { vdcBCls.getMethod("setDisplayImePolicy", int.class).invoke(vdcB, 0); } catch (Throwable ignored) {}
             try { vdcBCls.getMethod("setRequestedRefreshRate", float.class).invoke(vdcB, sVirtFps); } catch (Throwable ignored) {}
-            vdcBCls.getMethod("setSurface", Surface.class).invoke(vdcB, sSurf);
+            vdcBCls.getMethod("setSurface", Surface.class).invoke(vdcB, OUTPUT_RESOURCES.getSurf());
             Object vdc = vdcBCls.getMethod("build").invoke(vdcB);
 
-            sVd=VIRTUALS.create(()->(VirtualDisplay) DisplayManager.class
+            OUTPUT_RESOURCES.setVd(VIRTUALS.create(()->(VirtualDisplay) DisplayManager.class
                     .getMethod("createVirtualDisplay",Class.forName("android.hardware.display.VirtualDisplayConfig"))
-                    .invoke(sDm,vdc));
+                    .invoke(sDm,vdc)));
 
-            if (sVd == null || sVd.getDisplay() == null) {
+            if (OUTPUT_RESOURCES.getVd() == null || OUTPUT_RESOURCES.getVd().getDisplay() == null) {
                 System.out.println("EXTBRIDGE_CREATE_VD_FAILED");
                 failedLegacyAttach("CREATE_VD_FAILED");
                 return;
             }
-            Display vdDisp = sVd.getDisplay();
+            Display vdDisp = OUTPUT_RESOURCES.getVd().getDisplay();
             sVdId = vdDisp.getDisplayId();
             sCreatedVdW = sVirtW;
             sCreatedVdH = sVirtH;
@@ -1168,11 +1150,11 @@ public class SkyBridgeDaemon implements Runnable {
             applyDisplayFullscreenPolicy(sVdId, sFullscreenPolicy == 1);
 
             if (!bbqOk && sMMirrorDisplay != null) {
-                sMirrorSc = mirrorDisplaySafe(sVdId);
-                if (sMirrorSc != null) {
+                OUTPUT_RESOURCES.setMirrorSc(mirrorDisplaySafe(sVdId));
+                if (OUTPUT_RESOURCES.getMirrorSc() != null) {
                     Object tx0 = newSurfaceTx();
                     try {
-                        AndroidSurfaceTransactions.reparent(tx0, sMirrorSc, sScaleSc);
+                        AndroidSurfaceTransactions.reparent(tx0, OUTPUT_RESOURCES.getMirrorSc(), OUTPUT_RESOURCES.getScaleSc());
                         AndroidSurfaceTransactions.apply(tx0);
                     } finally {
                         closeSurfaceTx(tx0);
@@ -1226,7 +1208,7 @@ public class SkyBridgeDaemon implements Runnable {
             @Override public void onDisplayChanged(int displayId) {
                 if (displayId == 0 && sMirrorMode == 1 && !sShuttingDown && sHandler != null) {
                     Runnable syncGeom = () -> {
-                        if (!sShuttingDown && sMirrorMode == 1 && sMir0Sc != null) {
+                        if (!sShuttingDown && sMirrorMode == 1 && OUTPUT_RESOURCES.getMir0Sc() != null) {
                             updateMirrorGeometry(true);
                         }
                     };
@@ -1250,7 +1232,7 @@ public class SkyBridgeDaemon implements Runnable {
     }
 
     private static void attachMirrorDisplay(int extId) {
-        if(sVd!=null||sSideVd!=null){System.err.println("EXTBRIDGE_RELEASE_PENDING");return;}
+        if(OUTPUT_RESOURCES.getVd()!=null||OUTPUT_RESOURCES.getSideVd()!=null){System.err.println("EXTBRIDGE_RELEASE_PENDING");return;}
         sForceRebuild = false;
         try {
             Class<?> scCls = Class.forName("android.view.SurfaceControl");
@@ -1281,33 +1263,33 @@ public class SkyBridgeDaemon implements Runnable {
             bCls.getMethod("setName", String.class).invoke(bRoot, "ExtRoot");
             bCls.getMethod("setContainerLayer").invoke(bRoot);
             bCls.getMethod("setHidden", boolean.class).invoke(bRoot, false);
-            sRootSc = bCls.getMethod("build").invoke(bRoot);
+            OUTPUT_RESOURCES.setRootSc(bCls.getMethod("build").invoke(bRoot));
 
             Object bBg = bCls.getConstructor().newInstance();
             bCls.getMethod("setName", String.class).invoke(bBg, "ExtBg");
             bCls.getMethod("setColorLayer").invoke(bBg);
-            bCls.getMethod("setParent", scCls).invoke(bBg, sRootSc);
+            bCls.getMethod("setParent", scCls).invoke(bBg, OUTPUT_RESOURCES.getRootSc());
             bCls.getMethod("setHidden", boolean.class).invoke(bBg, false);
-            sBgSc = bCls.getMethod("build").invoke(bBg);
+            OUTPUT_RESOURCES.setBgSc(bCls.getMethod("build").invoke(bBg));
 
             Object bMirWrap = bCls.getConstructor().newInstance();
             bCls.getMethod("setName", String.class).invoke(bMirWrap, "ExtMir0Clip");
             bCls.getMethod("setContainerLayer").invoke(bMirWrap);
-            bCls.getMethod("setParent", scCls).invoke(bMirWrap, sRootSc);
+            bCls.getMethod("setParent", scCls).invoke(bMirWrap, OUTPUT_RESOURCES.getRootSc());
             bCls.getMethod("setHidden", boolean.class).invoke(bMirWrap, false);
-            sMir0WrapSc = bCls.getMethod("build").invoke(bMirWrap);
+            OUTPUT_RESOURCES.setMir0WrapSc(bCls.getMethod("build").invoke(bMirWrap));
 
             Object bMirBg = bCls.getConstructor().newInstance();
             bCls.getMethod("setName", String.class).invoke(bMirBg, "ExtMir0Bg");
             bCls.getMethod("setColorLayer").invoke(bMirBg);
-            bCls.getMethod("setParent", scCls).invoke(bMirBg, sMir0WrapSc);
+            bCls.getMethod("setParent", scCls).invoke(bMirBg, OUTPUT_RESOURCES.getMir0WrapSc());
             bCls.getMethod("setHidden", boolean.class).invoke(bMirBg, false);
-            sMir0BgSc = bCls.getMethod("build").invoke(bMirBg);
+            OUTPUT_RESOURCES.setMir0BgSc(bCls.getMethod("build").invoke(bMirBg));
 
-            sMir0Sc = mir0;
+            OUTPUT_RESOURCES.setMir0Sc(mir0);
             Object txInit = newSurfaceTx();
             try {
-                AndroidSurfaceTransactions.reparent(txInit, sMir0Sc, sMir0WrapSc);
+                AndroidSurfaceTransactions.reparent(txInit, OUTPUT_RESOURCES.getMir0Sc(), OUTPUT_RESOURCES.getMir0WrapSc());
                 AndroidSurfaceTransactions.apply(txInit);
             } finally {
                 closeSurfaceTx(txInit);
@@ -1321,17 +1303,17 @@ public class SkyBridgeDaemon implements Runnable {
                     Object bSide = bCls.getConstructor().newInstance();
                     bCls.getMethod("setName", String.class).invoke(bSide, "ExtMirrorSide");
                     bCls.getMethod("setBLASTLayer").invoke(bSide);
-                    bCls.getMethod("setParent", scCls).invoke(bSide, sRootSc);
+                    bCls.getMethod("setParent", scCls).invoke(bSide, OUTPUT_RESOURCES.getRootSc());
                     bCls.getMethod("setHidden", boolean.class).invoke(bSide, false);
-                    sSideMirSc = bCls.getMethod("build").invoke(bSide);
+                    OUTPUT_RESOURCES.setSideMirSc(bCls.getMethod("build").invoke(bSide));
 
                     Class<?> bbqCls = Class.forName("android.graphics.BLASTBufferQueue");
-                    sSideBbq = bbqCls.getConstructor(String.class, boolean.class).newInstance("ExtSideBBQ", true);
+                    OUTPUT_RESOURCES.setSideBbq(bbqCls.getConstructor(String.class, boolean.class).newInstance("ExtSideBBQ", true));
                     bbqCls.getMethod("update", scCls, int.class, int.class, int.class)
-                            .invoke(sSideBbq, sSideMirSc, sPhysW, sPhysH, 1);
-                    sSideSurf = (Surface) bbqCls.getMethod("createSurface").invoke(sSideBbq);
+                            .invoke(OUTPUT_RESOURCES.getSideBbq(), OUTPUT_RESOURCES.getSideMirSc(), sPhysW, sPhysH, 1);
+                    OUTPUT_RESOURCES.setSideSurf((Surface) bbqCls.getMethod("createSurface").invoke(OUTPUT_RESOURCES.getSideBbq()));
 
-                    if (sSideSurf != null) {
+                    if (OUTPUT_RESOURCES.getSideSurf() != null) {
                         int sideDpi = Math.max(120, Math.min(360, Math.round(Math.min(sPhysW, sPhysH) * 200f / 1440f)));
                         Class<?> vdcBCls = Class.forName("android.hardware.display.VirtualDisplayConfig$Builder");
                         Method createVdM = DisplayManager.class.getMethod(
@@ -1348,19 +1330,19 @@ public class SkyBridgeDaemon implements Runnable {
                                 vdcBCls.getMethod("setFlags", int.class).invoke(vdcB, vdFlags);
                                 try { vdcBCls.getMethod("setHomeSupported", boolean.class).invoke(vdcB, false); } catch (Throwable ignored) {}
                                 try { vdcBCls.getMethod("setRequestedRefreshRate", float.class).invoke(vdcB, clampFps(sPhysFps, 60f)); } catch (Throwable ignored) {}
-                                vdcBCls.getMethod("setSurface", Surface.class).invoke(vdcB, sSideSurf);
+                                vdcBCls.getMethod("setSurface", Surface.class).invoke(vdcB, OUTPUT_RESOURCES.getSideSurf());
                                 Object vdc = vdcBCls.getMethod("build").invoke(vdcB);
-                                sSideVd=VIRTUALS.create(()->(VirtualDisplay)createVdM.invoke(sDm,vdc));
-                                if (sSideVd != null && sSideVd.getDisplay() != null) {
+                                OUTPUT_RESOURCES.setSideVd(VIRTUALS.create(()->(VirtualDisplay)createVdM.invoke(sDm,vdc)));
+                                if (OUTPUT_RESOURCES.getSideVd() != null && OUTPUT_RESOURCES.getSideVd().getDisplay() != null) {
                                     chosenFlags = vdFlags;
                                     break;
                                 }
                             } catch (Throwable ignored) {
-                                sSideVd = null;
+                                OUTPUT_RESOURCES.setSideVd(null);
                             }
                         }
-                        if (sSideVd != null && sSideVd.getDisplay() != null) {
-                            sSideVdId = sSideVd.getDisplay().getDisplayId();
+                        if (OUTPUT_RESOURCES.getSideVd() != null && OUTPUT_RESOURCES.getSideVd().getDisplay() != null) {
+                            sSideVdId = OUTPUT_RESOURCES.getSideVd().getDisplay().getDisplayId();
                             applyDisplayFullscreenPolicy(sSideVdId, false);
                             sideReady = true;
                             System.out.println("EXTBRIDGE_SIDE_VD_OK id=" + sSideVdId + " flags=0x" + Integer.toHexString(chosenFlags));
@@ -1370,21 +1352,21 @@ public class SkyBridgeDaemon implements Runnable {
                     t.printStackTrace();
                 }
                 if (!sideReady) {
-                    try { if (sSideVd != null) { VIRTUALS.release(sSideVd,sSideVdId); sSideVd = null; } } catch (Throwable ignored) {}
-                    try { if (sSideBbq != null) { sSideBbq.getClass().getMethod("destroy").invoke(sSideBbq); sSideBbq = null; } } catch (Throwable ignored) {}
-                    try { if (sSideSurf != null) { sSideSurf.release(); sSideSurf = null; } } catch (Throwable ignored) {}
-                    if (sSideMirSc != null) {
+                    try { if (OUTPUT_RESOURCES.getSideVd() != null) { VIRTUALS.release(OUTPUT_RESOURCES.getSideVd(),sSideVdId); OUTPUT_RESOURCES.setSideVd(null); } } catch (Throwable ignored) {}
+                    try { if (OUTPUT_RESOURCES.getSideBbq() != null) { OUTPUT_RESOURCES.getSideBbq().getClass().getMethod("destroy").invoke(OUTPUT_RESOURCES.getSideBbq()); OUTPUT_RESOURCES.setSideBbq(null); } } catch (Throwable ignored) {}
+                    try { if (OUTPUT_RESOURCES.getSideSurf() != null) { OUTPUT_RESOURCES.getSideSurf().release(); OUTPUT_RESOURCES.setSideSurf(null); } } catch (Throwable ignored) {}
+                    if (OUTPUT_RESOURCES.getSideMirSc() != null) {
                         try {
                             Object txC = newSurfaceTx();
                             try {
-                                AndroidSurfaceTransactions.remove(txC, sSideMirSc);
+                                AndroidSurfaceTransactions.remove(txC, OUTPUT_RESOURCES.getSideMirSc());
                                 AndroidSurfaceTransactions.apply(txC);
                             } finally {
                                 closeSurfaceTx(txC);
                             }
-                            AndroidSurfaceTransactions.release(sSideMirSc);
+                            AndroidSurfaceTransactions.release(OUTPUT_RESOURCES.getSideMirSc());
                         } catch (Throwable ignored) {}
-                        sSideMirSc = null;
+                        OUTPUT_RESOURCES.setSideMirSc(null);
                     }
                     sSideVdId = -1;
                 }
@@ -1420,22 +1402,22 @@ public class SkyBridgeDaemon implements Runnable {
             Object bWrap = bCls.getConstructor().newInstance();
             bCls.getMethod("setName", String.class).invoke(bWrap, "ExtMirCursorWrap");
             bCls.getMethod("setContainerLayer").invoke(bWrap);
-            bCls.getMethod("setParent", scCls).invoke(bWrap, sRootSc);
+            bCls.getMethod("setParent", scCls).invoke(bWrap, OUTPUT_RESOURCES.getRootSc());
             bCls.getMethod("setHidden", boolean.class).invoke(bWrap, true);
-            sMirCursorWrapSc = bCls.getMethod("build").invoke(bWrap);
+            OUTPUT_RESOURCES.setMirCursorWrapSc(bCls.getMethod("build").invoke(bWrap));
 
             Object bCur = bCls.getConstructor().newInstance();
             bCls.getMethod("setName", String.class).invoke(bCur, "ExtMirCursor");
             bCls.getMethod("setBLASTLayer").invoke(bCur);
-            bCls.getMethod("setParent", scCls).invoke(bCur, sMirCursorWrapSc);
+            bCls.getMethod("setParent", scCls).invoke(bCur, OUTPUT_RESOURCES.getMirCursorWrapSc());
             bCls.getMethod("setHidden", boolean.class).invoke(bCur, false);
-            sMirCursorSc = bCls.getMethod("build").invoke(bCur);
+            OUTPUT_RESOURCES.setMirCursorSc(bCls.getMethod("build").invoke(bCur));
 
             Class<?> bbqCls = Class.forName("android.graphics.BLASTBufferQueue");
-            sMirCursorBbq = bbqCls.getConstructor(String.class, boolean.class).newInstance("ExtMirCursorBBQ", true);
+            OUTPUT_RESOURCES.setMirCursorBbq(bbqCls.getConstructor(String.class, boolean.class).newInstance("ExtMirCursorBBQ", true));
             bbqCls.getMethod("update", scCls, int.class, int.class, int.class)
-                    .invoke(sMirCursorBbq, sMirCursorSc, 48, 48, 1);
-            sMirCursorSurf = (Surface) bbqCls.getMethod("createSurface").invoke(sMirCursorBbq);
+                    .invoke(OUTPUT_RESOURCES.getMirCursorBbq(), OUTPUT_RESOURCES.getMirCursorSc(), 48, 48, 1);
+            OUTPUT_RESOURCES.setMirCursorSurf((Surface) bbqCls.getMethod("createSurface").invoke(OUTPUT_RESOURCES.getMirCursorBbq()));
             sMirCursorVisible = false;
             sMirCursorLastDrawnPress = false;
             drawMirrorCursorBitmap(false);
@@ -1446,7 +1428,7 @@ public class SkyBridgeDaemon implements Runnable {
     }
 
     private static void drawMirrorCursorBitmap(boolean pressing) {
-        Surface surf = sMirCursorSurf;
+        Surface surf = OUTPUT_RESOURCES.getMirCursorSurf();
         if (surf == null || !surf.isValid()) return;
         Canvas c = null;
         try {
@@ -1490,8 +1472,8 @@ public class SkyBridgeDaemon implements Runnable {
     }
 
     private static void updateMirrorCursorSurface(float cx, float cy, boolean pressing, boolean show) {
-        Object wrapSc = sMirCursorWrapSc;
-        Object curSc = sMirCursorSc;
+        Object wrapSc = OUTPUT_RESOURCES.getMirCursorWrapSc();
+        Object curSc = OUTPUT_RESOURCES.getMirCursorSc();
         if (sMirrorMode != 1 || curSc == null || wrapSc == null) return;
         Object tx = null;
         try {
@@ -1615,7 +1597,7 @@ public class SkyBridgeDaemon implements Runnable {
             private long lastActiveMoveMs = SystemClock.uptimeMillis();
             @Override
             public void run() {
-                if (sShuttingDown || sMirrorMode != 1 || sMirCursorSc == null || sMirCursorPollTask != this) return;
+                if (sShuttingDown || sMirrorMode != 1 || OUTPUT_RESOURCES.getMirCursorSc() == null || sMirCursorPollTask != this) return;
                 int delayMs = 250;
                 long now = SystemClock.uptimeMillis();
                 if (now - sLastMirD0SizeCheckMs >= 240L) {
@@ -1741,7 +1723,7 @@ public class SkyBridgeDaemon implements Runnable {
 
     private static boolean updateMirrorGeometry(boolean notifyOnChange) {
         try {
-            if (sRootSc == null || sBgSc == null || sMir0Sc == null || sMir0WrapSc == null || sDm == null) return false;
+            if (OUTPUT_RESOURCES.getRootSc() == null || OUTPUT_RESOURCES.getBgSc() == null || OUTPUT_RESOURCES.getMir0Sc() == null || OUTPUT_RESOURCES.getMir0WrapSc() == null || sDm == null) return false;
             Point d0Pt = readDisplay0RealSize();
             int curD0W = (d0Pt.x > 0 && d0Pt.y > 0) ? d0Pt.x : 1920;
             int curD0H = (d0Pt.x > 0 && d0Pt.y > 0) ? d0Pt.y : 1200;
@@ -1778,41 +1760,41 @@ public class SkyBridgeDaemon implements Runnable {
 
             Object tx = newSurfaceTx();
             try {
-                AndroidSurfaceTransactions.setLayer(tx, sBgSc, -1);
+                AndroidSurfaceTransactions.setLayer(tx, OUTPUT_RESOURCES.getBgSc(), -1);
                 float[] bgRgb = (sMirrorSideMode > 0) ? new float[]{0.025f, 0.035f, 0.065f} : new float[]{0f, 0f, 0f};
-                AndroidSurfaceTransactions.setColor(tx, sBgSc, bgRgb);
-                AndroidSurfaceTransactions.setAlpha(tx, sBgSc, 1.0f);
-                AndroidSurfaceTransactions.setWindowCrop(tx, sBgSc, sPhysW, sPhysH);
-                AndroidSurfaceTransactions.show(tx, sBgSc);
+                AndroidSurfaceTransactions.setColor(tx, OUTPUT_RESOURCES.getBgSc(), bgRgb);
+                AndroidSurfaceTransactions.setAlpha(tx, OUTPUT_RESOURCES.getBgSc(), 1.0f);
+                AndroidSurfaceTransactions.setWindowCrop(tx, OUTPUT_RESOURCES.getBgSc(), sPhysW, sPhysH);
+                AndroidSurfaceTransactions.show(tx, OUTPUT_RESOURCES.getBgSc());
 
                 // Hard physical-pixel clip container for Display 0 mirror so rotation/transition overflow can NEVER bleed into sidebars
-                AndroidSurfaceTransactions.setLayer(tx, sMir0WrapSc, 1);
-                AndroidSurfaceTransactions.setAlpha(tx, sMir0WrapSc, 1.0f);
-                AndroidSurfaceTransactions.setPosition(tx, sMir0WrapSc, (float) mirX, (float) mirY);
-                AndroidSurfaceTransactions.setWindowCrop(tx, sMir0WrapSc, mirW, mirH);
-                AndroidSurfaceTransactions.show(tx, sMir0WrapSc);
+                AndroidSurfaceTransactions.setLayer(tx, OUTPUT_RESOURCES.getMir0WrapSc(), 1);
+                AndroidSurfaceTransactions.setAlpha(tx, OUTPUT_RESOURCES.getMir0WrapSc(), 1.0f);
+                AndroidSurfaceTransactions.setPosition(tx, OUTPUT_RESOURCES.getMir0WrapSc(), (float) mirX, (float) mirY);
+                AndroidSurfaceTransactions.setWindowCrop(tx, OUTPUT_RESOURCES.getMir0WrapSc(), mirW, mirH);
+                AndroidSurfaceTransactions.show(tx, OUTPUT_RESOURCES.getMir0WrapSc());
 
-                if (sMir0BgSc != null) {
-                    AndroidSurfaceTransactions.setLayer(tx, sMir0BgSc, -1);
-                    AndroidSurfaceTransactions.setColor(tx, sMir0BgSc, new float[]{0f, 0f, 0f});
-                    AndroidSurfaceTransactions.setAlpha(tx, sMir0BgSc, 1.0f);
-                    AndroidSurfaceTransactions.setWindowCrop(tx, sMir0BgSc, mirW, mirH);
-                    AndroidSurfaceTransactions.show(tx, sMir0BgSc);
+                if (OUTPUT_RESOURCES.getMir0BgSc() != null) {
+                    AndroidSurfaceTransactions.setLayer(tx, OUTPUT_RESOURCES.getMir0BgSc(), -1);
+                    AndroidSurfaceTransactions.setColor(tx, OUTPUT_RESOURCES.getMir0BgSc(), new float[]{0f, 0f, 0f});
+                    AndroidSurfaceTransactions.setAlpha(tx, OUTPUT_RESOURCES.getMir0BgSc(), 1.0f);
+                    AndroidSurfaceTransactions.setWindowCrop(tx, OUTPUT_RESOURCES.getMir0BgSc(), mirW, mirH);
+                    AndroidSurfaceTransactions.show(tx, OUTPUT_RESOURCES.getMir0BgSc());
                 }
 
-                AndroidSurfaceTransactions.setLayer(tx, sMir0Sc, 0);
-                AndroidSurfaceTransactions.setAlpha(tx, sMir0Sc, 1.0f);
-                AndroidSurfaceTransactions.setScale(tx, sMir0Sc, fit, fit);
-                AndroidSurfaceTransactions.setWindowCrop(tx, sMir0Sc, curD0W, curD0H);
-                AndroidSurfaceTransactions.setPosition(tx, sMir0Sc, 0f, 0f);
-                AndroidSurfaceTransactions.show(tx, sMir0Sc);
+                AndroidSurfaceTransactions.setLayer(tx, OUTPUT_RESOURCES.getMir0Sc(), 0);
+                AndroidSurfaceTransactions.setAlpha(tx, OUTPUT_RESOURCES.getMir0Sc(), 1.0f);
+                AndroidSurfaceTransactions.setScale(tx, OUTPUT_RESOURCES.getMir0Sc(), fit, fit);
+                AndroidSurfaceTransactions.setWindowCrop(tx, OUTPUT_RESOURCES.getMir0Sc(), curD0W, curD0H);
+                AndroidSurfaceTransactions.setPosition(tx, OUTPUT_RESOURCES.getMir0Sc(), 0f, 0f);
+                AndroidSurfaceTransactions.show(tx, OUTPUT_RESOURCES.getMir0Sc());
 
-                if (sSideMirSc != null) {
+                if (OUTPUT_RESOURCES.getSideMirSc() != null) {
                     if (sMirrorSideMode <= 0 || (!hasHoriz && !hasVert)) {
-                        try { AndroidSurfaceTransactions.hide(tx, sSideMirSc); } catch (Throwable ignored) {}
+                        try { AndroidSurfaceTransactions.hide(tx, OUTPUT_RESOURCES.getSideMirSc()); } catch (Throwable ignored) {}
                     } else {
-                        AndroidSurfaceTransactions.setAlpha(tx, sSideMirSc, 1.0f);
-                        AndroidSurfaceTransactions.setPosition(tx, sSideMirSc, 0f, 0f);
+                        AndroidSurfaceTransactions.setAlpha(tx, OUTPUT_RESOURCES.getSideMirSc(), 1.0f);
+                        AndroidSurfaceTransactions.setPosition(tx, OUTPUT_RESOURCES.getSideMirSc(), 0f, 0f);
                         if (singleWing && AndroidSurfaceTransactions.hasCrop()) {
                             Rect wingCrop;
                             if (hasHoriz) {
@@ -1824,21 +1806,21 @@ public class SkyBridgeDaemon implements Runnable {
                                         ? new Rect(0, mirY + mirH, sPhysW, sPhysH)
                                         : new Rect(0, 0, sPhysW, topH);
                             }
-                            AndroidSurfaceTransactions.setLayer(tx, sSideMirSc, 2);
-                            AndroidSurfaceTransactions.setCrop(tx, sSideMirSc, wingCrop);
+                            AndroidSurfaceTransactions.setLayer(tx, OUTPUT_RESOURCES.getSideMirSc(), 2);
+                            AndroidSurfaceTransactions.setCrop(tx, OUTPUT_RESOURCES.getSideMirSc(), wingCrop);
                         } else {
-                            AndroidSurfaceTransactions.setLayer(tx, sSideMirSc, 0);
+                            AndroidSurfaceTransactions.setLayer(tx, OUTPUT_RESOURCES.getSideMirSc(), 0);
                             if (AndroidSurfaceTransactions.hasCrop()) {
-                                AndroidSurfaceTransactions.setCrop(tx, sSideMirSc, new Rect(0, 0, sPhysW, sPhysH));
+                                AndroidSurfaceTransactions.setCrop(tx, OUTPUT_RESOURCES.getSideMirSc(), new Rect(0, 0, sPhysW, sPhysH));
                             } else {
-                                AndroidSurfaceTransactions.setWindowCrop(tx, sSideMirSc, sPhysW, sPhysH);
+                                AndroidSurfaceTransactions.setWindowCrop(tx, OUTPUT_RESOURCES.getSideMirSc(), sPhysW, sPhysH);
                             }
                         }
-                        AndroidSurfaceTransactions.show(tx, sSideMirSc);
+                        AndroidSurfaceTransactions.show(tx, OUTPUT_RESOURCES.getSideMirSc());
                     }
                 }
 
-                AndroidSurfaceTransactions.setWindowCrop(tx, sRootSc, sPhysW, sPhysH);
+                AndroidSurfaceTransactions.setWindowCrop(tx, OUTPUT_RESOURCES.getRootSc(), sPhysW, sPhysH);
                 AndroidSurfaceTransactions.apply(tx);
             } finally {
                 closeSurfaceTx(tx);
@@ -1857,14 +1839,14 @@ public class SkyBridgeDaemon implements Runnable {
     private static boolean applySurfaceTransform() {
         Object tx = null;
         try {
-            if (sMirrorSc == null || sBgSc == null || sRootSc == null) return false;
+            if (OUTPUT_RESOURCES.getMirrorSc() == null || OUTPUT_RESOURCES.getBgSc() == null || OUTPUT_RESOURCES.getRootSc() == null) return false;
             tx = newSurfaceTx();
 
-            AndroidSurfaceTransactions.setLayer(tx, sBgSc, 0);
-            AndroidSurfaceTransactions.setColor(tx, sBgSc, new float[]{0f, 0f, 0f});
-            AndroidSurfaceTransactions.setAlpha(tx, sBgSc, 1.0f);
-            AndroidSurfaceTransactions.setWindowCrop(tx, sBgSc, sPhysW, sPhysH);
-            AndroidSurfaceTransactions.show(tx, sBgSc);
+            AndroidSurfaceTransactions.setLayer(tx, OUTPUT_RESOURCES.getBgSc(), 0);
+            AndroidSurfaceTransactions.setColor(tx, OUTPUT_RESOURCES.getBgSc(), new float[]{0f, 0f, 0f});
+            AndroidSurfaceTransactions.setAlpha(tx, OUTPUT_RESOURCES.getBgSc(), 1.0f);
+            AndroidSurfaceTransactions.setWindowCrop(tx, OUTPUT_RESOURCES.getBgSc(), sPhysW, sPhysH);
+            AndroidSurfaceTransactions.show(tx, OUTPUT_RESOURCES.getBgSc());
 
             int rot = normalizeRot(sVirtRot);
             int rotW = ((rot & 1) == 1) ? sVirtH : sVirtW;
@@ -1883,18 +1865,18 @@ public class SkyBridgeDaemon implements Runnable {
             float[] mv = new float[9];
             mat.getValues(mv);
 
-            AndroidSurfaceTransactions.setLayer(tx, sScaleSc, 1);
-            AndroidSurfaceTransactions.setMatrix(tx, sScaleSc, mv[Matrix.MSCALE_X], mv[Matrix.MSKEW_Y], mv[Matrix.MSKEW_X], mv[Matrix.MSCALE_Y]);
-            AndroidSurfaceTransactions.setPosition(tx, sScaleSc, posX, posY);
-            AndroidSurfaceTransactions.show(tx, sScaleSc);
+            AndroidSurfaceTransactions.setLayer(tx, OUTPUT_RESOURCES.getScaleSc(), 1);
+            AndroidSurfaceTransactions.setMatrix(tx, OUTPUT_RESOURCES.getScaleSc(), mv[Matrix.MSCALE_X], mv[Matrix.MSKEW_Y], mv[Matrix.MSKEW_X], mv[Matrix.MSCALE_Y]);
+            AndroidSurfaceTransactions.setPosition(tx, OUTPUT_RESOURCES.getScaleSc(), posX, posY);
+            AndroidSurfaceTransactions.show(tx, OUTPUT_RESOURCES.getScaleSc());
 
-            AndroidSurfaceTransactions.setLayer(tx, sMirrorSc, 0);
-            AndroidSurfaceTransactions.setAlpha(tx, sMirrorSc, 1.0f);
-            AndroidSurfaceTransactions.setWindowCrop(tx, sMirrorSc, sVirtW, sVirtH);
-            AndroidSurfaceTransactions.setPosition(tx, sMirrorSc, 0f, 0f);
-            AndroidSurfaceTransactions.show(tx, sMirrorSc);
+            AndroidSurfaceTransactions.setLayer(tx, OUTPUT_RESOURCES.getMirrorSc(), 0);
+            AndroidSurfaceTransactions.setAlpha(tx, OUTPUT_RESOURCES.getMirrorSc(), 1.0f);
+            AndroidSurfaceTransactions.setWindowCrop(tx, OUTPUT_RESOURCES.getMirrorSc(), sVirtW, sVirtH);
+            AndroidSurfaceTransactions.setPosition(tx, OUTPUT_RESOURCES.getMirrorSc(), 0f, 0f);
+            AndroidSurfaceTransactions.show(tx, OUTPUT_RESOURCES.getMirrorSc());
 
-            AndroidSurfaceTransactions.setWindowCrop(tx, sRootSc, sPhysW, sPhysH);
+            AndroidSurfaceTransactions.setWindowCrop(tx, OUTPUT_RESOURCES.getRootSc(), sPhysW, sPhysH);
             AndroidSurfaceTransactions.apply(tx);
             System.out.println("EXTBRIDGE_TRANSFORM virt=" + sVirtW + "x" + sVirtH + " rot=" + (rot * 90) + " phys=" + sPhysW + "x" + sPhysH + " scale=" + scale + " pos=" + posX + "," + posY);
             return true;
@@ -1909,14 +1891,14 @@ public class SkyBridgeDaemon implements Runnable {
     private static boolean reassert() {
         Object tx = null;
         try {
-            if (sExtId <= 0 || sRootSc == null || sWm == null || sMReplaceContent == null
+            if (sExtId <= 0 || OUTPUT_RESOURCES.getRootSc() == null || sWm == null || sMReplaceContent == null
                     || findExternalDisplay()==null) return legacyProjectionAccepted=false;
-            Object result=sMReplaceContent.invoke(sWm,sExtId,sRootSc);
+            Object result=sMReplaceContent.invoke(sWm,sExtId,OUTPUT_RESOURCES.getRootSc());
             if(result instanceof Boolean && !((Boolean)result)) return legacyProjectionAccepted=false;
             tx = newSurfaceTx();
-            AndroidSurfaceTransactions.setLayer(tx, sRootSc, Integer.MAX_VALUE);
-            AndroidSurfaceTransactions.setPosition(tx, sRootSc, 0f, 0f);
-            AndroidSurfaceTransactions.show(tx, sRootSc);
+            AndroidSurfaceTransactions.setLayer(tx, OUTPUT_RESOURCES.getRootSc(), Integer.MAX_VALUE);
+            AndroidSurfaceTransactions.setPosition(tx, OUTPUT_RESOURCES.getRootSc(), 0f, 0f);
+            AndroidSurfaceTransactions.show(tx, OUTPUT_RESOURCES.getRootSc());
             AndroidSurfaceTransactions.apply(tx);
             return legacyProjectionAccepted=true;
         } catch (Throwable failure) {
@@ -1949,8 +1931,8 @@ public class SkyBridgeDaemon implements Runnable {
                 public void restoreBrightness(){setMainScreenDim(0);}
                 public boolean oldGestureTargetValid(){
                     return sMirrorMode == 1
-                        ? (sMirDragDisplayId == 0 || (sSideVd != null && sSideVd.getDisplay() != null && sSideVd.getDisplay().isValid()))
-                        : (sVd != null && sVd.getDisplay() != null && sVd.getDisplay().isValid());
+                        ? (sMirDragDisplayId == 0 || (OUTPUT_RESOURCES.getSideVd() != null && OUTPUT_RESOURCES.getSideVd().getDisplay() != null && OUTPUT_RESOURCES.getSideVd().getDisplay().isValid()))
+                        : (OUTPUT_RESOURCES.getVd() != null && OUTPUT_RESOURCES.getVd().getDisplay() != null && OUTPUT_RESOURCES.getVd().getDisplay().isValid());
                 }
                 public void releaseOldGesture(){releaseStaleMouseDragOnHelperDeath();}
                 public void clearGestureLocally(){
@@ -1978,85 +1960,14 @@ public class SkyBridgeDaemon implements Runnable {
                     } catch (Throwable ignored) {}
                 }
                 public void releaseVirtuals(){
-                    try {
-                        if (sVd != null) { VIRTUALS.release(sVd,sVdId); sVd = null; }
-                    } catch (Throwable ignored) {}
-                    sCreatedVdW = 0;
-                    sCreatedVdH = 0;
-                    try {
-                        if (sSideVd != null) { VIRTUALS.release(sSideVd,sSideVdId); sSideVd = null; }
-                    } catch (Throwable ignored) {}
+                    OUTPUT_RESOURCES.releaseDesktop(sVdId);
+                    sCreatedVdW=0;
+                    sCreatedVdH=0;
+                    OUTPUT_RESOURCES.releaseSide(sSideVdId);
                 }
-                public void releaseQueues(){
-                    try {
-                        if (sBbq != null) {
-                            sBbq.getClass().getMethod("destroy").invoke(sBbq);
-                            sBbq = null;
-                        }
-                    } catch (Throwable ignored) {}
-                    try {
-                        if (sSideBbq != null) {
-                            sSideBbq.getClass().getMethod("destroy").invoke(sSideBbq);
-                            sSideBbq = null;
-                        }
-                    } catch (Throwable ignored) {}
-                    try {
-                        if (sMirCursorBbq != null) {
-                            sMirCursorBbq.getClass().getMethod("destroy").invoke(sMirCursorBbq);
-                            sMirCursorBbq = null;
-                        }
-                    } catch (Throwable ignored) {}
-                }
-                public void releaseSurfaces(){
-                    try {
-                        if (sSurf != null) { sSurf.release(); sSurf = null; }
-                    } catch (Throwable ignored) {}
-                    try {
-                        if (sSideSurf != null) { sSideSurf.release(); sSideSurf = null; }
-                    } catch (Throwable ignored) {}
-                    try {
-                        if (sMirCursorSurf != null) { sMirCursorSurf.release(); sMirCursorSurf = null; }
-                    } catch (Throwable ignored) {}
-                    try {
-                        if (sSt != null) { sSt.release(); sSt = null; }
-                    } catch (Throwable ignored) {}
-                }
-                public void releaseLayers(){
-                    Object tx = null;
-                    try {
-                        tx = newSurfaceTx();
-                        Object[] scs = new Object[]{sMirCursorSc, sMirCursorWrapSc, sMir0Sc, sMir0BgSc, sMir0WrapSc, sSideMirSc, sMirrorSc, sScaleSc, sBgSc, sRootSc};
-                        for (Object sc : scs) {
-                            if (sc != null) {
-                                try { AndroidSurfaceTransactions.reparent(tx, sc, null); } catch (Throwable ignored) {}
-                                try { AndroidSurfaceTransactions.remove(tx, sc); } catch (Throwable ignored) {}
-                            }
-                        }
-                        sMirCursorSc = null;
-                        sMirCursorWrapSc = null;
-                        sMir0Sc = null;
-                        sMir0BgSc = null;
-                        sMir0WrapSc = null;
-                        sSideMirSc = null;
-                        sMirrorSc = null;
-                        sScaleSc = null;
-                        sBgSc = null;
-                        sRootSc = null;
-                        if (AndroidSurfaceTransactions.hasApplySync()) {
-                            try { AndroidSurfaceTransactions.applySync(tx, true); } catch (Throwable ignored) { AndroidSurfaceTransactions.apply(tx); }
-                        } else {
-                            AndroidSurfaceTransactions.apply(tx);
-                        }
-                        for (Object sc : scs) {
-                            if (sc != null && AndroidSurfaceTransactions.hasRelease()) {
-                                try { AndroidSurfaceTransactions.release(sc); } catch (Throwable ignored) {}
-                            }
-                        }
-                    } catch (Throwable ignored) {
-                    } finally {
-                        closeSurfaceTx(tx);
-                    }
-                }
+                public void releaseQueues(){OUTPUT_RESOURCES.releaseQueues();}
+                public void releaseSurfaces(){OUTPUT_RESOURCES.releaseSurfaces();}
+                public void releaseLayers(){OUTPUT_RESOURCES.releaseLayers();}
                 public void clearProjectionState(){
                     sExtId = -1;
                     sVdId = -1;
@@ -2283,7 +2194,7 @@ public class SkyBridgeDaemon implements Runnable {
     }
 
     private static void liveResizeOrRebuild() {
-        boolean orientationAspectFlipped = (sVd != null && sCreatedVdW > 0 && sCreatedVdH > 0)
+        boolean orientationAspectFlipped = (OUTPUT_RESOURCES.getVd() != null && sCreatedVdW > 0 && sCreatedVdH > 0)
                 && ((sCreatedVdW > sCreatedVdH) != (sVirtW > sVirtH));
         if (orientationAspectFlipped) {
             // Android VirtualDisplayDevice letterboxes if landscape<->portrait flips via resize() while
@@ -2306,28 +2217,28 @@ public class SkyBridgeDaemon implements Runnable {
             notifyHelperSync();
             return;
         }
-        if (sVd != null && "BBQ".equals(sRenderMode) && sMirrorSc != null) {
+        if (OUTPUT_RESOURCES.getVd() != null && "BBQ".equals(sRenderMode) && OUTPUT_RESOURCES.getMirrorSc() != null) {
             Object newBbq = null;
             Surface newSurf = null;
             boolean swapped = false;
             try {
                 Class<?> scCls = Class.forName("android.view.SurfaceControl");
                 Class<?> bbqCls = Class.forName("android.graphics.BLASTBufferQueue");
-                Object oldBbq = sBbq;
-                Surface oldSurf = sSurf;
+                Object oldBbq = OUTPUT_RESOURCES.getBbq();
+                Surface oldSurf = OUTPUT_RESOURCES.getSurf();
 
                 newBbq = bbqCls.getConstructor(String.class, boolean.class).newInstance("ExtBBQ", true);
-                bbqCls.getMethod("update", scCls, int.class, int.class, int.class).invoke(newBbq, sMirrorSc, sVirtW, sVirtH, 1);
+                bbqCls.getMethod("update", scCls, int.class, int.class, int.class).invoke(newBbq, OUTPUT_RESOURCES.getMirrorSc(), sVirtW, sVirtH, 1);
                 newSurf = (Surface) bbqCls.getMethod("createSurface").invoke(newBbq);
                 if (newSurf != null && Build.VERSION.SDK_INT >= 30) {
                     try { newSurf.setFrameRate(sVirtFps, Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE); } catch (Throwable ignored) {}
                 }
-                sVd.resize(sVirtW, sVirtH, sVirtDpi);
-                sVd.setSurface(newSurf);
+                OUTPUT_RESOURCES.getVd().resize(sVirtW, sVirtH, sVirtDpi);
+                OUTPUT_RESOURCES.getVd().setSurface(newSurf);
                 applyDisplayLocalImePolicy(sVdId);
 
-                sBbq = newBbq;
-                sSurf = newSurf;
+                OUTPUT_RESOURCES.setBbq(newBbq);
+                OUTPUT_RESOURCES.setSurf(newSurf);
                 swapped = true;
                 if (oldSurf != null) try { oldSurf.release(); } catch (Throwable ignored) {}
                 if (oldBbq != null) try { bbqCls.getMethod("destroy").invoke(oldBbq); } catch (Throwable ignored) {}
@@ -3817,7 +3728,7 @@ public class SkyBridgeDaemon implements Runnable {
                         if (sVdId > 0) {
                             applyDisplayFullscreenPolicy(sVdId, sFullscreenPolicy == 1);
                         }
-                        if (sMirrorMode != 1 && sVd != null) {
+                        if (sMirrorMode != 1 && OUTPUT_RESOURCES.getVd() != null) {
                             sForceRebuild = true;
                             tick();
                         }

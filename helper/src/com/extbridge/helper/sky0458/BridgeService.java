@@ -267,19 +267,13 @@ public class BridgeService extends Service {
     private TextView mBtnPanelSplit;
     private TextView mBtnPanelHideDock;
     private TextView mBtnPanelBlackout;
-    private FrameLayout mBlackoutView;
-    private WindowManager mBlackoutWm;
-    private Runnable mBlackoutHideHintTask;
     private volatile boolean mBlackoutActive = false;
-    private long mLastBlackoutTapMs = 0L;
 
     // Software mouse cursor window (always topmost)
     private CursorView mCursorView;
     private WindowManager.LayoutParams mCursorLp;
     private boolean mCursorVisible = false;
 
-    private final LruCache<String, Drawable> mIconCache = new LruCache<>(48);
-    private final LruCache<String, String> mLabelCache = new LruCache<>(64);
     private String mLastTaskSig = "";
     private volatile BridgeClient.Status mLastStatus = new BridgeClient.Status();
     private volatile BridgeClient.SysStatus mLastSys = new BridgeClient.SysStatus();
@@ -4075,44 +4069,13 @@ public class BridgeService extends Service {
         } catch (Throwable ignored) {}
     }
 
-    private Drawable cloneDrawable(Drawable d) {
-        if (d == null) return null;
-        try {
-            Drawable.ConstantState cs = d.getConstantState();
-            if (cs != null) {
-                return cs.newDrawable(getResources()).mutate();
-            }
-        } catch (Throwable ignored) {}
-        return d;
-    }
+    private final com.extbridge.helper.sky0458.repo.manager.AndroidPackagePresentationRepository packagePresentation =
+            new com.extbridge.helper.sky0458.repo.manager.AndroidPackagePresentationRepository(this);
+    private Drawable cloneDrawable(Drawable d){return packagePresentation.cloneDrawable(d);}
 
-    private Drawable getCachedIcon(PackageManager pm, String pkg) {
-        Drawable d = mIconCache.get(pkg);
-        if (d != null) return cloneDrawable(d);
-        try {
-            d = pm.getApplicationIcon(pkg);
-            if (d != null) {
-                mIconCache.put(pkg, d);
-                return cloneDrawable(d);
-            }
-        } catch (Throwable ignored) {}
-        return null;
-    }
+    private Drawable getCachedIcon(PackageManager pm, String pkg){return packagePresentation.getCachedIcon(pm, pkg);}
 
-    private String getCachedLabel(PackageManager pm, String pkg) {
-        String lbl = mLabelCache.get(pkg);
-        if (lbl != null) return lbl;
-        try {
-            ApplicationInfo ai = pm.getApplicationInfo(pkg, 0);
-            CharSequence cs = pm.getApplicationLabel(ai);
-            if (cs != null) {
-                lbl = cs.toString();
-                mLabelCache.put(pkg, lbl);
-                return lbl;
-            }
-        } catch (Throwable ignored) {}
-        return pkg;
-    }
+    private String getCachedLabel(PackageManager pm, String pkg){return packagePresentation.getCachedLabel(pm, pkg);}
 
     private void updateCursorOnExt(float x, float y, boolean pressing) {
         if (mCursorView == null || mCursorLp == null) return;
@@ -4165,7 +4128,7 @@ public class BridgeService extends Service {
     private final com.extbridge.helper.sky0458.service.BlackoutService blackout =
             com.extbridge.helper.sky0458.app.BlackoutGraph.create(new com.extbridge.helper.sky0458.repo.BlackoutRepository(){
                 public boolean active(){return mBlackoutActive;}
-                public boolean viewPresent(){return mBlackoutView!=null;}
+                public boolean viewPresent(){return blackoutWindow.present();}
                 public BridgeClient.Status status(){return mLastStatus;}
                 public boolean attachView(){return attachBlackoutOverlay();}
                 public void setActive(boolean active){mBlackoutActive=active;}
@@ -4183,115 +4146,10 @@ public class BridgeService extends Service {
             });
     private void setDexBlackout(boolean on){blackout.set(on);}
 
-    private boolean attachBlackoutOverlay() {
-        if (mBlackoutView != null) return true;
-        try {
-            Display disp0 = (mDm != null) ? mDm.getDisplay(Display.DEFAULT_DISPLAY) : null;
-            if (disp0 == null) return false;
-            NavAssistService a11y = NavAssistService.getInstance();
-            int type;
-            Context ctx0;
-            if (a11y != null) {
-                type = WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY;
-                ctx0 = a11y.createDisplayContext(disp0);
-            } else if (Settings.canDrawOverlays(this)) {
-                type = WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY;
-                ctx0 = createDisplayContext(disp0);
-            } else {
-                return false;
-            }
-            WindowManager wm0 = (WindowManager) ctx0.getSystemService(WINDOW_SERVICE);
-            if (wm0 == null && a11y != null) wm0 = (WindowManager) a11y.getSystemService(WINDOW_SERVICE);
-            if (wm0 == null) wm0 = (WindowManager) getSystemService(WINDOW_SERVICE);
-            if (wm0 == null) return false;
-
-            final FrameLayout root = new FrameLayout(ctx0);
-            root.setBackgroundColor(Color.BLACK);
-            root.setSystemUiVisibility(View.SYSTEM_UI_FLAG_LAYOUT_STABLE
-                    | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
-                    | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
-                    | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
-                    | View.SYSTEM_UI_FLAG_FULLSCREEN
-                    | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY);
-
-            final TextView hint = new TextView(ctx0);
-            hint.setText("主屏已进入省电黑屏（最低亮度）\n双击屏幕任意位置 · 或锁屏再解锁立即恢复");
-            hint.setTextColor(0x99FFFFFF);
-            hint.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
-            hint.setGravity(Gravity.CENTER);
-            hint.setLineSpacing(dp(ctx0, 4), 1f);
-            hint.setPadding(dp(ctx0, 24), dp(ctx0, 16), dp(ctx0, 24), dp(ctx0, 16));
-            FrameLayout.LayoutParams hLp = new FrameLayout.LayoutParams(
-                    FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER);
-            root.addView(hint, hLp);
-
-            if (mBlackoutHideHintTask != null && mHandler != null) {
-                mHandler.removeCallbacks(mBlackoutHideHintTask);
-            }
-            mBlackoutHideHintTask = () -> {
-                if (hint.getParent() != null) hint.setVisibility(View.GONE);
-            };
-            mLastBlackoutTapMs = 0L;
-            root.setOnTouchListener((v, ev) -> {
-                if (ev != null && ev.getActionMasked() == MotionEvent.ACTION_DOWN) {
-                    long now = SystemClock.uptimeMillis();
-                    if (now - mLastBlackoutTapMs <= 450L) {
-                        if (mHandler != null && mBlackoutHideHintTask != null) {
-                            mHandler.removeCallbacks(mBlackoutHideHintTask);
-                        }
-                        setDexBlackout(false);
-                        return true;
-                    }
-                    mLastBlackoutTapMs = now;
-                    hint.setVisibility(View.VISIBLE);
-                    if (mHandler != null && mBlackoutHideHintTask != null) {
-                        mHandler.removeCallbacks(mBlackoutHideHintTask);
-                        mHandler.postDelayed(mBlackoutHideHintTask, 2600L);
-                    }
-                    return true;
-                }
-                return true;
-            });
-            if (mHandler != null) mHandler.postDelayed(mBlackoutHideHintTask, 3200L);
-
-            int flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
-                    | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
-                    | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS;
-            WindowManager.LayoutParams lp = new WindowManager.LayoutParams(
-                    WindowManager.LayoutParams.MATCH_PARENT,
-                    WindowManager.LayoutParams.MATCH_PARENT,
-                    type, flags, PixelFormat.OPAQUE);
-            lp.gravity = Gravity.TOP | Gravity.START;
-            if (Build.VERSION.SDK_INT >= 28) {
-                lp.layoutInDisplayCutoutMode =
-                        WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
-            }
-            lp.setTitle("ExtBlackout");
-            wm0.addView(root, lp);
-            mBlackoutView = root;
-            mBlackoutWm = wm0;
-            return true;
-        } catch (Throwable t) {
-            if (mHandler != null && mBlackoutHideHintTask != null) {
-                mHandler.removeCallbacks(mBlackoutHideHintTask);
-            }
-            mBlackoutHideHintTask = null;
-            t.printStackTrace();
-            return false;
-        }
-    }
-
-    private void removeBlackoutOverlay() {
-        if (mHandler != null && mBlackoutHideHintTask != null) {
-            mHandler.removeCallbacks(mBlackoutHideHintTask);
-        }
-        mBlackoutHideHintTask = null;
-        if (mBlackoutView != null && mBlackoutWm != null) {
-            try { mBlackoutWm.removeViewImmediate(mBlackoutView); } catch (Throwable ignored) {}
-        }
-        mBlackoutView = null;
-        mBlackoutWm = null;
-    }
+    private final com.extbridge.helper.sky0458.controller.components.BlackoutWindow blackoutWindow =
+            new com.extbridge.helper.sky0458.controller.components.BlackoutWindow(this,NavAssistService::getInstance,()->mDm,()->mHandler,()->setDexBlackout(false));
+    private boolean attachBlackoutOverlay(){return blackoutWindow.attach();}
+    private void removeBlackoutOverlay(){blackoutWindow.remove();}
 
     private void updateBlackoutUi() {
         if (mBtnPanelBlackout != null) {
@@ -5715,21 +5573,7 @@ public class BridgeService extends Service {
         }
     }
 
-    private String resolvePkgLabel(String pkg) {
-        if (pkg == null || pkg.isEmpty()) return "";
-        String cached = mLabelCache.get(pkg);
-        if (cached != null) return cached;
-        try {
-            PackageManager pm = getPackageManager();
-            ApplicationInfo ai = pm.getApplicationInfo(pkg, 0);
-            CharSequence lbl = pm.getApplicationLabel(ai);
-            String res = lbl != null ? lbl.toString() : pkg;
-            mLabelCache.put(pkg, res);
-            return res;
-        } catch (Throwable ignored) {
-            return pkg;
-        }
-    }
+    private String resolvePkgLabel(String pkg){return packagePresentation.resolvePkgLabel(pkg);}
 
     private void resetMirrorSideChildRefs() {
         mMirBattIcon = null;
