@@ -134,3 +134,8 @@ javac --release 11 -encoding UTF-8 -cp "$out" -d "$out/binder-entry" \
     $(find tests/binder-entry-fixture -name '*.java') bridge/src/com/extbridge/daemon/controller/DaemonBinderEntry.java tests/DaemonBinderEntryTest.java
 java -cp "$out/binder-entry:$out" DaemonBinderEntryTest
 python3 scripts/check-daemon-entry-owner.py
+javac --release 11 -encoding UTF-8 -cp "$out" -d "$out" bridge/src/com/extbridge/daemon/repo/manager/AndroidKeyboardEvents.java tests/KeyboardAdapterTest.java
+java -cp "$out" KeyboardAdapterTest
+javac --release 11 -encoding UTF-8 -cp "$out" -d "$out" tests/TaskActionPolicyTest.java
+java -cp "$out" TaskActionPolicyTest
+python3 scripts/check-task-keyboard-owner.py

@@ -1,5 +1,6 @@
 package com.extbridge.daemon.repo.manager;
 import android.os.SystemClock;
+import com.extbridge.daemon.model.InjectionOutcome;
 import android.view.InputDevice;
 import android.view.InputEvent;
 import android.view.MotionEvent;
@@ -23,10 +24,14 @@ public final class AndroidInputEventRepository {
         this.targetAddressable=targetAddressable;this.status=status;
     }
 
-    public boolean invokeInjectInputMode(InputEvent ev, int targetDisplayId, int mode) {
+    public boolean invokeInjectInputMode(InputEvent ev,int targetDisplayId,int mode){
+        return invokeDetailed(ev,targetDisplayId,mode).accepted;
+    }
+
+    public InjectionOutcome invokeDetailed(InputEvent ev,int targetDisplayId,int mode) {
         Object manager=inputManager.get();
         Method inject=injectMethod.get(),setter=displayIdMethod.get();
-        if(ev==null||targetDisplayId<0||manager==null||inject==null)return false;
+        if(ev==null||targetDisplayId<0||manager==null||inject==null)return new InjectionOutcome(false,targetDisplayId==0);
         if(!targetAddressable.test(targetDisplayId,setter!=null)){
             status.accept(-2);
             long now=SystemClock.uptimeMillis();
@@ -34,17 +39,18 @@ public final class AndroidInputEventRepository {
                 lastMissingDisplayIdLogMs=now;
                 System.err.println("EXTBRIDGE_INJECT_DISPLAY_ID_UNAVAILABLE");
             }
-            return false;
+            return new InjectionOutcome(false,false);
         }
+        boolean stamped=targetDisplayId==0;
         try {
-            if(setter!=null)setter.invoke(ev,targetDisplayId);
+            if(setter!=null){setter.invoke(ev,targetDisplayId);stamped=true;}
             Object res=inject.invoke(manager,ev,mode);
             boolean ok = !(res instanceof Boolean) || (Boolean) res;
             if (ok) status.accept(1);
-            return ok;
+            return new InjectionOutcome(ok,stamped);
         } catch (Throwable t) {
             if (mode != 0) {
-                return invokeInjectInputMode(ev, targetDisplayId, 0);
+                return invokeDetailed(ev,targetDisplayId,0);
             }
             Throwable root = (t instanceof InvocationTargetException && t.getCause() != null) ? t.getCause() : t;
             if (root instanceof SecurityException) {
@@ -58,7 +64,7 @@ public final class AndroidInputEventRepository {
                 status.accept(-2);
                 t.printStackTrace();
             }
-            return false;
+            return new InjectionOutcome(false,stamped);
         }
     }
 

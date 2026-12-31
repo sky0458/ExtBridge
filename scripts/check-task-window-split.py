@@ -20,6 +20,8 @@ assert 'repo.allowedTask(arg, pkg, false)' in split and 'repo.allowedLaunch(pkg,
 assert split.index('restoreLeavingSplitTask(p1, t1)')<split.index('restoreLeavingSplitTask(p0, t0)')
 for delay in ('180L','220L','600L','1200L','1850L'):assert delay in split
 assert all(x in platform for x in ('FLAG_ACTIVITY_NEW_TASK|Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED','setLaunchDisplayId(displayId())','setLaunchWindowingMode','intent.putExtra("extId",displayId())'))
-assert 'SPLIT.routeLaunch(pkg,cls,isExtLauncher)' in daemon and 'SPLIT.routeSwitch(safeTid,safePkg)' in daemon
+task=read('domain/TaskActionDomain.java')
+assert 'repo.routeLaunch(pkg,cls,launcher)' in task and 'repo.routeSwitch(safeTid,safePkg)' in task
+assert 'TASK_ACTIONS.launch(pkg,cls)' in daemon and 'TASK_ACTIONS.switchTask(id,pkg)' in daemon
 assert 'SPLIT.state()' in daemon and 'sSplitLock' not in daemon and 'sTaskSnapshotMgr' not in daemon
 print('PASS actual task WCT/ATM/snapshot adapter signatures, two-pixel sync and split authority/delays/restore routes')

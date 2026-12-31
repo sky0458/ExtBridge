@@ -166,7 +166,6 @@ public class SkyBridgeDaemon implements Runnable {
     private static volatile int sMirrorSideMode = 1;   // 0=纯黑原生镜像, 1=贴边信息条, 2=宽边栏+系统小组件
     private static volatile int sSideVdId = -1;
 
-    private static volatile long sHomeSanitizeIntervalMs = 15000L;
 
     private static volatile MirrorGeometry sMirGeom = new MirrorGeometry(0, 0, 0, 0, 0, 0);
 
@@ -182,7 +181,6 @@ public class SkyBridgeDaemon implements Runnable {
     private static volatile int sFullscreenPolicy = 1; // 1=强制横屏大屏全屏策略, 0=兼容
 
     private static volatile long sLastHomeCheckMs = 0L;
-    private static volatile long sLastHomeSanitizeMs = 0L;
     private static final String DIM_BACKUP_PATH = "/data/local/tmp/extbridge_sky0458_dim.bak";
     private static final String CTL_SOCKET_NAME=com.extbridge.daemon.repo.manager.AndroidDaemonControlServer.CTL_SOCKET_NAME;
 
@@ -311,7 +309,7 @@ public class SkyBridgeDaemon implements Runnable {
                 }
                 grantAppWidgetBind();
                 // Only a selected legacy output may trigger display/task sanitization.
-                if(sExtId>0 && !legacySuspended) sanitizeSystemHomeTasks(true);
+                synchronized(sDisplayLock){if(sExtId>0&&!legacySuspended)sanitizeSystemHomeTasks(true);}
             });
             sHandler.post(new SkyBridgeDaemon());
             Looper.loop();
@@ -436,7 +434,7 @@ public class SkyBridgeDaemon implements Runnable {
         }
         if (sExtId > 0 && !legacySuspended && nowMs - sLastHomeCheckMs >= 3000L) {
             sLastHomeCheckMs = nowMs;
-            sBgIoExec.execute(() -> sanitizeSystemHomeTasks(false));
+            scheduleHomeSanitize();
         }
         synchronized (sDisplayLock) {
             if (sShuttingDown) return;
@@ -531,7 +529,7 @@ public class SkyBridgeDaemon implements Runnable {
             POINTER.center(SkyBridgeDaemon.CONFIG.virtualWidth()*.5f,SkyBridgeDaemon.CONFIG.virtualHeight()*.5f);
             syncInput();
             launchLauncher();
-            sBgIoExec.execute(() -> sanitizeSystemHomeTasks(false));
+            scheduleHomeSanitize();
             enqueuePushBinderToHelper(true);
             if (SPLIT.active() && sHandler != null) {
                 postForLease(() -> relayoutSplitTasks(false), 220L);
@@ -815,28 +813,6 @@ public class SkyBridgeDaemon implements Runnable {
         }
     }
 
-    private static ArrayList<Integer> collectExtUserTaskIds(int vdId) {
-        ArrayList<Integer> tids = new ArrayList<>();
-        if (vdId <= 0) return tids;
-        try {
-            List<?> running = invokeTaskQuery("getTasks");
-            if (running != null) {
-                // Iterate bottom-to-top so moving them to the new VD preserves z-order
-                for (int i = running.size() - 1; i >= 0; i--) {
-                    Object t = running.get(i);
-                    if (t == null) continue;
-                    int did = readIntField(t, "displayId", -1);
-                    if (did != vdId) continue;
-                    String pkg = extractTaskPkg(t);
-                    if ("com.extbridge.helper.sky0458".equals(pkg) || isProtectedSystemTaskPkg(pkg)) continue;
-                    int tid = readIntField(t, "taskId", readIntField(t, "id", -1));
-                    if (tid > 0 && !tids.contains(tid)) tids.add(tid);
-                }
-            }
-        } catch (Throwable ignored) {}
-        return tids;
-    }
-
     private static void liveResizeOrRebuild() {
         boolean orientationAspectFlipped = (OUTPUT_RESOURCES.getVd() != null && sCreatedVdW > 0 && sCreatedVdH > 0)
                 && ((sCreatedVdW > sCreatedVdH) != (SkyBridgeDaemon.CONFIG.virtualWidth() > SkyBridgeDaemon.CONFIG.virtualHeight()));
@@ -847,16 +823,7 @@ public class SkyBridgeDaemon implements Runnable {
             sForceRebuild = true;
             tick();
             if (sVdId > 0 && !prevTasks.isEmpty() && SkyBridgeDaemon.ANDROID_SERVICES.atm() != null) {
-                for (int tid : prevTasks) {
-                    try {
-                        for (Method m : SkyBridgeDaemon.ANDROID_SERVICES.atm().getClass().getMethods()) {
-                            if (m.getName().equals("moveRootTaskToDisplay") && m.getParameterCount() == 2) {
-                                m.invoke(SkyBridgeDaemon.ANDROID_SERVICES.atm(), tid, sVdId);
-                                break;
-                            }
-                        }
-                    } catch (Throwable ignored) {}
-                }
+                for(int tid:prevTasks)TASK_ACTIONS.moveExisting(tid,sVdId);
             }
             notifyHelperSync();
             return;
@@ -915,45 +882,8 @@ public class SkyBridgeDaemon implements Runnable {
         notifyHelperSync();
     }
 
-    private static boolean invokeInjectInput(InputEvent ev, int targetDisplayId) {
-        return invokeInjectInputMode(ev, targetDisplayId, 0);
-    }
-
     private static final com.extbridge.daemon.repo.manager.AndroidInputEventRepository INPUT_EVENTS =
             com.extbridge.daemon.app.InputEventGraph.create(()->SkyBridgeDaemon.ANDROID_SERVICES.iIm(),()->SkyBridgeDaemon.ANDROID_SERVICES.mInjectInput(),()->SkyBridgeDaemon.ANDROID_SERVICES.mSetDisplayId(),status->sLastInjectStatus=status);
-    private static boolean invokeInjectInputMode(InputEvent ev,int targetDisplayId,int mode){
-        return INPUT_EVENTS.invokeInjectInputMode(ev,targetDisplayId,mode);
-    }
-
-    private static void focusDisplayForKey(int dispId) {
-        if (dispId <= 0) return;
-        try {
-            if (SkyBridgeDaemon.ANDROID_SERVICES.mFocusTopTask() != null) {
-                SkyBridgeDaemon.ANDROID_SERVICES.mFocusTopTask().invoke(SkyBridgeDaemon.ANDROID_SERVICES.atm(), dispId);
-            }
-        } catch (Throwable ignored) {}
-        try {
-            if (SkyBridgeDaemon.ANDROID_SERVICES.mMoveDisplayToTop() != null) {
-                SkyBridgeDaemon.ANDROID_SERVICES.mMoveDisplayToTop().invoke(SkyBridgeDaemon.ANDROID_SERVICES.wm(), dispId, "ExtBridge");
-            }
-        } catch (Throwable ignored) {}
-    }
-
-    private static boolean isHelperTopOnDisplay0() {
-        try {
-            List<?> tasks = invokeTaskQuery("getTasks");
-            if (tasks != null) {
-                for (Object t : tasks) {
-                    if (t == null) continue;
-                    int did = readIntField(t, "displayId", 0);
-                    if (did != 0) continue;
-                    if (!readBoolField(t, "isVisible", true)) continue;
-                    return "com.extbridge.helper.sky0458".equals(extractTaskPkg(t));
-                }
-            }
-        } catch (Throwable ignored) {}
-        return false;
-    }
 
     private static void injectKey(int keyCode, int metaState) {
         long lease=resourceGeneration;
@@ -962,34 +892,7 @@ public class SkyBridgeDaemon implements Runnable {
                 sLastInjectStatus=-2;
                 return;
             }
-            injectKeyLocked(keyCode,metaState);
-        }
-    }
-
-    private static void injectKeyLocked(int keyCode, int metaState) {
-        if (sExtId <= 0 || !legacyProjectionAccepted || legacySuspended || findExternalDisplay() == null) return;
-        try {
-            int dispId = (sMirrorMode == 1) ? 0 : sVdId;
-            if (dispId < 0 || SkyBridgeDaemon.ANDROID_SERVICES.iIm() == null || SkyBridgeDaemon.ANDROID_SERVICES.mInjectInput() == null) return;
-            if (dispId == 0 && keyCode == KeyEvent.KEYCODE_BACK && metaState == 0 && isHelperTopOnDisplay0()) {
-                return;
-            }
-            if (dispId > 0) {
-                focusDisplayForKey(dispId);
-            }
-            long tDown = SystemClock.uptimeMillis();
-            KeyEvent kd = new KeyEvent(tDown, tDown, KeyEvent.ACTION_DOWN, keyCode, 0, metaState,
-                    KeyCharacterMap.VIRTUAL_KEYBOARD, 0, KeyEvent.FLAG_FROM_SYSTEM, InputDevice.SOURCE_KEYBOARD);
-            boolean okDown = invokeInjectInputMode(kd, dispId, 2);
-            long tUp = Math.max(tDown, SystemClock.uptimeMillis());
-            KeyEvent ku = new KeyEvent(tDown, tUp, KeyEvent.ACTION_UP, keyCode, 0, metaState,
-                    KeyCharacterMap.VIRTUAL_KEYBOARD, 0, KeyEvent.FLAG_FROM_SYSTEM, InputDevice.SOURCE_KEYBOARD);
-            invokeInjectInputMode(ku, dispId, 2);
-            if (!okDown && keyCode == KeyEvent.KEYCODE_BACK && metaState == 0) {
-                runCmdOut("cmd", "input", "-d", String.valueOf(dispId), "keyevent", "4");
-            }
-        } catch (Throwable t) {
-            t.printStackTrace();
+            KEYBOARD.key(keyCode,metaState);
         }
     }
 
@@ -1000,23 +903,7 @@ public class SkyBridgeDaemon implements Runnable {
                 sLastInjectStatus=-2;
                 return;
             }
-            injectAsciiLocked(text);
-        }
-    }
-
-    private static void injectAsciiLocked(String text) {
-        if (sExtId <= 0 || !legacyProjectionAccepted || legacySuspended || findExternalDisplay() == null) return;
-        try {
-            int dispId = (sMirrorMode == 1) ? 0 : sVdId;
-            if (dispId < 0 || SkyBridgeDaemon.ANDROID_SERVICES.iIm() == null || SkyBridgeDaemon.ANDROID_SERVICES.mInjectInput() == null || text == null || text.isEmpty()) return;
-            KeyCharacterMap kcm = KeyCharacterMap.load(KeyCharacterMap.VIRTUAL_KEYBOARD);
-            KeyEvent[] evs = kcm.getEvents(text.toCharArray());
-            if (evs == null) return;
-            for (KeyEvent e : evs) {
-                invokeInjectInput(e, dispId);
-            }
-        } catch (Throwable t) {
-            t.printStackTrace();
+            KEYBOARD.ascii(text);
         }
     }
 
@@ -1029,14 +916,6 @@ public class SkyBridgeDaemon implements Runnable {
             }
             POINTER.mouse(type,a1,a2);
         }
-    }
-
-    private static void reassertDisplay0FocusForMirrorCapture() {
-        try {
-            if (sMirrorMode == 1 && POINTER.captured() && SkyBridgeDaemon.ANDROID_SERVICES.wm() != null && SkyBridgeDaemon.ANDROID_SERVICES.mMoveDisplayToTop() != null) {
-                SkyBridgeDaemon.ANDROID_SERVICES.mMoveDisplayToTop().invoke(SkyBridgeDaemon.ANDROID_SERVICES.wm(), 0, "extMirSideCap");
-            }
-        } catch (Throwable ignored) {}
     }
 
     private static void postForLease(Runnable action,long delay) {
@@ -1071,32 +950,6 @@ public class SkyBridgeDaemon implements Runnable {
         }
     }
 
-    private static void rescueStrayTasksOnSideVd(int sideVdId) {
-        if (sideVdId <= 0 || sideVdId!=sSideVdId || legacySuspended || sMirrorMode != 1 || SkyBridgeDaemon.ANDROID_SERVICES.atm() == null) return;
-        try {
-            List<?> infos = (List<?>) SkyBridgeDaemon.ANDROID_SERVICES.atm().getClass()
-                    .getMethod("getAllRootTaskInfosOnDisplay", int.class)
-                    .invoke(SkyBridgeDaemon.ANDROID_SERVICES.atm(), sideVdId);
-            if (infos == null || infos.isEmpty()) return;
-            Method moveM = null;
-            for (Method m : SkyBridgeDaemon.ANDROID_SERVICES.atm().getClass().getMethods()) {
-                if (m.getName().equals("moveRootTaskToDisplay") && m.getParameterCount() == 2) {
-                    moveM = m;
-                    break;
-                }
-            }
-            if (moveM == null) return;
-            for (Object ti : infos) {
-                if (ti == null) continue;
-                int tid = readIntField(ti, "taskId", readIntField(ti, "id", -1));
-                if (tid > 0) {
-                    try { moveM.invoke(SkyBridgeDaemon.ANDROID_SERVICES.atm(), tid, 0); } catch (Throwable ignored) {}
-                }
-            }
-            reassertDisplay0FocusForMirrorCapture();
-        } catch (Throwable ignored) {}
-    }
-
     private static void handleSideDirectTouch(int action, float sx, float sy) {
         long lease=resourceGeneration;
         synchronized(sDisplayLock) {
@@ -1121,212 +974,8 @@ public class SkyBridgeDaemon implements Runnable {
 
     private static boolean isAllowedLaunchTarget(String pkg, String cls) { return TASK_AUTHORITY.allowedLaunch(pkg,cls); }
 
-    private static boolean launchComponentOnVd(String pkg, String cls) {
-        try {
-            if (sVdId <= 0 || SkyBridgeDaemon.ANDROID_SERVICES.atm() == null || SkyBridgeDaemon.ANDROID_SERVICES.mStartActivity() == null) return false;
-            if (!isAllowedLaunchTarget(pkg, cls)) return false;
-            boolean isExtLauncher = "com.extbridge.helper.sky0458".equals(pkg) && "com.extbridge.helper.sky0458.LauncherActivity".equals(cls);
-            int splitRoute=SPLIT.routeLaunch(pkg,cls,isExtLauncher);
-            if(splitRoute>=0)return splitRoute==1;
-            int preTid = isExtLauncher ? findExtLauncherTaskId() : findTaskIdForPkg(pkg);
-            if (preTid > 0) {
-                int preWm = getTaskWindowingMode(preTid);
-                if (preWm != 1 && preWm != 0) {
-                    detachFreeformAndEnsureFullscreen(preTid, true);
-                }
-            }
-            int mode = getAppMode(pkg);
-            applyAppModeCompat(pkg, mode, false);
-            Intent intent = new Intent();
-            intent.setComponent(new ComponentName(pkg, cls));
-            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED);
-            if ("com.extbridge.helper.sky0458".equals(pkg)) {
-                intent.putExtra("extId", sVdId);
-            }
-            ActivityOptions opts = makeExtLaunchOptionsForMode(sVdId, mode);
-            Object rc = SkyBridgeDaemon.ANDROID_SERVICES.mStartActivity().invoke(SkyBridgeDaemon.ANDROID_SERVICES.atm(), null, "com.android.shell", null, intent, null, null, null, 0, 0, null, opts.toBundle());
-            if (sHandler != null) {
-                final int targetVd = sVdId;
-                if (INPUT_ROUTING.mode() != 0 && targetVd > 0) {
-                    sHandler.postDelayed(() -> {
-                        if (sMirrorMode == 0 && sVdId == targetVd && INPUT_ROUTING.mode() != 0) {
-                            focusDisplayForKey(targetVd);
-                        }
-                    }, 120L);
-                }
-                postForLease(() -> enforceRunningExtTasksFullscreen(sFullscreenPolicy == 1), 180L);
-            }
-            return !(rc instanceof Integer) || (Integer) rc >= 0;
-        } catch (Throwable t) {
-            t.printStackTrace();
-            return false;
-        }
-    }
-
-    private static ActivityOptions makeExtLaunchOptions(int displayId) {
-        return makeExtLaunchOptionsForMode(displayId, 0);
-    }
-
-    private static Rect calcFreeformRect() {
-        int sw = Math.max(600, SkyBridgeDaemon.CONFIG.virtualWidth());
-        int sh = Math.max(600, SkyBridgeDaemon.CONFIG.virtualHeight());
-        boolean port = sh > sw;
-        int w = Math.max(540, Math.min(sw - 120, Math.round(sw * (port ? 0.78f : 0.44f))));
-        int h = Math.max(500, Math.min(sh - 120, Math.round(sh * (port ? 0.62f : 0.84f))));
-        int left = (sw - w) / 2;
-        int top = Math.max(24, (sh - h) / 2 - 20);
-        return new Rect(left, top, left + w, top + h);
-    }
-
-    private static ActivityOptions makeExtLaunchOptionsForMode(int displayId, int mode) {
-        ActivityOptions opts = ActivityOptions.makeBasic();
-        opts.setLaunchDisplayId(displayId);
-        if (displayId > 0) {
-            try {
-                // Freeform small window mode (5) is disallowed in DeX / Extended mode:
-                // always explicitly pass WINDOWING_MODE_FULLSCREEN (1) + null launchBounds so
-                // Xiaomi Workstation Mode (MiuiFreeform) / force_desktop_mode cannot hijack tasks into Freeform (5).
-                opts.setLaunchBounds(null);
-                ActivityOptions.class.getMethod("setLaunchWindowingMode", int.class).invoke(opts, 1);
-            } catch (Throwable ignored) {}
-        }
-        return opts;
-    }
-
-    private static int extractTaskWindowingMode(Object t) {
-        if (t == null) return 0;
-        int wm = readIntField(t, "windowingMode", 0);
-        if (wm != 0) return wm;
-        try {
-            Object cfg = t.getClass().getField("configuration").get(t);
-            if (cfg != null) {
-                Object wc = cfg.getClass().getField("windowConfiguration").get(cfg);
-                if (wc != null) {
-                    Object r = wc.getClass().getMethod("getWindowingMode").invoke(wc);
-                    if (r instanceof Integer) return (Integer) r;
-                }
-            }
-        } catch (Throwable ignored) {}
-        return 0;
-    }
-
-    private static boolean isLauncherTaskInfo(Object t) {
-        if (t == null || !"com.extbridge.helper.sky0458".equals(extractTaskPkg(t))) return false;
-        try {
-            Object top = null;
-            try { top = t.getClass().getField("topActivity").get(t); } catch (Throwable ignored) {}
-            if (top == null) {
-                try { top = t.getClass().getField("baseActivity").get(t); } catch (Throwable ignored) {}
-            }
-            return (top instanceof ComponentName) && ((ComponentName) top).getClassName().contains("LauncherActivity");
-        } catch (Throwable ignored) {
-            return false;
-        }
-    }
-
-    private static void enforceRunningExtTasksFullscreen(boolean enforceCompat) {
-        if (sVdId <= 0 || SkyBridgeDaemon.ANDROID_SERVICES.atm() == null || sMirrorMode != 0) return;
-        try {
-            boolean splitOn;
-            int emptySlot;
-            String s0Pkg, s1Pkg;
-            int s0Tid, s1Tid;
-            com.extbridge.daemon.model.SplitDesktopState state=SPLIT.state();
-            splitOn=state.active;emptySlot=state.emptySlot;s0Pkg=state.slot0;s1Pkg=state.slot1;s0Tid=state.task0;s1Tid=state.task1;
-            List<?> running = invokeTaskQuery("getTasks");
-            if (running == null) return;
-            if (splitOn && (SystemClock.uptimeMillis() - SPLIT.lastAction()) > 2600L) {
-                boolean s0Vis = s0Pkg.isEmpty();
-                boolean s1Vis = s1Pkg.isEmpty();
-                for (Object t : running) {
-                    if (t == null) continue;
-                    if (readIntField(t, "displayId", -1) != sVdId) continue;
-                    if (!readBoolField(t, "isVisible", false)) continue;
-                    String p = extractTaskPkg(t);
-                    int tid = readIntField(t, "taskId", readIntField(t, "id", -1));
-                    if (!s0Pkg.isEmpty() && (s0Pkg.equals(p) || (s0Tid > 0 && tid == s0Tid))) s0Vis = true;
-                    if (!s1Pkg.isEmpty() && (s1Pkg.equals(p) || (s1Tid > 0 && tid == s1Tid))) s1Vis = true;
-                }
-                if (!s0Vis && !s1Vis) {
-                    exitSplitAndRestore(false);
-                    return;
-                } else if (!s0Vis && !s0Pkg.isEmpty()) {
-                    detachPkgFromSplit(s0Pkg, s0Tid);
-                    return;
-                } else if (!s1Vis && !s1Pkg.isEmpty()) {
-                    detachPkgFromSplit(s1Pkg, s1Tid);
-                    return;
-                }
-            }
-            for (Object t : running) {
-                if (t == null) continue;
-                int did = readIntField(t, "displayId", -1);
-                if (did != sVdId) continue;
-                String pkg = extractTaskPkg(t);
-                int tid = readIntField(t, "taskId", readIntField(t, "id", -1));
-                boolean isLauncher = isLauncherTaskInfo(t);
-                if (splitOn) {
-                    if ((tid > 0 && (tid == s0Tid || tid == s1Tid))
-                            || (!pkg.isEmpty() && (pkg.equals(s0Pkg) || pkg.equals(s1Pkg)))) {
-                        continue;
-                    }
-                    if (isLauncher && emptySlot >= 0) {
-                        continue;
-                    }
-                }
-                int wmode = extractTaskWindowingMode(t);
-                if (isLauncher) {
-                    if (tid > 0 && wmode != 1 && wmode != 0) {
-                        detachFreeformAndEnsureFullscreen(tid, true);
-                    }
-                    continue;
-                }
-                // Rescue any non-split DeX task left in Freeform (5) or Multi-Window (6) back to Fullscreen (1)
-                if (tid > 0 && wmode != 1 && wmode != 0) {
-                    detachFreeformAndEnsureFullscreen(tid, true);
-                    wmode = 1;
-                }
-                if (!enforceCompat || !shouldCompatOverridePkg(pkg)) continue;
-                int mode = getAppMode(pkg);
-                applyAppModeCompat(pkg, mode, false);
-            }
-        } catch (Throwable ignored) {}
-    }
-
     private static void launchLauncher() {
         launchComponentOnVd("com.extbridge.helper.sky0458", "com.extbridge.helper.sky0458.LauncherActivity");
-    }
-
-    private static boolean minimizeToExtHome(int taskId, String pkg) {
-        if (sVdId <= 0 || sMirrorMode != 0) return false;
-        if (SPLIT.active()) {
-            exitSplitAndRestore(false);
-        }
-        int lTid = findExtLauncherTaskId();
-        if (lTid > 0 && SkyBridgeDaemon.ANDROID_SERVICES.atm() != null) {
-            try {
-                int prevWm = getTaskWindowingMode(lTid);
-                detachFreeformAndEnsureFullscreen(lTid, prevWm != 1);
-                ActivityOptions opts = makeExtLaunchOptionsForMode(sVdId, 1);
-                Bundle b = opts.toBundle();
-                for (Method m : SkyBridgeDaemon.ANDROID_SERVICES.atm().getClass().getMethods()) {
-                    if (m.getName().equals("startActivityFromRecents") && m.getParameterCount() == 2) {
-                        Object rc = m.invoke(SkyBridgeDaemon.ANDROID_SERVICES.atm(), lTid, b);
-                        if (!(rc instanceof Integer) || (Integer) rc >= 0) {
-                            if (sHandler != null) {
-                                postForLease(() -> enforceRunningExtTasksFullscreen(sFullscreenPolicy == 1), 180L);
-                            }
-                            notifyHelperSync();
-                            return true;
-                        }
-                        break;
-                    }
-                }
-            } catch (Throwable ignored) {}
-        }
-        boolean ok = launchComponentOnVd("com.extbridge.helper.sky0458", "com.extbridge.helper.sky0458.LauncherActivity");
-        if (ok) notifyHelperSync();
-        return ok;
     }
 
     private static final com.extbridge.daemon.service.HelperIdentityService HELPER_IDENTITY =
@@ -1585,61 +1234,6 @@ public class SkyBridgeDaemon implements Runnable {
         return rows;
     }
 
-    private static boolean switchToTaskOnVd(int taskId, String pkg) {
-        if (sVdId <= 0) return false;
-        String safePkg = isValidPackageName(pkg) ? pkg : null;
-        if (safePkg != null && isProtectedSystemTaskPkg(safePkg) && !"com.android.settings".equals(safePkg)) {
-            return false;
-        }
-        int safeTid = (taskId > 0 && isTaskAllowedForExtControl(taskId, safePkg, false)) ? taskId : -1;
-        if (safeTid <= 0 && safePkg == null) return false;
-        int mode = getAppMode(safePkg);
-        try {
-            if(SPLIT.routeSwitch(safeTid,safePkg))return true;
-            applyAppModeCompat(safePkg, mode, false);
-            if (safeTid > 0 && SkyBridgeDaemon.ANDROID_SERVICES.atm() != null) {
-                try {
-                    for (Method m : SkyBridgeDaemon.ANDROID_SERVICES.atm().getClass().getMethods()) {
-                        if (m.getName().equals("moveRootTaskToDisplay") && m.getParameterCount() == 2) {
-                            m.invoke(SkyBridgeDaemon.ANDROID_SERVICES.atm(), safeTid, sVdId);
-                            break;
-                        }
-                    }
-                } catch (Throwable ignored) {}
-                int prevWm = getTaskWindowingMode(safeTid);
-                detachFreeformAndEnsureFullscreen(safeTid, prevWm != 1 && prevWm != 0);
-
-                ActivityOptions opts = makeExtLaunchOptionsForMode(sVdId, mode);
-                Bundle b = opts.toBundle();
-                for (Method m : SkyBridgeDaemon.ANDROID_SERVICES.atm().getClass().getMethods()) {
-                    if (m.getName().equals("startActivityFromRecents") && m.getParameterCount() == 2) {
-                        Object rc = m.invoke(SkyBridgeDaemon.ANDROID_SERVICES.atm(), safeTid, b);
-                        if (!(rc instanceof Integer) || (Integer) rc >= 0) {
-                            if (sHandler != null) {
-                                postForLease(() -> enforceRunningExtTasksFullscreen(sFullscreenPolicy == 1), 180L);
-                            }
-                            return true;
-                        }
-                        break;
-                    }
-                }
-            }
-        } catch (Throwable ignored) {}
-
-        try {
-            if (safePkg != null) {
-                Intent li = sCtx.getPackageManager().getLaunchIntentForPackage(safePkg);
-                if (li != null) {
-                    li.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                    ActivityOptions opts = makeExtLaunchOptionsForMode(sVdId, mode);
-                    SkyBridgeDaemon.ANDROID_SERVICES.mStartActivity().invoke(SkyBridgeDaemon.ANDROID_SERVICES.atm(), null, "com.android.shell", null, li, null, null, null, 0, 0, null, opts.toBundle());
-                    return true;
-                }
-            }
-        } catch (Throwable ignored) {}
-        return false;
-    }
-
     private static float clampSplitRatio(float r) {
         return DisplaySettings.splitRatio(r);
     }
@@ -1650,194 +1244,6 @@ public class SkyBridgeDaemon implements Runnable {
     }
 
     private static int findTaskIdForPkg(String pkg) { return TASK_AUTHORITY.findTaskId(pkg); }
-
-    /** Switches a task from floating Freeform small window (5) back to Fullscreen (1); enabling Freeform is forbidden in DeX mode. */
-    private static int setTaskLiveWindowMode(int taskId, String pkg, int enableFreeform) {
-        if (sVdId <= 0 || SkyBridgeDaemon.ANDROID_SERVICES.atm() == null) return -1;
-        String safePkg = isValidPackageName(pkg) ? pkg : null;
-        int tid = (taskId > 0 && isTaskAllowedForExtControl(taskId, safePkg, false))
-                ? taskId
-                : (safePkg != null ? findTaskIdForPkg(safePkg) : -1);
-        boolean currentlyFf = tid > 0 && getTaskWindowingMode(tid) == 5;
-        boolean wantFf = enableFreeform < 0 ? !currentlyFf : (enableFreeform != 0);
-        if (wantFf) {
-            return -2;
-        }
-
-        if (SPLIT.active() && safePkg != null) {
-            detachPkgFromSplit(safePkg, tid);
-        }
-
-        if (safePkg != null) {
-            APP_COMPAT.clearFreeform(safePkg);
-            applyAppModeCompat(safePkg, getAppMode(safePkg), true);
-        }
-
-        if (tid > 0) {
-            try {
-                for (Method m : SkyBridgeDaemon.ANDROID_SERVICES.atm().getClass().getMethods()) {
-                    if (m.getName().equals("moveRootTaskToDisplay") && m.getParameterCount() == 2) {
-                        m.invoke(SkyBridgeDaemon.ANDROID_SERVICES.atm(), tid, sVdId);
-                        break;
-                    }
-                }
-            } catch (Throwable ignored) {}
-            detachFreeformAndEnsureFullscreen(tid, true);
-            try {
-                Bundle b = makeExtLaunchOptionsForMode(sVdId, 1).toBundle();
-                for (Method m : SkyBridgeDaemon.ANDROID_SERVICES.atm().getClass().getMethods()) {
-                    if (m.getName().equals("startActivityFromRecents") && m.getParameterCount() == 2) {
-                        m.invoke(SkyBridgeDaemon.ANDROID_SERVICES.atm(), tid, b);
-                        break;
-                    }
-                }
-            } catch (Throwable ignored) {}
-            notifyHelperSync();
-            return 0;
-        }
-
-        if (safePkg != null && shouldCompatOverridePkg(safePkg) && sCtx != null && SkyBridgeDaemon.ANDROID_SERVICES.mStartActivity() != null) {
-            try {
-                Intent li = sCtx.getPackageManager().getLaunchIntentForPackage(safePkg);
-                if (li != null) {
-                    li.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                    ActivityOptions opts = makeExtLaunchOptionsForMode(sVdId, 1);
-                    SkyBridgeDaemon.ANDROID_SERVICES.mStartActivity().invoke(SkyBridgeDaemon.ANDROID_SERVICES.atm(), null, "com.android.shell", null, li, null, null, null, 0, 0, null, opts.toBundle());
-                    notifyHelperSync();
-                    return 0;
-                }
-            } catch (Throwable ignored) {}
-        }
-        return -1;
-    }
-
-    private static boolean removeTaskById(int taskId) {
-        if (!isTaskAllowedForExtControl(taskId, null, true)) {
-            return false;
-        }
-        boolean ok = removeTaskRaw(taskId);
-        if (ok && SPLIT.active()) {
-            detachPkgFromSplit(null, taskId);
-        } else if (ok) {
-            notifyHelperSync();
-        }
-        return ok;
-    }
-
-    /**
-     * Prevents MIUI Home's shared Flutter Dock state machine from being corrupted by stale or
-     * secondary-display com.miui.home tasks (e.g. left over from earlier external-desktop builds).
-     * Only inspects ExtBridge's own virtual displays (sVdId / sSideVdId) or startup stale configs,
-     * with adaptive backoff so unrelated displays never trigger com.miui.home restarts.
-     */
-    private static void sanitizeSystemHomeTasks(boolean checkCreatedDisplayConfig) {
-        long now = SystemClock.uptimeMillis();
-        if (!checkCreatedDisplayConfig && (now - sLastHomeSanitizeMs < sHomeSanitizeIntervalMs)) return;
-
-        int disp0Count = 0;
-        boolean hasOurVirtualDisplayLeak = false;
-        boolean homeTopOnDisp0 = false;
-        boolean seenTopOnDisp0 = false;
-        ArrayList<Integer> leakedTaskIds = new ArrayList<>();
-        ArrayList<Integer> dupDisp0TaskIds = new ArrayList<>();
-
-        try {
-            List<?> running = invokeTaskQuery("getTasks");
-            if (running != null) {
-                for (Object t : running) {
-                    if (t == null) continue;
-                    String pkg = extractTaskPkg(t);
-                    int did = readIntField(t, "displayId", -1);
-                    if (did == 0 && !seenTopOnDisp0) {
-                        seenTopOnDisp0 = true;
-                        homeTopOnDisp0 = "com.miui.home".equals(pkg);
-                    }
-                    if (!"com.miui.home".equals(pkg)) continue;
-                    int tid = readIntField(t, "taskId", readIntField(t, "id", -1));
-                    boolean isOurVd = (sVdId > 0 && did == sVdId) || (sSideVdId > 0 && did == sSideVdId);
-                    if (isOurVd || (checkCreatedDisplayConfig && did > 0 && (sExtId <= 0 || did != sExtId))) {
-                        hasOurVirtualDisplayLeak = true;
-                        if (tid > 0) leakedTaskIds.add(tid);
-                    } else if (did == 0) {
-                        Object top = readObjField(t, "topActivity");
-                        Object base = readObjField(t, "baseActivity");
-                        String topCls = (top instanceof ComponentName) ? ((ComponentName) top).getClassName() : "";
-                        String baseCls = (base instanceof ComponentName) ? ((ComponentName) base).getClassName() : "";
-                        boolean isLauncherTask = topCls.contains("Launcher") || baseCls.contains("Launcher")
-                                || (topCls.isEmpty() && baseCls.isEmpty());
-                        if (isLauncherTask) {
-                            disp0Count++;
-                            if (disp0Count > 1 && tid > 0) dupDisp0TaskIds.add(tid);
-                        }
-                    }
-                }
-            }
-        } catch (Throwable ignored) {}
-
-        boolean staleCreatedConfig = false;
-        if (checkCreatedDisplayConfig && !hasOurVirtualDisplayLeak && dupDisp0TaskIds.isEmpty()) {
-            staleCreatedConfig = hasStaleMiuiHomeCreatedConfig();
-        }
-
-        if (!hasOurVirtualDisplayLeak && dupDisp0TaskIds.isEmpty() && !staleCreatedConfig) {
-            sHomeSanitizeIntervalMs = 15000L;
-            return;
-        }
-
-        sLastHomeSanitizeMs = now;
-        sHomeSanitizeIntervalMs = Math.min(60000L, sHomeSanitizeIntervalMs * 2L);
-        System.out.println("EXTBRIDGE_SANITIZE_MIUI_HOME leaked=" + hasOurVirtualDisplayLeak
-                + " dup0=" + dupDisp0TaskIds.size()
-                + " staleCfg=" + staleCreatedConfig
-                + " homeTop0=" + homeTopOnDisp0);
-
-        for (int tid : leakedTaskIds) {
-            removeTaskRaw(tid);
-        }
-        for (int tid : dupDisp0TaskIds) {
-            removeTaskRaw(tid);
-        }
-
-        runCmdOut("am", "force-stop", "com.miui.home");
-        if (homeTopOnDisp0) {
-            runCmdOut("am", "start",
-                    "-a", "android.intent.action.MAIN",
-                    "-c", "android.intent.category.HOME",
-                    "--display", "0");
-        }
-    }
-
-    private static boolean hasStaleMiuiHomeCreatedConfig() {
-        try {
-            String dump = runCmdOut("dumpsys", "activity", "com.miui.home");
-            if (dump == null || dump.isEmpty()) return false;
-            int from = 0;
-            while (true) {
-                int cIdx = dump.indexOf("created_config:", from);
-                if (cIdx < 0) break;
-                int endIdx = dump.indexOf("override_config:", cIdx);
-                String seg = (endIdx > cIdx)
-                        ? dump.substring(cIdx, endIdx)
-                        : dump.substring(cIdx, Math.min(dump.length(), cIdx + 2048));
-                int mIdx = seg.indexOf("MiuiConfiguration");
-                if (mIdx >= 0) {
-                    int dIdx = seg.indexOf("displayId:", mIdx);
-                    if (dIdx >= 0) {
-                        int p = dIdx + "displayId:".length();
-                        while (p < seg.length() && seg.charAt(p) == ' ') p++;
-                        int q = p;
-                        while (q < seg.length() && Character.isDigit(seg.charAt(q))) q++;
-                        if (q > p) {
-                            int cfgDid = Integer.parseInt(seg.substring(p, q));
-                            if (cfgDid != 0 && (sExtId <= 0 || cfgDid != sExtId)) return true;
-                        }
-                    }
-                }
-                from = cIdx + 15;
-            }
-        } catch (Throwable ignored) {}
-        return false;
-    }
 
     private static String runCmdOut(String... cmd) {
         return com.extbridge.daemon.repo.manager.ShellCommandRunner.run(cmd);
@@ -2086,4 +1492,62 @@ public class SkyBridgeDaemon implements Runnable {
     private static void enqueuePushBinderToHelper(boolean force){PEER.enqueue(force);}
     private static void notifyHelperSync(){PEER.notifySync();}
     private static void notifyMirrorEdgeCapture(boolean enter,float x,float y){PEER.notifyEdge(enter,x,y);}
+
+    private static final com.extbridge.daemon.service.TaskActionService TASK_ACTIONS=
+        com.extbridge.daemon.app.TaskActionGraph.create(new com.extbridge.daemon.repo.TaskActionRuntimeRepository(){
+            public int desktopId(){return sVdId;}public int sideId(){return sSideVdId;}public int externalId(){return sExtId;}
+            public int mirrorMode(){return sMirrorMode;}public int inputMode(){return INPUT_ROUTING.mode();}
+            public boolean suspended(){return legacySuspended;}public boolean schedulerAvailable(){return sHandler!=null;}
+            public boolean fullscreenPolicy(){return sFullscreenPolicy==1;}public long uptime(){return SystemClock.uptimeMillis();}
+            public boolean allowedLaunch(String pkg,String cls){return TASK_AUTHORITY.allowedLaunch(pkg,cls);}
+            public boolean allowedTask(int id,String pkg,boolean protect){return TASK_AUTHORITY.allowedTask(id,pkg,protect);}
+            public int findTask(String pkg){return TASK_AUTHORITY.findTaskId(pkg);}public int launcherTask(){return SPLIT.launcherTask();}
+            public int mode(String pkg){return APP_COMPAT.mode(pkg);}public int windowMode(int id){return TASK_WINDOW.mode(id);}
+            public void applyCompat(String pkg,int mode,boolean force){APP_COMPAT.apply(pkg,mode,force);}
+            public void clearDeprecatedFreeform(String pkg){APP_COMPAT.clearFreeform(pkg);}
+            public boolean splitActive(){return SPLIT.active();}public com.extbridge.daemon.model.SplitDesktopState splitState(){return SPLIT.state();}
+            public long lastSplitAction(){return SPLIT.lastAction();}
+            public int routeLaunch(String pkg,String cls,boolean launcher){return SPLIT.routeLaunch(pkg,cls,launcher);}
+            public boolean routeSwitch(int id,String pkg){return SPLIT.routeSwitch(id,pkg);}
+            public void exitSplit(boolean focus){SPLIT.exit(focus);}public void detachSplit(String pkg,int id){SPLIT.detach(pkg,id);}
+            public void fullscreen(int id,boolean sync){detachFreeformAndEnsureFullscreen(id,sync);}
+            public boolean removeRaw(int id){return TASK_WINDOW.remove(id);}
+            public void postLease(Runnable r,long delay){postForLease(r,delay);}
+            public void postFocus(Runnable r,long delay){if(sHandler!=null)sHandler.postDelayed(r,delay);}
+            public void focus(int id){focusDisplayForKey(id);}public void reassertDisplay0(){reassertDisplay0FocusForMirrorCapture();}
+            public void notifyHelper(){notifyHelperSync();}public String shell(String... args){return runCmdOut(args);}
+        },()->sCtx,()->ANDROID_SERVICES.atm(),()->ANDROID_SERVICES.mStartActivity());
+    private static boolean isHelperTopOnDisplay0(){return TASK_ACTIONS.helperTopDisplay0();}
+    private static void rescueStrayTasksOnSideVd(int id){TASK_ACTIONS.rescue(id);}
+    private static boolean launchComponentOnVd(String pkg,String cls){return TASK_ACTIONS.launch(pkg,cls);}
+    private static ActivityOptions makeExtLaunchOptionsForMode(int id,int mode){return com.extbridge.daemon.repo.manager.AndroidTaskActionPlatform.options(id,mode);}
+    private static boolean switchToTaskOnVd(int id,String pkg){return TASK_ACTIONS.switchTask(id,pkg);}
+    private static int setTaskLiveWindowMode(int id,String pkg,int mode){return TASK_ACTIONS.liveMode(id,pkg,mode);}
+    private static boolean removeTaskById(int id){return TASK_ACTIONS.remove(id);}
+    private static boolean minimizeToExtHome(int id,String pkg){return TASK_ACTIONS.minimize(id,pkg);}
+    private static ArrayList<Integer> collectExtUserTaskIds(int id){return TASK_ACTIONS.collect(id);}
+    private static void enforceRunningExtTasksFullscreen(boolean apply){TASK_ACTIONS.enforce(apply);}
+    private static void sanitizeSystemHomeTasks(boolean startup){TASK_ACTIONS.sanitize(startup);}
+    private static void scheduleHomeSanitize(){
+        long gen=resourceGeneration;
+        sBgIoExec.execute(()->{synchronized(sDisplayLock){if(gen==resourceGeneration&&!legacySuspended&&sExtId>0)sanitizeSystemHomeTasks(false);}});
+    }
+
+    private static final com.extbridge.daemon.repo.manager.AndroidInputFocusRepository INPUT_FOCUS=
+        new com.extbridge.daemon.repo.manager.AndroidInputFocusRepository(()->ANDROID_SERVICES.atm(),()->ANDROID_SERVICES.wm(),()->ANDROID_SERVICES.mFocusTopTask(),()->ANDROID_SERVICES.mMoveDisplayToTop());
+    private static final com.extbridge.daemon.repo.manager.AndroidKeyboardEvents KEY_EVENTS=
+        new com.extbridge.daemon.repo.manager.AndroidKeyboardEvents(INPUT_EVENTS);
+    private static final com.extbridge.daemon.service.KeyboardService KEYBOARD=
+        com.extbridge.daemon.app.KeyboardGraph.create(new com.extbridge.daemon.repo.KeyboardRuntimeRepository(){
+            public boolean validExternal(){return sExtId>0&&legacyProjectionAccepted&&!legacySuspended&&findExternalDisplay()!=null;}
+            public boolean injectionAvailable(){return ANDROID_SERVICES.iIm()!=null&&ANDROID_SERVICES.mInjectInput()!=null;}
+            public int mirrorMode(){return sMirrorMode;}public int desktopId(){return sVdId;}
+            public boolean helperTopDefault(){return TASK_ACTIONS.helperTopDisplay0();}
+            public void focus(int id){INPUT_FOCUS.focus(id);}
+            public com.extbridge.daemon.model.InjectionOutcome keyPair(int id,int code,int meta){return KEY_EVENTS.keyPair(id,code,meta);}
+            public void ascii(int id,String text){KEY_EVENTS.ascii(id,text);}
+            public void backFallback(int id){runCmdOut("cmd","input","-d",String.valueOf(id),"keyevent","4");}
+        });
+    private static void focusDisplayForKey(int display){INPUT_FOCUS.focus(display);}
+    private static void reassertDisplay0FocusForMirrorCapture(){if(sMirrorMode==1&&POINTER.captured())INPUT_FOCUS.reassertDefault();}
 }
