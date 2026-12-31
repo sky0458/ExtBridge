@@ -112,3 +112,6 @@ python3 scripts/check-launcher-entry.py
 python3 scripts/check-main-console.py
 python3 scripts/check-sidebar-owner.py
 python3 scripts/check-desktop-transition-owner.py
+javac --release 11 -encoding UTF-8 -cp "$out" -d "$out" tests/SystemRuntimePolicyTest.java
+java -cp "$out" SystemRuntimePolicyTest
+python3 scripts/check-system-runtime.py

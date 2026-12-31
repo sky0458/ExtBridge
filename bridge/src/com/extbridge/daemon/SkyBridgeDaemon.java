@@ -259,16 +259,6 @@ public class SkyBridgeDaemon implements Runnable {
     private static volatile int sLastAppliedMirSideMode = -1;
     private static volatile long sLastMirD0SizeCheckMs = 0L;
     private static volatile DisplayManager.DisplayListener sMirrorDisplayListener;
-    private static volatile long sLastMirTelemetryMs = 0L;
-    private static volatile String sCachedAudioRoute = "平板外放";
-    private static volatile String sCachedAudioDetail = "";
-    private static volatile String sCachedMediaPkg = "";
-    private static volatile int sCachedMediaState = 0;
-    private static volatile String sCachedMediaTitle = "";
-    private static volatile String sCachedMediaSub = "";
-    private static volatile String sCachedCalendarText = "";
-    private static volatile String sCachedBattDetail = "";
-    private static volatile String sCachedWifiDetail = "";
     private static volatile int sFullscreenPolicy = 1; // 1=强制横屏大屏全屏策略, 0=兼容
     private static volatile boolean sHasUserConf = false;
     private static volatile boolean sSavedSysPrefs = false;
@@ -277,20 +267,11 @@ public class SkyBridgeDaemon implements Runnable {
     private static final HashMap<String, Integer> sCompatOverriddenModes = new HashMap<>();
     private static final HashMap<String, Integer> sAppModes = new HashMap<>(); // 0=default, 1=land_full, 2=port_compat (freeform disabled on DeX)
 
-    private static volatile long sLastSysCheckMs = 0L;
     private static volatile long sLastHomeCheckMs = 0L;
     private static volatile long sLastHomeSanitizeMs = 0L;
-    private static volatile String sCachedWifiSsid = "";
-    private static volatile String sCachedBtName = "";
     private static final String DIM_BACKUP_PATH = "/data/local/tmp/extbridge_sky0458_dim.bak";
-    private static final BrightnessService BRIGHTNESS = BrightnessGraph.create(DIM_BACKUP_PATH);
     private static final String CTL_SOCKET_NAME = "com.extbridge.daemon.sky0458.ctl";
     private static LocalServerSocket sCtlServerSocket;
-    private static volatile boolean sScreenDimmed = false;
-    private static int sSavedBrightMode = 0;
-    private static int sSavedBrightInt = 100;
-    private static float sSavedBrightFloat = -1f;
-    private static int sDimAppliedLevel=-1;
 
     private static boolean isTrustedDaemonServerUid(int uid) {
         return com.extbridge.common.service.PeerTrustService.systemOrShell(uid);
@@ -1616,7 +1597,7 @@ public class SkyBridgeDaemon implements Runnable {
                 public void unregisterMirrorListener(){unregisterMirrorDisplayListener();}
                 public boolean externalUnplugged(){return findExternalDisplay()==null;}
                 public void clearSideAttempt(){sSideVdAttempted=false;}
-                public boolean brightnessRestorePending(){return sScreenDimmed||BRIGHTNESS.exists();}
+                public boolean brightnessRestorePending(){return SCREEN_DIM.restorePending();}
                 public void restoreBrightness(){setMainScreenDim(0);}
                 public boolean oldGestureTargetValid(){
                     return sMirrorMode == 1
@@ -3182,8 +3163,6 @@ public class SkyBridgeDaemon implements Runnable {
         startHelperService();
     }
 
-
-
     private static Context fixShellContext(Context base){return com.extbridge.daemon.repo.manager.AndroidHelperTransport.fixShellContext(base);}
 
     private static void startHelperService(){HELPER_TRANSPORT.startHelperService();}
@@ -4546,174 +4525,11 @@ public class SkyBridgeDaemon implements Runnable {
         return com.extbridge.daemon.repo.manager.ShellCommandRunner.run(cmd);
     }
 
-    private static void refreshSysStringsIfNeeded(boolean wifiOn, boolean btOn) {
-        long now = SystemClock.uptimeMillis();
-        if (now - sLastSysCheckMs < 2500L) return;
-        sLastSysCheckMs = now;
-
-        String ssid = "";
-        if (wifiOn) {
-            try {
-                String ws = runCmdOut("cmd", "wifi", "status");
-                int idx = ws.indexOf("Wifi is connected to \"");
-                if (idx >= 0) {
-                    int s = idx + "Wifi is connected to \"".length();
-                    int e = ws.indexOf('"', s);
-                    if (e > s) ssid = ws.substring(s, e);
-                }
-            } catch (Throwable ignored) {}
-        }
-        sCachedWifiSsid = ssid;
-
-        String btDev = "";
-        if (btOn) {
-            try {
-                String bs = runCmdOut("dumpsys", "bluetooth_manager");
-                String[] lines = bs.split("\n");
-                for (String ln : lines) {
-                    String t = ln.trim();
-                    if (t.contains("mActiveDevice:") && !t.endsWith("null")) {
-                        int sp = t.indexOf('(');
-                        int ep = t.indexOf(')', sp + 1);
-                        if (sp >= 0 && ep > sp) { btDev = t.substring(sp + 1, ep).trim(); break; }
-                    }
-                    if (t.startsWith("Connected:") || t.contains("state=CONNECTED")) {
-                        int idx = t.indexOf("name=");
-                        if (idx >= 0) {
-                            int end = t.indexOf(',', idx);
-                            btDev = (end > idx ? t.substring(idx + 5, end) : t.substring(idx + 5)).trim();
-                            break;
-                        }
-                    }
-                }
-            } catch (Throwable ignored) {}
-        }
-        sCachedBtName = btDev;
-    }
-
-    private static com.extbridge.daemon.model.LegacySystemStatus readLegacySystemStatus() {
-        boolean wifiOn = false;
-        boolean btOn = false;
-        boolean airplaneOn = false;
-        boolean powerSaveOn = false;
-        try {
-            WifiManager wm = (WifiManager) sCtx.getSystemService(Context.WIFI_SERVICE);
-            if (wm != null) wifiOn = wm.isWifiEnabled();
-        } catch (Throwable ignored) {}
-        try {
-            BluetoothAdapter ba = BluetoothAdapter.getDefaultAdapter();
-            if (ba != null) btOn = ba.isEnabled();
-        } catch (Throwable ignored) {}
-        try {
-            airplaneOn = Settings.Global.getInt(sCtx.getContentResolver(), Settings.Global.AIRPLANE_MODE_ON, 0) == 1;
-        } catch (Throwable ignored) {}
-        try {
-            PowerManager pm = (PowerManager) sCtx.getSystemService(Context.POWER_SERVICE);
-            if (pm != null) powerSaveOn = pm.isPowerSaveMode();
-        } catch (Throwable ignored) {}
-
-        refreshSysStringsIfNeeded(wifiOn, btOn);
-        com.extbridge.daemon.model.LegacySystemStatus st=new com.extbridge.daemon.model.LegacySystemStatus();
-        st.wifi=wifiOn ? 1 : 0;
-        st.ssid=sCachedWifiSsid;
-        st.bluetooth=btOn ? 1 : 0;
-        st.bluetoothName=sCachedBtName;
-        st.airplane=airplaneOn ? 1 : 0;
-        st.powerSave=powerSaveOn ? 1 : 0;
-        st.screenDimmed=sScreenDimmed ? 1 : 0;
-        return st;
-    }
-
-    private static final Object sScreenDimLock = new Object();
-
-    private static boolean writeDimBackupAtomic(int mode,int brightInt,float brightFloat) {
-        return BRIGHTNESS.write(new BrightnessRecord(mode,brightInt,brightFloat));
-    }
-
-    private static void restoreOrphanScreenDimBackup() {
-        synchronized(sScreenDimLock) {
-            if(!BRIGHTNESS.exists())return;
-            BrightnessRecord saved=BRIGHTNESS.read();
-            sSavedBrightMode=saved.mode; sSavedBrightInt=saved.level; sSavedBrightFloat=saved.fraction;sDimAppliedLevel=saved.appliedLevel;
-            sScreenDimmed=true;
-            setMainScreenDim(0);
-        }
-    }
-
-    private static int readCurrentBrightnessSetting() {
-        int value=-1;
-        try {
-            if(sCtx!=null)value=Settings.System.getInt(sCtx.getContentResolver(),Settings.System.SCREEN_BRIGHTNESS,-1);
-        } catch(Throwable ignored) {}
-        if(value<=1) {
-            String raw=runCmdOut("settings","get","system","screen_brightness");
-            try {if(raw!=null)value=Integer.parseInt(raw.trim());} catch(RuntimeException ignored){}
-        }
-        return value;
-    }
-
-    private static boolean setMainScreenDim(int arg) {
-        synchronized (sScreenDimLock) {
-            try {
-                boolean wantDim = (arg < 0) ? !sScreenDimmed : (arg == 1);
-                if (!wantDim && !sScreenDimmed && !BRIGHTNESS.exists()) {
-                    return true;
-                }
-                if (wantDim) {
-                    if (legacySuspended || !legacyProjectionAccepted || sExtId<=0 || findExternalDisplay()==null) return false;
-                    float minFloat = 0.00171f;
-                    float curFloatFromBi = -1f;
-                    try {
-                        if (sDm != null) {
-                            Display d0 = sDm.getDisplay(0);
-                            if (d0 != null) {
-                                Object bi = Display.class.getMethod("getBrightnessInfo").invoke(d0);
-                                if (bi != null) {
-                                    float bm = bi.getClass().getField("brightnessMinimum").getFloat(bi);
-                                    if (bm > 0f && bm <= 0.1f) minFloat = bm;
-                                    float cb = bi.getClass().getField("brightness").getFloat(bi);
-                                    if (cb > 0f && cb <= 1f) curFloatFromBi = cb;
-                                }
-                            }
-                        }
-                    } catch (Throwable ignored) {}
-
-                    if (!sScreenDimmed) {
-                        sSavedBrightMode = 0;
-                        sSavedBrightInt = 1024;
-                        sSavedBrightFloat = curFloatFromBi;
-                        try {
-                            sSavedBrightMode = Settings.System.getInt(sCtx.getContentResolver(), Settings.System.SCREEN_BRIGHTNESS_MODE, 0);
-                            sSavedBrightInt = Settings.System.getInt(sCtx.getContentResolver(), Settings.System.SCREEN_BRIGHTNESS, 1024);
-                        } catch (Throwable ignored) {
-                            String cur = runCmdOut("sh", "-c",
-                                    "printf '%s|%s' \"$(settings get system screen_brightness_mode)\" "
-                                    + "\"$(settings get system screen_brightness)\"");
-                            if (cur != null) {
-                                String[] parts = cur.trim().split("\\|");
-                                if (parts.length >= 1) {
-                                    try { sSavedBrightMode = Integer.parseInt(parts[0].trim()); } catch (Throwable ignored2) {}
-                                }
-                                if (parts.length >= 2) {
-                                    try { sSavedBrightInt = Integer.parseInt(parts[1].trim()); } catch (Throwable ignored2) {}
-                                }
-                            }
-                        }
-                        if (!writeDimBackupAtomic(sSavedBrightMode, sSavedBrightInt, sSavedBrightFloat)) {
-                            System.err.println("EXTBRIDGE_SCREEN_DIM_ABORT backup write failed");
-                            return false;
-                        }
-                    }
-
-                    runCmdOut("sh", "-c",
-                            "settings put system screen_brightness_mode 0; "
-                            + "settings put system screen_brightness 1; "
-                            + "cmd display set-brightness " + String.format(java.util.Locale.US, "%.6f", minFloat) + " 2>/dev/null || true");
-                    sScreenDimmed = true;
-                    sDimAppliedLevel=readCurrentBrightnessSetting();
-                    // First journal is durable before dim; optional fourth column records actual applied setting.
-                    // A failed second write leaves the original journal usable for emergency restore.
-                    BRIGHTNESS.write(new BrightnessRecord(sSavedBrightMode,sSavedBrightInt,sSavedBrightFloat,sDimAppliedLevel));
+    private static final com.extbridge.daemon.service.ScreenDimService SCREEN_DIM=
+        com.extbridge.daemon.app.ScreenDimGraph.create(DIM_BACKUP_PATH,()->sCtx,()->sDm,
+            ()->!legacySuspended&&legacyProjectionAccepted&&sExtId>0&&findExternalDisplay()!=null,
+            SkyBridgeDaemon::restoreDimFocus,SkyBridgeDaemon::runCmdOut);
+    private static void restoreDimFocus(){
                     if (sMirrorMode == 0 && sVdId > 0 && sInputToExt != 0) {
                         final int targetVd = sVdId;
                         if (sHandler != null) {
@@ -4726,343 +4542,18 @@ public class SkyBridgeDaemon implements Runnable {
                             focusDisplayForKey(targetVd);
                         }
                     }
-                    System.out.println("EXTBRIDGE_SCREEN_DIM=1 min=" + minFloat + " savedMode=" + sSavedBrightMode + " savedInt=" + sSavedBrightInt + " savedFloat=" + sSavedBrightFloat);
-                    return true;
-                } else {
-                    int current=readCurrentBrightnessSetting();
-                    if (BrightnessDomain.externalVisibleChange(current,sDimAppliedLevel)) {
-                        // User/system already restored visibility. Do not overwrite a later change.
-                        sScreenDimmed=false;
-                        BRIGHTNESS.clearAfterVisible(current);
-                        return true;
-                    }
-                    BrightnessRecord saved=new BrightnessRecord(sSavedBrightMode,sSavedBrightInt,sSavedBrightFloat);
-                    int restoreInt=BrightnessDomain.restoreLevel(saved);
-                    int restoreMode=BrightnessDomain.restoreMode(saved);
-                    try {
-                        if (sCtx != null) {
-                            Settings.System.putInt(sCtx.getContentResolver(), Settings.System.SCREEN_BRIGHTNESS, restoreInt);
-                            Settings.System.putInt(sCtx.getContentResolver(), Settings.System.SCREEN_BRIGHTNESS_MODE, restoreMode);
-                        }
-                    } catch (Throwable ignored) {}
-                    String floatCmd = (Float.isFinite(sSavedBrightFloat) && sSavedBrightFloat > 0.002f && sSavedBrightFloat <= 1f)
-                            ? ("cmd display set-brightness " + String.format(java.util.Locale.US, "%.6f", sSavedBrightFloat) + " 2>/dev/null || true; ")
-                            : "";
-                    runCmdOut("sh", "-c",
-                            "settings put system screen_brightness " + restoreInt + "; "
-                            + floatCmd
-                            + "settings put system screen_brightness_mode " + restoreMode);
-                    int verifyInt=readCurrentBrightnessSetting();
-                    sScreenDimmed = false;
-                    if (verifyInt > 1) {
-                        BRIGHTNESS.clearAfterVisible(verifyInt);
-                    } else {
-                        System.err.println("EXTBRIDGE_SCREEN_DIM_RESTORE_UNVERIFIED keeping backup verifyInt=" + verifyInt);
-                    }
-                    System.out.println("EXTBRIDGE_SCREEN_DIM=0 restoreInt=" + restoreInt + " verifyInt=" + verifyInt + " restoreFloat=" + sSavedBrightFloat + " mode=" + restoreMode);
-                    return verifyInt > 1;
-                }
-            } catch (Throwable t) {
-                System.out.println("EXTBRIDGE_SCREEN_DIM_ERR=" + t);
-                return false;
-            }
-        }
+
     }
+    private static void restoreOrphanScreenDimBackup(){SCREEN_DIM.restoreOrphan();}
+    private static boolean setMainScreenDim(int arg){return SCREEN_DIM.set(arg);}
 
-    private static boolean isAllowedSettingsAction(String action) {
-        if (action == null || action.isEmpty()) return false;
-        switch (action) {
-            case Settings.ACTION_SETTINGS:
-            case Settings.ACTION_WIFI_SETTINGS:
-            case Settings.ACTION_BLUETOOTH_SETTINGS:
-            case Settings.ACTION_DISPLAY_SETTINGS:
-            case Settings.ACTION_SOUND_SETTINGS:
-            case Settings.ACTION_AIRPLANE_MODE_SETTINGS:
-            case Settings.ACTION_BATTERY_SAVER_SETTINGS:
-            case Settings.ACTION_CAST_SETTINGS:
-            case Settings.ACTION_ACCESSIBILITY_SETTINGS:
-            case Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS:
-            case Settings.ACTION_MANAGE_OVERLAY_PERMISSION:
-            case Settings.ACTION_APPLICATION_DETAILS_SETTINGS:
-            case Settings.ACTION_WIRELESS_SETTINGS:
-                return true;
-            default:
-                return false;
-        }
-    }
-
-    private static boolean execSysAction(int act, int arg, String str) {
-        sLastSysCheckMs = 0L;
-        try {
-            if (act == 6) { // Main screen minimum brightness / blackout toggle
-                return setMainScreenDim(arg);
-            } else if (act == 1) { // Wi-Fi toggle
-                WifiManager wm = (WifiManager) sCtx.getSystemService(Context.WIFI_SERVICE);
-                boolean target = (arg < 0) ? (wm == null || !wm.isWifiEnabled()) : (arg == 1);
-                runCmdOut("cmd", "wifi", "set-wifi-enabled", target ? "enabled" : "disabled");
-                return true;
-            } else if (act == 2) { // Bluetooth toggle
-                BluetoothAdapter ba = BluetoothAdapter.getDefaultAdapter();
-                boolean target = (arg < 0) ? (ba == null || !ba.isEnabled()) : (arg == 1);
-                runCmdOut("cmd", "bluetooth_manager", target ? "enable" : "disable");
-                return true;
-            } else if (act == 3) { // Airplane toggle
-                boolean cur = Settings.Global.getInt(sCtx.getContentResolver(), Settings.Global.AIRPLANE_MODE_ON, 0) == 1;
-                boolean target = (arg < 0) ? !cur : (arg == 1);
-                runCmdOut("cmd", "connectivity", "airplane-mode", target ? "enable" : "disable");
-                return true;
-            } else if (act == 4) { // Power saver toggle
-                PowerManager pm = (PowerManager) sCtx.getSystemService(Context.POWER_SERVICE);
-                boolean target = (arg < 0) ? (pm == null || !pm.isPowerSaveMode()) : (arg == 1);
-                boolean done = false;
-                if (pm != null) {
-                    try {
-                        Object res = PowerManager.class.getMethod("setPowerSaveModeEnabled", boolean.class).invoke(pm, target);
-                        done = !(res instanceof Boolean) || (Boolean) res;
-                    } catch (Throwable ignored) {}
-                }
-                if (!done) {
-                    Settings.Global.putInt(sCtx.getContentResolver(), "low_power", target ? 1 : 0);
-                }
-                return true;
-            } else if (act == 5 && isAllowedSettingsAction(str)) { // Open allowlisted Settings action on Display 0 or sVdId
-                Intent i = new Intent(str);
-                i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                int targetDid = (arg == 0) ? 0 : (sVdId > 0 ? sVdId : 0);
-                ActivityOptions opts = ActivityOptions.makeBasic();
-                opts.setLaunchDisplayId(targetDid);
-                sMStartActivity.invoke(sAtm, null, "com.android.shell", null, i, null, null, null, 0, 0, null, opts.toBundle());
-                return true;
-            }
-        } catch (Throwable ignored) {}
-        return false;
-    }
-
-    private static boolean grantAppWidgetBind() {
-        if (getVerifiedHelperUid() <= 0) return false;
-        try {
-            Class<?> sm = Class.forName("android.os.ServiceManager");
-            IBinder awB = (IBinder) sm.getMethod("getService", String.class).invoke(null, "appwidget");
-            if (awB == null) return false;
-            Class<?> iawStub = Class.forName("com.android.internal.appwidget.IAppWidgetService$Stub");
-            Object aw = iawStub.getMethod("asInterface", IBinder.class).invoke(null, awB);
-            if (aw == null) return false;
-            aw.getClass().getMethod("setBindAppWidgetPermission", String.class, int.class, boolean.class)
-                    .invoke(aw, "com.extbridge.helper.sky0458", 0, true);
-            Object has = aw.getClass().getMethod("hasBindAppWidgetPermission", String.class, int.class)
-                    .invoke(aw, "com.extbridge.helper.sky0458", 0);
-            return (has instanceof Boolean) && (Boolean) has;
-        } catch (Throwable ignored) {
-            return false;
-        }
-    }
-
-    private static void refreshMirrorTelemetryIfNeeded() {
-        long now = SystemClock.uptimeMillis();
-        if (now - sLastMirTelemetryMs < 1800L) return;
-        sLastMirTelemetryMs = now;
-
-        // 1. Audio output route + volume detail
-        String route = "平板外放";
-        String audioDet = "";
-        try {
-            AudioManager am = (AudioManager) sCtx.getSystemService(Context.AUDIO_SERVICE);
-            int curVol = am != null ? am.getStreamVolume(AudioManager.STREAM_MUSIC) : 0;
-            int maxVol = am != null ? Math.max(1, am.getStreamMaxVolume(AudioManager.STREAM_MUSIC)) : 15;
-            boolean muted = am != null && (curVol == 0 || am.isStreamMute(AudioManager.STREAM_MUSIC));
-
-            String audioDump = runCmdOut("sh", "-c", "dumpsys audio 2>/dev/null | grep -A 8 'STREAM_MUSIC:' | grep 'Devices:' | head -n 1");
-            String devStr = audioDump != null ? audioDump.trim().toLowerCase() : "";
-            String btName = sCachedBtName != null ? sCachedBtName : "";
-            if (devStr.contains("hdmi") || devStr.contains("aux_digital")) {
-                route = "HDMI / DP 外接音频";
-            } else if (devStr.contains("bt_a2dp") || devStr.contains("ble_headset") || devStr.contains("bt_sco")) {
-                route = btName.isEmpty() ? "蓝牙音频设备" : ("蓝牙 · " + btName);
-            } else if (devStr.contains("usb")) {
-                route = "USB-C 外置声卡";
-            } else if (devStr.contains("wired") || devStr.contains("headphone") || devStr.contains("headset")) {
-                route = "有线耳机";
-            } else if (devStr.contains("speaker") || am != null) {
-                // Double check connected AudioDeviceInfo if dumpsys line wasn't matched
-                boolean hasHdmi = false, hasBt = false, hasUsb = false, hasWired = false;
-                String extraDevName = "";
-                if (am != null) {
-                    AudioDeviceInfo[] outs = am.getDevices(AudioManager.GET_DEVICES_OUTPUTS);
-                    if (outs != null) {
-                        for (AudioDeviceInfo d : outs) {
-                            if (d == null) continue;
-                            int tp = d.getType();
-                            if (tp == AudioDeviceInfo.TYPE_HDMI || tp == AudioDeviceInfo.TYPE_HDMI_ARC || tp == 10 || tp == 11) {
-                                hasHdmi = true;
-                            } else if (tp == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP || tp == AudioDeviceInfo.TYPE_BLE_HEADSET || tp == AudioDeviceInfo.TYPE_BLE_SPEAKER) {
-                                hasBt = true;
-                                if (d.getProductName() != null) extraDevName = d.getProductName().toString();
-                            } else if (tp == AudioDeviceInfo.TYPE_USB_DEVICE || tp == AudioDeviceInfo.TYPE_USB_HEADSET || tp == AudioDeviceInfo.TYPE_USB_ACCESSORY) {
-                                hasUsb = true;
-                            } else if (tp == AudioDeviceInfo.TYPE_WIRED_HEADSET || tp == AudioDeviceInfo.TYPE_WIRED_HEADPHONES) {
-                                hasWired = true;
-                            }
-                        }
-                    }
-                }
-                if (devStr.isEmpty()) {
-                    if (hasBt) route = extraDevName.isEmpty() ? "蓝牙音频" : ("蓝牙 · " + extraDevName);
-                    else if (hasUsb) route = "USB 音频";
-                    else if (hasWired) route = "有线耳机";
-                    else if (hasHdmi) route = "HDMI 外接音频";
-                    else route = "平板扬声器";
-                } else {
-                    route = "平板扬声器";
-                }
-            }
-            audioDet = muted ? "静音 (0%)" : ("媒体音量 " + Math.round(curVol * 100f / maxVol) + "% (" + curVol + "/" + maxVol + ")");
-        } catch (Throwable ignored) {}
-        sCachedAudioRoute = route;
-        sCachedAudioDetail = audioDet;
-
-        // 2. Now-playing MediaSession via dumpsys media_session
-        String mPkg = "";
-        int mState = 0;
-        String mTitle = "";
-        String mSub = "";
-        try {
-            String ms = runCmdOut("dumpsys", "media_session");
-            if (ms != null) {
-                String curPkg = "";
-                int curState = 0;
-                String curDesc = "";
-                String bestPkg = "";
-                int bestScore = -1;
-                String bestTitle = "";
-                String bestSub = "";
-                int bestState = 0;
-
-                for (String ln : ms.split("\n")) {
-                    String t = ln.trim();
-                    if (t.startsWith("package=")) {
-                        curPkg = t.substring("package=".length()).trim();
-                        curState = 0;
-                        curDesc = "";
-                    } else if (t.contains("state=PLAYING")) {
-                        curState = 3;
-                    } else if (t.contains("state=PAUSED")) {
-                        curState = 2;
-                    } else if (t.contains("state=STOPPED")) {
-                        curState = 1;
-                    } else if (t.startsWith("metadata:") && t.contains("description=")) {
-                        int di = t.indexOf("description=");
-                        curDesc = t.substring(di + "description=".length()).trim();
-                        if (!curPkg.isEmpty() && !"com.android.server.telecom".equals(curPkg) && !curDesc.isEmpty() && !"null".equals(curDesc)) {
-                            int score = (curState == 3 ? 30 : (curState == 2 ? 20 : 10));
-                            if (score > bestScore) {
-                                bestScore = score;
-                                bestPkg = curPkg;
-                                bestState = curState;
-                                String[] segs = curDesc.split(",");
-                                bestTitle = segs.length > 0 ? segs[0].trim() : curDesc;
-                                if (segs.length > 1) {
-                                    String s1 = segs[1].trim();
-                                    bestSub = "null".equals(s1) ? "" : s1;
-                                } else {
-                                    bestSub = "";
-                                }
-                            }
-                        }
-                    }
-                }
-                if (bestScore >= 0) {
-                    mPkg = bestPkg;
-                    mState = bestState;
-                    mTitle = bestTitle;
-                    mSub = bestSub;
-                }
-            }
-        } catch (Throwable ignored) {}
-        sCachedMediaPkg = mPkg;
-        sCachedMediaState = mState;
-        sCachedMediaTitle = mTitle;
-        sCachedMediaSub = mSub;
-
-        // 3. Battery details via sticky ACTION_BATTERY_CHANGED intent (zero subprocess fork)
-        String bDet = "";
-        try {
-            Intent bat = (sCtx != null) ? sCtx.registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED)) : null;
-            if (bat != null) {
-                int plugged = bat.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0);
-                int temp10 = bat.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0);
-                int voltMv = bat.getIntExtra(BatteryManager.EXTRA_VOLTAGE, 0);
-                String src = ((plugged & BatteryManager.BATTERY_PLUGGED_AC) != 0) ? "AC快充"
-                        : (((plugged & BatteryManager.BATTERY_PLUGGED_USB) != 0) ? "USB供电"
-                        : (((plugged & BatteryManager.BATTERY_PLUGGED_WIRELESS) != 0) ? "无线充电" : "电池供电"));
-                if (temp10 > 0) src += String.format(Locale.US, " · %.1f℃", temp10 / 10f);
-                if (voltMv > 1000) src += String.format(Locale.US, " · %.2fV", voltMv / 1000f);
-                bDet = src;
-            }
-        } catch (Throwable ignored) {}
-        sCachedBattDetail = bDet;
-
-        // 4. Wi-Fi link speed / RSSI
-        String wDet = "";
-        try {
-            WifiManager wm = (WifiManager) sCtx.getSystemService(Context.WIFI_SERVICE);
-            if (wm != null && wm.isWifiEnabled()) {
-                android.net.wifi.WifiInfo wi = wm.getConnectionInfo();
-                if (wi != null && wi.getLinkSpeed() > 0) {
-                    wDet = wi.getLinkSpeed() + " Mbps · " + wi.getRssi() + " dBm";
-                }
-            }
-        } catch (Throwable ignored) {}
-        sCachedWifiDetail = wDet;
-
-        // 5. Today's calendar instances via ContentResolver
-        String calText = "";
-        try {
-            java.util.Calendar calStart = java.util.Calendar.getInstance();
-            long nowEpoch = calStart.getTimeInMillis();
-            calStart.set(java.util.Calendar.HOUR_OF_DAY, 0);
-            calStart.set(java.util.Calendar.MINUTE, 0);
-            calStart.set(java.util.Calendar.SECOND, 0);
-            long dayStart = calStart.getTimeInMillis();
-            long dayEnd = dayStart + 48L * 3600L * 1000L; // Today + tomorrow
-            Uri uri = Uri.parse("content://com.android.calendar/instances/when/" + dayStart + "/" + dayEnd);
-            StringBuilder sb = new StringBuilder();
-            try (Cursor c = sCtx.getContentResolver().query(uri,
-                    new String[]{"title", "begin", "allDay"}, null, null, "begin ASC")) {
-                if (c != null) {
-                    java.text.SimpleDateFormat tf = new java.text.SimpleDateFormat("HH:mm", Locale.CHINA);
-                    java.text.SimpleDateFormat df = new java.text.SimpleDateFormat("MM/dd", Locale.CHINA);
-                    int shown = 0;
-                    while (c.moveToNext() && shown < 2) {
-                        String title = c.getString(0);
-                        long begin = c.getLong(1);
-                        int allDay = c.getInt(2);
-                        if (title == null || title.trim().isEmpty()) continue;
-                        if (begin < nowEpoch - 3600_000L && allDay == 0) continue;
-                        if (sb.length() > 0) sb.append("\n");
-                        String when = (allDay == 1) ? (df.format(new java.util.Date(begin)) + " 全天")
-                                : tf.format(new java.util.Date(begin));
-                        sb.append(when).append(" ").append(title.trim());
-                        shown++;
-                    }
-                }
-            }
-            calText = sb.toString();
-        } catch (Throwable ignored) {}
-        sCachedCalendarText = calText.isEmpty() ? "近两日暂无日历日程" : calText;
-    }
-
-    private static com.extbridge.daemon.model.LegacyTelemetryStatus readLegacyTelemetryStatus() {
-        refreshMirrorTelemetryIfNeeded();
-        com.extbridge.daemon.model.LegacyTelemetryStatus st=new com.extbridge.daemon.model.LegacyTelemetryStatus();
-        st.audioRoute=sCachedAudioRoute != null ? sCachedAudioRoute : "";
-        st.audioDetail=sCachedAudioDetail != null ? sCachedAudioDetail : "";
-        st.mediaPkg=sCachedMediaPkg != null ? sCachedMediaPkg : "";
-        st.mediaState=sCachedMediaState;
-        st.mediaTitle=sCachedMediaTitle != null ? sCachedMediaTitle : "";
-        st.mediaSubtitle=sCachedMediaSub != null ? sCachedMediaSub : "";
-        st.calendar=sCachedCalendarText != null ? sCachedCalendarText : "";
-        st.battery=sCachedBattDetail != null ? sCachedBattDetail : "";
-        st.wifi=sCachedWifiDetail != null ? sCachedWifiDetail : "";
-        return st;
-    }
+    private static final com.extbridge.daemon.service.SystemRuntimeService SYSTEM_RUNTIME=
+        com.extbridge.daemon.app.SystemRuntimeGraph.create(()->sCtx,()->sAtm,()->sMStartActivity,()->sVdId,
+            SkyBridgeDaemon::getVerifiedHelperUid,SCREEN_DIM::dimmed,SkyBridgeDaemon::setMainScreenDim,SkyBridgeDaemon::runCmdOut);
+    private static final com.extbridge.daemon.service.MirrorTelemetryService MIRROR_TELEMETRY=
+        com.extbridge.daemon.app.MirrorTelemetryGraph.create(()->sCtx,SYSTEM_RUNTIME::bluetoothName,SkyBridgeDaemon::runCmdOut);
+    private static com.extbridge.daemon.model.LegacySystemStatus readLegacySystemStatus(){return SYSTEM_RUNTIME.status();}
+    private static boolean execSysAction(int act,int arg,String str){return SYSTEM_RUNTIME.action(act,arg,str);}
+    private static boolean grantAppWidgetBind(){return SYSTEM_RUNTIME.grantWidget();}
+    private static com.extbridge.daemon.model.LegacyTelemetryStatus readLegacyTelemetryStatus(){return MIRROR_TELEMETRY.status();}
 }
