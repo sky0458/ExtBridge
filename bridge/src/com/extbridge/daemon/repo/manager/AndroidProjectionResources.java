@@ -1,6 +1,11 @@
 package com.extbridge.daemon.repo.manager;
 import android.graphics.SurfaceTexture;
 import android.hardware.display.VirtualDisplay;
+import android.hardware.display.DisplayManager;
+import android.os.Build;
+import java.lang.reflect.Constructor;
+import java.lang.reflect.Method;
+import java.util.function.Consumer;
 import android.view.Surface;
 import com.extbridge.common.repo.manager.VirtualDisplayResources;
 
@@ -149,5 +154,211 @@ public final class AndroidProjectionResources {
         } finally {
             AndroidSurfaceTransactions.closeSurfaceTx(tx);
         }
+    }
+
+
+    public boolean prepareDesktopSurface(Class<?> scCls,Class<?> bCls,int width,int height,float fps,Consumer<String> renderMode) throws Exception {
+        Object bRoot = bCls.getConstructor().newInstance();
+        bCls.getMethod("setName", String.class).invoke(bRoot, "ExtRoot");
+        bCls.getMethod("setContainerLayer").invoke(bRoot);
+        bCls.getMethod("setHidden", boolean.class).invoke(bRoot, false);
+        setRootSc(bCls.getMethod("build").invoke(bRoot));
+
+        Object bBg = bCls.getConstructor().newInstance();
+        bCls.getMethod("setName", String.class).invoke(bBg, "ExtBg");
+        bCls.getMethod("setColorLayer").invoke(bBg);
+        bCls.getMethod("setParent", scCls).invoke(bBg, getRootSc());
+        bCls.getMethod("setHidden", boolean.class).invoke(bBg, false);
+        setBgSc(bCls.getMethod("build").invoke(bBg));
+
+        Object bScale = bCls.getConstructor().newInstance();
+        bCls.getMethod("setName", String.class).invoke(bScale, "ExtScale");
+        bCls.getMethod("setContainerLayer").invoke(bScale);
+        bCls.getMethod("setParent", scCls).invoke(bScale, getRootSc());
+        bCls.getMethod("setHidden", boolean.class).invoke(bScale, false);
+        setScaleSc(bCls.getMethod("build").invoke(bScale));
+
+        boolean bbqOk = false;
+        try {
+            Object bMir = bCls.getConstructor().newInstance();
+            bCls.getMethod("setName", String.class).invoke(bMir, "ExtDisplay");
+            bCls.getMethod("setBLASTLayer").invoke(bMir);
+            bCls.getMethod("setParent", scCls).invoke(bMir, getScaleSc());
+            bCls.getMethod("setHidden", boolean.class).invoke(bMir, false);
+            setMirrorSc(bCls.getMethod("build").invoke(bMir));
+
+            Class<?> bbqCls = Class.forName("android.graphics.BLASTBufferQueue");
+            Constructor<?> bbqCtor = bbqCls.getConstructor(String.class, boolean.class);
+            setBbq(bbqCtor.newInstance("ExtBBQ", true));
+            bbqCls.getMethod("update", scCls, int.class, int.class, int.class).invoke(getBbq(), getMirrorSc(), width, height, 1);
+            setSurf((Surface) bbqCls.getMethod("createSurface").invoke(getBbq()));
+            bbqOk = (getSurf() != null);
+            renderMode.accept("BBQ");
+        } catch (Throwable t) {
+            t.printStackTrace();
+            if (getMirrorSc() != null) {
+                try {
+                    Object txErr = AndroidSurfaceTransactions.newSurfaceTx();
+                    try { AndroidSurfaceTransactions.remove(txErr, getMirrorSc()); AndroidSurfaceTransactions.apply(txErr); } finally { AndroidSurfaceTransactions.closeSurfaceTx(txErr); }
+                    AndroidSurfaceTransactions.release(getMirrorSc());
+                } catch (Throwable ignored) {}
+                setMirrorSc(null);
+            }
+            renderMode.accept("MIRROR");
+        }
+
+        if (!bbqOk) {
+            setSt(new SurfaceTexture(0));
+            getSt().setDefaultBufferSize(width, height);
+            setSurf(new Surface(getSt()));
+        }
+
+        if (getSurf() != null && Build.VERSION.SDK_INT >= 30) {
+            try {
+                getSurf().setFrameRate(fps, Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE);
+            } catch (Throwable ignored) {}
+        }
+        return bbqOk;
+    }
+
+    public void createDesktopDisplay(DisplayManager dm,int width,int height,int dpi,float fps,int vdFlags) throws Exception {
+        // Build VirtualDisplayConfig
+        Class<?> vdcBCls = Class.forName("android.hardware.display.VirtualDisplayConfig$Builder");
+        Object vdcB = vdcBCls.getConstructor(String.class, int.class, int.class, int.class)
+                .newInstance("ExtBridgeSky0458-Desktop", width, height, dpi);
+        vdcBCls.getMethod("setFlags", int.class).invoke(vdcB, vdFlags);
+        try { vdcBCls.getMethod("setHomeSupported", boolean.class).invoke(vdcB, false); } catch (Throwable ignored) {}
+        try { vdcBCls.getMethod("setDisplayImePolicy", int.class).invoke(vdcB, 0); } catch (Throwable ignored) {}
+        try { vdcBCls.getMethod("setRequestedRefreshRate", float.class).invoke(vdcB, fps); } catch (Throwable ignored) {}
+        vdcBCls.getMethod("setSurface", Surface.class).invoke(vdcB, getSurf());
+        Object vdc = vdcBCls.getMethod("build").invoke(vdcB);
+
+        setVd(virtuals.create(()->(VirtualDisplay) DisplayManager.class
+                .getMethod("createVirtualDisplay",Class.forName("android.hardware.display.VirtualDisplayConfig"))
+                .invoke(dm,vdc)));
+    }
+
+    public void prepareMirrorLayers(Class<?> scCls,Class<?> bCls,Object mir0) throws Exception {
+        Object bRoot = bCls.getConstructor().newInstance();
+        bCls.getMethod("setName", String.class).invoke(bRoot, "ExtRoot");
+        bCls.getMethod("setContainerLayer").invoke(bRoot);
+        bCls.getMethod("setHidden", boolean.class).invoke(bRoot, false);
+        setRootSc(bCls.getMethod("build").invoke(bRoot));
+
+        Object bBg = bCls.getConstructor().newInstance();
+        bCls.getMethod("setName", String.class).invoke(bBg, "ExtBg");
+        bCls.getMethod("setColorLayer").invoke(bBg);
+        bCls.getMethod("setParent", scCls).invoke(bBg, getRootSc());
+        bCls.getMethod("setHidden", boolean.class).invoke(bBg, false);
+        setBgSc(bCls.getMethod("build").invoke(bBg));
+
+        Object bMirWrap = bCls.getConstructor().newInstance();
+        bCls.getMethod("setName", String.class).invoke(bMirWrap, "ExtMir0Clip");
+        bCls.getMethod("setContainerLayer").invoke(bMirWrap);
+        bCls.getMethod("setParent", scCls).invoke(bMirWrap, getRootSc());
+        bCls.getMethod("setHidden", boolean.class).invoke(bMirWrap, false);
+        setMir0WrapSc(bCls.getMethod("build").invoke(bMirWrap));
+
+        Object bMirBg = bCls.getConstructor().newInstance();
+        bCls.getMethod("setName", String.class).invoke(bMirBg, "ExtMir0Bg");
+        bCls.getMethod("setColorLayer").invoke(bMirBg);
+        bCls.getMethod("setParent", scCls).invoke(bMirBg, getMir0WrapSc());
+        bCls.getMethod("setHidden", boolean.class).invoke(bMirBg, false);
+        setMir0BgSc(bCls.getMethod("build").invoke(bMirBg));
+
+        setMir0Sc(mir0);
+        Object txInit = AndroidSurfaceTransactions.newSurfaceTx();
+        try {
+            AndroidSurfaceTransactions.reparent(txInit, getMir0Sc(), getMir0WrapSc());
+            AndroidSurfaceTransactions.apply(txInit);
+        } finally {
+            AndroidSurfaceTransactions.closeSurfaceTx(txInit);
+        }
+    }
+
+    public void prepareSideSurface(Class<?> scCls,Class<?> bCls,int width,int height) throws Exception {
+        Object bSide = bCls.getConstructor().newInstance();
+        bCls.getMethod("setName", String.class).invoke(bSide, "ExtMirrorSide");
+        bCls.getMethod("setBLASTLayer").invoke(bSide);
+        bCls.getMethod("setParent", scCls).invoke(bSide, getRootSc());
+        bCls.getMethod("setHidden", boolean.class).invoke(bSide, false);
+        setSideMirSc(bCls.getMethod("build").invoke(bSide));
+
+        Class<?> bbqCls = Class.forName("android.graphics.BLASTBufferQueue");
+        setSideBbq(bbqCls.getConstructor(String.class, boolean.class).newInstance("ExtSideBBQ", true));
+        bbqCls.getMethod("update", scCls, int.class, int.class, int.class)
+                .invoke(getSideBbq(), getSideMirSc(), width, height, 1);
+        setSideSurf((Surface) bbqCls.getMethod("createSurface").invoke(getSideBbq()));
+    }
+
+    public int createSideDisplay(DisplayManager dm,int width,int height,int dpi,float fps) throws Exception {
+        Class<?> vdcBCls = Class.forName("android.hardware.display.VirtualDisplayConfig$Builder");
+        Method createVdM = DisplayManager.class.getMethod(
+                "createVirtualDisplay", Class.forName("android.hardware.display.VirtualDisplayConfig"));
+        // Prefer 0x1040B (with STEAL_TOP_FOCUS_DISABLED) then 0x40B (PUBLIC | PRESENTATION | OWN_CONTENT_ONLY | TRUSTED):
+        // TRUSTED (0x400) is required so AppWidget PendingIntents do not hit ATM SecurityException
+        // and so NavAssistService attaches ExtMirrorUnified at TYPE_ACCESSIBILITY_OVERLAY (layer 311000).
+        int[] candidateFlags = new int[]{0x1040B, 0x40B};
+        int chosenFlags = 0;
+        for (int vdFlags : candidateFlags) {
+            try {
+                Object vdcB = vdcBCls.getConstructor(String.class, int.class, int.class, int.class)
+                        .newInstance("ExtBridgeSky0458-Side", width, height, dpi);
+                vdcBCls.getMethod("setFlags", int.class).invoke(vdcB, vdFlags);
+                try { vdcBCls.getMethod("setHomeSupported", boolean.class).invoke(vdcB, false); } catch (Throwable ignored) {}
+                try { vdcBCls.getMethod("setRequestedRefreshRate", float.class).invoke(vdcB, fps); } catch (Throwable ignored) {}
+                vdcBCls.getMethod("setSurface", Surface.class).invoke(vdcB, getSideSurf());
+                Object vdc = vdcBCls.getMethod("build").invoke(vdcB);
+                setSideVd(virtuals.create(()->(VirtualDisplay)createVdM.invoke(dm,vdc)));
+                if (getSideVd() != null && getSideVd().getDisplay() != null) {
+                    chosenFlags = vdFlags;
+                    break;
+                }
+            } catch (Throwable ignored) {
+                setSideVd(null);
+            }
+        }
+        return chosenFlags;
+    }
+
+    public void releaseFailedSide(int id){
+        try { if (getSideVd() != null) { virtuals.release(getSideVd(),id); setSideVd(null); } } catch (Throwable ignored) {}
+        try { if (getSideBbq() != null) { getSideBbq().getClass().getMethod("destroy").invoke(getSideBbq()); setSideBbq(null); } } catch (Throwable ignored) {}
+        try { if (getSideSurf() != null) { getSideSurf().release(); setSideSurf(null); } } catch (Throwable ignored) {}
+        if (getSideMirSc() != null) {
+            try {
+                Object txC = AndroidSurfaceTransactions.newSurfaceTx();
+                try {
+                    AndroidSurfaceTransactions.remove(txC, getSideMirSc());
+                    AndroidSurfaceTransactions.apply(txC);
+                } finally {
+                    AndroidSurfaceTransactions.closeSurfaceTx(txC);
+                }
+                AndroidSurfaceTransactions.release(getSideMirSc());
+            } catch (Throwable ignored) {}
+            setSideMirSc(null);
+        }
+    }
+
+    public void prepareMirrorCursor(Class<?> scCls,Class<?> bCls) throws Exception {
+        Object bWrap = bCls.getConstructor().newInstance();
+        bCls.getMethod("setName", String.class).invoke(bWrap, "ExtMirCursorWrap");
+        bCls.getMethod("setContainerLayer").invoke(bWrap);
+        bCls.getMethod("setParent", scCls).invoke(bWrap, getRootSc());
+        bCls.getMethod("setHidden", boolean.class).invoke(bWrap, true);
+        setMirCursorWrapSc(bCls.getMethod("build").invoke(bWrap));
+
+        Object bCur = bCls.getConstructor().newInstance();
+        bCls.getMethod("setName", String.class).invoke(bCur, "ExtMirCursor");
+        bCls.getMethod("setBLASTLayer").invoke(bCur);
+        bCls.getMethod("setParent", scCls).invoke(bCur, getMirCursorWrapSc());
+        bCls.getMethod("setHidden", boolean.class).invoke(bCur, false);
+        setMirCursorSc(bCls.getMethod("build").invoke(bCur));
+
+        Class<?> bbqCls = Class.forName("android.graphics.BLASTBufferQueue");
+        setMirCursorBbq(bbqCls.getConstructor(String.class, boolean.class).newInstance("ExtMirCursorBBQ", true));
+        bbqCls.getMethod("update", scCls, int.class, int.class, int.class)
+                .invoke(getMirCursorBbq(), getMirCursorSc(), 48, 48, 1);
+        setMirCursorSurf((Surface) bbqCls.getMethod("createSurface").invoke(getMirCursorBbq()));
     }
 }

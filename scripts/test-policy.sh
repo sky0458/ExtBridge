@@ -68,3 +68,4 @@ python3 scripts/check-surface-transport.py
 python3 scripts/check-wallpaper-transport.py
 python3 scripts/check-projection-resource-owner.py
 python3 scripts/check-helper-view-owners.py
+python3 scripts/check-projection-create-owner.py
