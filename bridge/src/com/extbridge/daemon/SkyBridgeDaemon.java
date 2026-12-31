@@ -177,20 +177,9 @@ public class SkyBridgeDaemon implements Runnable {
     private static volatile float sVirtFps = 60.0f;
     private static volatile int sVirtRot = 0; // 0=0°, 1=90° CW, 2=180°, 3=270° CW
 
-    private static final Object sInputLock = new Object();
-    private static final Object sCursorLock = new Object();
     private static final int EDGE_MARGIN_MIN_PX = 48;
 
-    private static volatile int sInputToExt = 1;
-    private static volatile int sLastExtInputCnt = -1;
-    private static volatile String sLastExtInputSig = "";
-    private static final com.extbridge.daemon.domain.InputAssociationLease INPUT_ASSOC = new com.extbridge.daemon.domain.InputAssociationLease();
 
-    private static volatile float sCursorX = 1280f;
-    private static volatile float sCursorY = 720f;
-    private static volatile int sMouseButtons = 0;
-    private static long sMouseDownTime = 0L;
-    private static long sSideTouchDownTime = 0L;
     private static volatile int sLastInjectStatus = 1; // 1=ok, -1=SecurityException (INJECT_EVENTS denied), -2=other error
     private static volatile boolean sShuttingDown = false;
     private static volatile boolean sCleanupDoneOnShutdown = false;
@@ -204,35 +193,24 @@ public class SkyBridgeDaemon implements Runnable {
     private static volatile int sSideVdId = -1;
     private static volatile boolean sMirCursorVisible = false;
     private static volatile boolean sMirCursorLastDrawnPress = false;
-    private static volatile int sMirDragDisplayId = -1;
     private static volatile Runnable sMirCursorPollTask;
     private static final Runnable sMirCursorAutoHideRunnable = new Runnable() {
         @Override
         public void run() {
             if (sShuttingDown || sMirrorMode != 1 || OUTPUT_RESOURCES.getMirCursorWrapSc() == null) return;
-            if (sMirMouseCaptured || sMouseButtons != 0) {
+            if (POINTER.gestureActive()) {
                 if (sHandler != null) sHandler.postDelayed(this, 3000L);
                 return;
             }
             long idle = SystemClock.uptimeMillis() - sLastCursorMoveMs;
             if (idle >= 7800L) {
-                updateMirrorCursorSurface(sCursorX, sCursorY, false, false);
+                updateMirrorCursorSurface(POINTER.x(), POINTER.y(), false, false);
             } else if (sHandler != null) {
                 sHandler.postDelayed(this, Math.max(500L, 8000L - idle));
             }
         }
     };
-    private static volatile long sLastTouchpadMs = 0L;
     private static volatile long sLastCursorMoveMs = 0L;
-    private static volatile long sLastMirCapActionMs = 0L;
-    private static volatile boolean sMirMouseCaptured = false;
-    private static volatile boolean sJustExitedSideEdge = false;
-    private static volatile long sMirEdgeCooldownUntilMs = 0L;
-    private static volatile float sLastPollD0X = -1f;
-    private static volatile float sLastPollD0Y = -1f;
-    private static volatile boolean sHasLastPollD0 = false;
-    private static volatile boolean sCachedExtMousePresent = false;
-    private static volatile long sLastExtMouseCheckMs = 0L;
     private static volatile long sLastNeedBinderRxMs = 0L;
     private static volatile long sLastBinderPushAttemptMs = 0L;
     private static volatile long sHomeSanitizeIntervalMs = 15000L;
@@ -731,7 +709,7 @@ public class SkyBridgeDaemon implements Runnable {
         sVirtW=loaded.w; sVirtH=loaded.h; sVirtDpi=loaded.dpi; sVirtFps=loaded.fps;
         sFullscreenPolicy=loaded.fullscreen; sVirtRot=loaded.rotation; sMirrorSideMode=loaded.sideMode;
         sHasUserConf=loaded.hasUserConf; sMirrorMode=0;
-        if(sHasUserConf){sCursorX=sVirtW*.5f;sCursorY=sVirtH*.5f;}
+        if(sHasUserConf){POINTER.center(sVirtW*.5f,sVirtH*.5f);}
         loadAppModes();
     }
 
@@ -1054,8 +1032,7 @@ public class SkyBridgeDaemon implements Runnable {
 
             sExtId = extId;
             if(!applySurfaceTransform()||!reassert()){failedLegacyAttach("DESKTOP_REQUEST_REJECTED");return;}
-            sCursorX = sVirtW * 0.5f;
-            sCursorY = sVirtH * 0.5f;
+            POINTER.center(sVirtW*.5f,sVirtH*.5f);
             syncInput();
             launchLauncher();
             sBgIoExec.execute(() -> sanitizeSystemHomeTasks(false));
@@ -1179,9 +1156,7 @@ public class SkyBridgeDaemon implements Runnable {
 
             sExtId = extId;
             sVdId = -1;
-            sMirDragDisplayId = -1;
-            sCursorX = sPhysW * 0.5f;
-            sCursorY = sPhysH * 0.5f;
+            POINTER.centerMirror(sPhysW*.5f,sPhysH*.5f);
             sRenderMode = sideReady ? "MIRROR_SIDEBAR" : "MIRROR_COMP";
             sLastAppliedMirSideMode = -1;
             initMirrorCursorOverlay(scCls, bCls);
@@ -1208,7 +1183,7 @@ public class SkyBridgeDaemon implements Runnable {
             sMirCursorVisible = false;
             sMirCursorLastDrawnPress = false;
             drawMirrorCursorBitmap(false);
-            updateMirrorCursorSurface(sCursorX, sCursorY, false, false);
+            updateMirrorCursorSurface(POINTER.x(), POINTER.y(), false, false);
         } catch (Throwable t) {
             t.printStackTrace();
         }
@@ -1309,62 +1284,6 @@ public class SkyBridgeDaemon implements Runnable {
         sHandler.postDelayed(sMirCursorAutoHideRunnable, 8000L);
     }
 
-    private static boolean hasExternalCursorDevice() {
-        long now = SystemClock.uptimeMillis();
-        if (now - sLastExtMouseCheckMs < 4000L) return sCachedExtMousePresent;
-        sLastExtMouseCheckMs = now;
-        boolean found = false;
-        try {
-            if (sIm != null) {
-                for (int id : sIm.getInputDeviceIds()) {
-                    InputDevice dev = sIm.getInputDevice(id);
-                    if (dev != null && dev.isExternal() && !dev.isVirtual()) {
-                        int src = dev.getSources();
-                        if ((src & InputDevice.SOURCE_MOUSE) == InputDevice.SOURCE_MOUSE
-                                || (src & InputDevice.SOURCE_TOUCHPAD) == InputDevice.SOURCE_TOUCHPAD) {
-                            found = true;
-                            break;
-                        }
-                    }
-                }
-            }
-        } catch (Throwable ignored) {}
-        sCachedExtMousePresent = found;
-        return found;
-    }
-
-    private static float[] computeEdgeEntryPoint(float ptX, float ptY, float prevX, float prevY, boolean fromHoverSensor) {
-        MirrorGeometry g = sMirGeom;
-        if (sMirrorMode != 1 || sMirrorSideMode <= 0 || sSideVdId <= 0 || g.d0W <= 0 || g.d0H <= 0 || g.mirW <= 0 || g.mirH <= 0) {
-            return null;
-        }
-        float mappedX = Math.max(0f, Math.min(sPhysW - 1f, g.mirX + ptX * (g.mirW / (float) g.d0W)));
-        float mappedY = Math.max(0f, Math.min(sPhysH - 1f, g.mirY + ptY * (g.mirH / (float) g.d0H)));
-        // Horizontal wings
-        if (g.mirX >= EDGE_MARGIN_MIN_PX) {
-            boolean hit = fromHoverSensor ? (ptX <= 4.5f) : (prevX > 2.5f && ptX <= 2.5f);
-            if (hit) return new float[]{Math.max(0f, g.mirX - 10f), mappedY};
-        }
-        int rightMargin = sPhysW - (g.mirX + g.mirW);
-        if (rightMargin >= EDGE_MARGIN_MIN_PX) {
-            boolean hit = fromHoverSensor ? (ptX >= g.d0W - 5.5f) : (prevX < g.d0W - 3.5f && ptX >= g.d0W - 3.5f);
-            if (hit) return new float[]{Math.min(sPhysW - 1f, g.mirX + g.mirW + 10f), mappedY};
-        }
-        // Vertical wings (when horizontal margin doesn't exist)
-        if (sPhysW - g.mirW < EDGE_MARGIN_MIN_PX) {
-            if (g.mirY >= EDGE_MARGIN_MIN_PX) {
-                boolean hit = fromHoverSensor ? (ptY <= 4.5f) : (prevY > 2.5f && ptY <= 2.5f);
-                if (hit) return new float[]{mappedX, Math.max(0f, g.mirY - 10f)};
-            }
-            int bottomMargin = sPhysH - (g.mirY + g.mirH);
-            if (bottomMargin >= EDGE_MARGIN_MIN_PX) {
-                boolean hit = fromHoverSensor ? (ptY >= g.d0H - 5.5f) : (prevY < g.d0H - 3.5f && ptY >= g.d0H - 3.5f);
-                if (hit) return new float[]{mappedX, Math.min(sPhysH - 1f, g.mirY + g.mirH + 10f)};
-            }
-        }
-        return null;
-    }
-
     private static void notifyMirrorEdgeCapture(boolean enter, float cx, float cy) {
         try {
             if (sCtx == null || sShuttingDown) return;
@@ -1379,7 +1298,7 @@ public class SkyBridgeDaemon implements Runnable {
     private static void startMirrorCursorPoller() {
         stopMirrorCursorPoller();
         if (sHandler == null || sMGetCursorPos == null || sIIm == null) return;
-        sHasLastPollD0 = false;
+        POINTER.resetPoll();
         sMirCursorPollTask = new Runnable() {
             private long lastActiveMoveMs = SystemClock.uptimeMillis();
             @Override
@@ -1395,56 +1314,14 @@ public class SkyBridgeDaemon implements Runnable {
                     }
                 }
                 MirrorGeometry g = sMirGeom;
-                if (!sMirMouseCaptured && hasExternalCursorDevice() && g.mirW > 0 && g.mirH > 0 && g.d0W > 0 && g.d0H > 0) {
+                if (!POINTER.captured() && hasExternalCursorDevice() && g.mirW > 0 && g.mirH > 0 && g.d0W > 0 && g.d0H > 0) {
                     long idleMs = now - lastActiveMoveMs;
                     delayMs = (idleMs < 500L) ? 16 : (idleMs < 2000L ? 50 : 150);
                     try {
                         Object res = sMGetCursorPos.invoke(sIIm, 0);
-                        if (res instanceof PointF) {
-                            PointF pt = (PointF) res;
-                            if (Float.isFinite(pt.x) && Float.isFinite(pt.y)
-                                    && pt.x >= -1f && pt.y >= -1f && pt.x <= g.d0W + 1f && pt.y <= g.d0H + 1f) {
-                                boolean moved = !sHasLastPollD0
-                                        || Math.abs(pt.x - sLastPollD0X) > 0.25f
-                                        || Math.abs(pt.y - sLastPollD0Y) > 0.25f;
-                                if (moved) {
-                                    lastActiveMoveMs = now;
-                                    delayMs = 16;
-                                    boolean firstSample = !sHasLastPollD0;
-                                    float prevX = sLastPollD0X;
-                                    float prevY = sLastPollD0Y;
-                                    sLastPollD0X = pt.x;
-                                    sLastPollD0Y = pt.y;
-                                    sHasLastPollD0 = true;
-                                    if (!firstSample && now - sLastTouchpadMs > 350L) {
-                                        boolean awayFromEdge = (pt.x > 10f && pt.x < g.d0W - 10f && pt.y > 10f && pt.y < g.d0H - 10f);
-                                        if (sJustExitedSideEdge && awayFromEdge) {
-                                            sJustExitedSideEdge = false;
-                                        }
-                                        float[] entry = (now >= sMirEdgeCooldownUntilMs && !sJustExitedSideEdge)
-                                                ? computeEdgeEntryPoint(pt.x, pt.y, prevX, prevY, false)
-                                                : null;
-                                        if (entry != null) {
-                                            synchronized (sCursorLock) {
-                                                sMirMouseCaptured = true;
-                                                sLastMirCapActionMs = now;
-                                                sCursorX = entry[0];
-                                                sCursorY = entry[1];
-                                            }
-                                            updateMirrorCursorSurface(sCursorX, sCursorY, false, true);
-                                            notifyMirrorEdgeCapture(true, entry[0], entry[1]);
-                                        } else {
-                                            float mx = g.mirX + Math.max(0f, Math.min(g.d0W, pt.x)) * (g.mirW / (float) Math.max(1, g.d0W));
-                                            float my = g.mirY + Math.max(0f, Math.min(g.d0H, pt.y)) * (g.mirH / (float) Math.max(1, g.d0H));
-                                            synchronized (sCursorLock) {
-                                                sCursorX = Math.max(0f, Math.min(sPhysW - 1f, mx));
-                                                sCursorY = Math.max(0f, Math.min(sPhysH - 1f, my));
-                                            }
-                                            updateMirrorCursorSurface(sCursorX, sCursorY, false, true);
-                                        }
-                                    }
-                                }
-                            }
+                        if(res instanceof PointF){
+                            PointF pt=(PointF)res;
+                            if(POINTER.pollSample(pt.x,pt.y,now,toPointerGeometry(g))){lastActiveMoveMs=now;delayMs=16;}
                         }
                     } catch (Throwable ignored) {}
                 }
@@ -1465,20 +1342,8 @@ public class SkyBridgeDaemon implements Runnable {
         if (sHandler != null) {
             try { sHandler.removeCallbacks(sMirCursorAutoHideRunnable); } catch (Throwable ignored) {}
         }
-        boolean wasCaptured;
-        synchronized (sCursorLock) {
-            wasCaptured = sMirMouseCaptured;
-            sMirMouseCaptured = false;
-            sMouseButtons = 0;
-            sMouseDownTime = 0L;
-            sSideTouchDownTime = 0L;
-            sMirDragDisplayId = -1;
-        }
-        if (wasCaptured) {
-            notifyMirrorEdgeCapture(false, sCursorX, sCursorY);
-        }
-        sHasLastPollD0 = false;
-        sJustExitedSideEdge = false;
+        boolean wasCaptured=POINTER.stopCapture();
+        if(wasCaptured)notifyMirrorEdgeCapture(false,POINTER.x(),POINTER.y());
         sMirCursorVisible = false;
     }
 
@@ -1593,15 +1458,12 @@ public class SkyBridgeDaemon implements Runnable {
                 public void restoreBrightness(){setMainScreenDim(0);}
                 public boolean oldGestureTargetValid(){
                     return sMirrorMode == 1
-                        ? (sMirDragDisplayId == 0 || (OUTPUT_RESOURCES.getSideVd() != null && OUTPUT_RESOURCES.getSideVd().getDisplay() != null && OUTPUT_RESOURCES.getSideVd().getDisplay().isValid()))
+                        ? (POINTER.dragDisplay() == 0 || (OUTPUT_RESOURCES.getSideVd() != null && OUTPUT_RESOURCES.getSideVd().getDisplay() != null && OUTPUT_RESOURCES.getSideVd().getDisplay().isValid()))
                         : (OUTPUT_RESOURCES.getVd() != null && OUTPUT_RESOURCES.getVd().getDisplay() != null && OUTPUT_RESOURCES.getVd().getDisplay().isValid());
                 }
                 public void releaseOldGesture(){releaseStaleMouseDragOnHelperDeath();}
                 public void clearGestureLocally(){
-                    synchronized(sCursorLock){
-                        sMouseButtons=0;sMouseDownTime=0L;sSideTouchDownTime=0L;
-                        sMirDragDisplayId=-1;sMirMouseCaptured=false;
-                    }
+                    POINTER.clearGesture();
                 }
                 public void stopMirrorCursor(){stopMirrorCursorPoller();}
                 public void unbindInput(){SkyBridgeDaemon.unbindInput();}
@@ -1907,8 +1769,7 @@ public class SkyBridgeDaemon implements Runnable {
 
                 applySurfaceTransform();
                 if (sHandler != null) postForLease(SkyBridgeDaemon::applySurfaceTransform, 150);
-                sCursorX = Math.min(sCursorX, sVirtW - 1f);
-                sCursorY = Math.min(sCursorY, sVirtH - 1f);
+                POINTER.limit(sVirtW-1f,sVirtH-1f);
                 reassert();
                 if (SPLIT.active()) {
                     if (sHandler != null) {
@@ -1932,87 +1793,6 @@ public class SkyBridgeDaemon implements Runnable {
         }
         sForceRebuild = true;
         notifyHelperSync();
-    }
-
-    private static void unbindInput() {
-        synchronized (sInputLock) {
-            try {
-                if (sIm == null || sMRemAssoc == null) return;
-                INPUT_ASSOC.clear(desc->{
-                    try {sMRemAssoc.invoke(sIm,desc);return true;}
-                    catch(Throwable failed) {System.err.println("EXTBRIDGE_ASSOC_RESTORE_REQUIRED");return false;}
-                });
-            } catch (Throwable ignored) {}
-        }
-    }
-
-    private static void syncInput() {
-        synchronized (sInputLock) {
-            try {
-                unbindInput();
-                if (sExtId < 0 || !legacyProjectionAccepted || legacySuspended || findExternalDisplay()==null || sVdUniqueId == null || sIm == null) return;
-                int[] ids = sIm.getInputDeviceIds();
-                int extCnt = 0;
-                ArrayList<String> descs = new ArrayList<>();
-                for (int id : ids) {
-                    InputDevice dev = sIm.getInputDevice(id);
-                    if (dev == null || !dev.isExternal() || dev.isVirtual()) continue;
-                    extCnt++;
-                    String desc = dev.getDescriptor();
-                    if (desc != null) descs.add(desc);
-                    if (sInputToExt != 0 && sMAddAssoc != null && desc != null) {
-                        INPUT_ASSOC.bind(desc, descriptor->{
-                            try {sMAddAssoc.invoke(sIm,descriptor,sVdUniqueId);return true;}
-                            catch(Throwable failed) {System.err.println("EXTBRIDGE_ASSOC_ERR "+failed.getClass().getSimpleName());return false;}
-                        });
-                    }
-                }
-                java.util.Collections.sort(descs);
-                sLastExtInputSig = String.join("|", descs);
-                sLastExtInputCnt = extCnt;
-                if (sMirrorMode == 0 && sVdId > 0 && sInputToExt != 0) {
-                    applyDisplayLocalImePolicy(sVdId);
-                    if (extCnt > 0) {
-                        final int targetVd = sVdId;
-                        if (sHandler != null) {
-                            sHandler.post(() -> {
-                                if (sMirrorMode == 0 && sVdId == targetVd && sInputToExt != 0) {
-                                    focusDisplayForKey(targetVd);
-                                }
-                            });
-                        } else {
-                            focusDisplayForKey(targetVd);
-                        }
-                    }
-                }
-                System.out.println("EXTBRIDGE_INPUT_MODE=" + sInputToExt + " count=" + extCnt);
-                notifyHelperSync();
-            } catch (Throwable t) {
-                t.printStackTrace();
-            }
-        }
-    }
-
-    private static void checkInput() {
-        try {
-            if (sInputToExt == 0 || sIm == null) return;
-            int[] ids = sIm.getInputDeviceIds();
-            int extCnt = 0;
-            ArrayList<String> descs = new ArrayList<>();
-            for (int id : ids) {
-                InputDevice dev = sIm.getInputDevice(id);
-                if (dev != null && dev.isExternal() && !dev.isVirtual()) {
-                    extCnt++;
-                    String desc = dev.getDescriptor();
-                    if (desc != null) descs.add(desc);
-                }
-            }
-            java.util.Collections.sort(descs);
-            String sig = String.join("|", descs);
-            if (extCnt != sLastExtInputCnt || !sig.equals(sLastExtInputSig)) {
-                syncInput();
-            }
-        } catch (Throwable ignored) {}
     }
 
     private static boolean invokeInjectInput(InputEvent ev, int targetDisplayId) {
@@ -2120,60 +1900,6 @@ public class SkyBridgeDaemon implements Runnable {
         }
     }
 
-    private static boolean isPointInMirrorMain(float cx, float cy) {
-        return sMirGeom.inside(cx,cy);
-    }
-
-    private static int resolveMirrorTargetDisplay(float cx, float cy) {
-        if (isPointInMirrorMain(cx, cy)) return 0;
-        return (sSideVdId > 0) ? sSideVdId : 0;
-    }
-
-    private static float[] mapPointer(boolean mirror,int target,float cx,float cy) {
-        MirrorGeometry geometry=sMirGeom;
-        return mirror ? new float[]{geometry.mapX(target,cx,sPhysW),geometry.mapY(target,cy,sPhysH)}
-                : new float[]{cx,cy};
-    }
-
-    private static void releaseStaleMouseDragOnHelperDeath() {
-        synchronized (sCursorLock) {
-            try {
-                long now = SystemClock.uptimeMillis();
-                if (sMouseButtons != 0) {
-                    boolean mirror = (sMirrorMode == 1);
-                    int disp = mirror
-                            ? (sMirDragDisplayId >= 0 ? sMirDragDisplayId : resolveMirrorTargetDisplay(sCursorX, sCursorY))
-                            : sVdId;
-                    int prevBtns = sMouseButtons;
-                    sMouseButtons = 0;
-                    sMirDragDisplayId = -1;
-                    sMouseDownTime = 0L;
-                    if (disp >= 0 && sIIm != null && sMInjectInput != null) {
-                        float[] mapped=mapPointer(mirror,disp,sCursorX,sCursorY);
-                        float tx=mapped[0],ty=mapped[1];
-                        if (mirror && disp == sSideVdId && sSideVdId > 0 && (prevBtns & MotionEvent.BUTTON_PRIMARY) != 0) {
-                            dispatchTouchMotion(MotionEvent.ACTION_UP, now, tx, ty, disp);
-                        } else {
-                            dispatchMouseMotion(MotionEvent.ACTION_BUTTON_RELEASE, now, tx, ty, 0, prevBtns, 0f, 0f, disp);
-                            dispatchMouseMotion(MotionEvent.ACTION_UP, now, tx, ty, 0, 0, 0f, 0f, disp);
-                        }
-                    }
-                }
-                if (sSideTouchDownTime > 0L) {
-                    long downTime = sSideTouchDownTime;
-                    sSideTouchDownTime = 0L;
-                    if (sMirrorMode == 1 && sSideVdId > 0) {
-                        dispatchTouchMotionWithDownTime(MotionEvent.ACTION_CANCEL, now, downTime, sCursorX, sCursorY, sSideVdId);
-                    }
-                }
-                if (sMirMouseCaptured) {
-                    sMirMouseCaptured = false;
-                    updateMirrorCursorSurface(sCursorX, sCursorY, false, false);
-                }
-            } catch (Throwable ignored) {}
-        }
-    }
-
     private static void injectMouseAction(int type, float a1, float a2) {
         long lease=resourceGeneration;
         synchronized(sDisplayLock) {
@@ -2181,168 +1907,13 @@ public class SkyBridgeDaemon implements Runnable {
                 sLastInjectStatus=-2;
                 return;
             }
-            injectMouseActionLocked(type,a1,a2);
-        }
-    }
-
-    private static void injectMouseActionLocked(int type, float a1, float a2) {
-        if (sExtId <= 0 || !legacyProjectionAccepted || legacySuspended || findExternalDisplay() == null) return;
-        if (!Float.isFinite(a1) || !Float.isFinite(a2)) return;
-        boolean triggerBackAfterLock = false;
-        synchronized (sCursorLock) {
-            try {
-                boolean mirror = (sMirrorMode == 1);
-                if ((!mirror && sVdId <= 0) || (mirror && (sPhysW <= 0 || sPhysH <= 0))) return;
-                if (sIIm == null || sMInjectInput == null) return;
-                sLastTouchpadMs = SystemClock.uptimeMillis();
-                float maxX = mirror ? (sPhysW - 1f) : (sVirtW - 1f);
-                float maxY = mirror ? (sPhysH - 1f) : (sVirtH - 1f);
-                if (!Float.isFinite(sCursorX)) sCursorX = maxX * 0.5f;
-                if (!Float.isFinite(sCursorY)) sCursorY = maxY * 0.5f;
-                long now = SystemClock.uptimeMillis();
-                switch (type) {
-                    case 0: { // MOVE_REL
-                        sCursorX = Math.max(0f, Math.min(maxX, sCursorX + a1));
-                        sCursorY = Math.max(0f, Math.min(maxY, sCursorY + a2));
-                        int disp = mirror
-                                ? (sMirDragDisplayId >= 0 ? sMirDragDisplayId : resolveMirrorTargetDisplay(sCursorX, sCursorY))
-                                : sVdId;
-                        float[] mapped=mapPointer(mirror,disp,sCursorX,sCursorY);
-                        float tx=mapped[0],ty=mapped[1];
-                        if (mirror && disp == sSideVdId && sSideVdId > 0 && sMouseButtons != 0) {
-                            dispatchTouchMotion(MotionEvent.ACTION_MOVE, now, tx, ty, disp);
-                        } else {
-                            dispatchMouseMotion(sMouseButtons != 0 ? MotionEvent.ACTION_MOVE : MotionEvent.ACTION_HOVER_MOVE,
-                                    now, tx, ty, sMouseButtons, 0, 0f, 0f, disp);
-                        }
-                        break;
-                    }
-                    case 1: { // LEFT_CLICK
-                        int disp = mirror ? resolveMirrorTargetDisplay(sCursorX, sCursorY) : sVdId;
-                        float[] mapped=mapPointer(mirror,disp,sCursorX,sCursorY);
-                        float tx=mapped[0],ty=mapped[1];
-                        if (mirror && disp == sSideVdId && sSideVdId > 0) {
-                            sMouseDownTime = now - 20;
-                            dispatchTouchMotion(MotionEvent.ACTION_DOWN, now - 20, tx, ty, disp);
-                            dispatchTouchMotion(MotionEvent.ACTION_UP, now, tx, ty, disp);
-                            scheduleMirrorSideClickPostChecks();
-                        } else {
-                            dispatchMouseMotion(MotionEvent.ACTION_HOVER_MOVE, now - 25, tx, ty, 0, 0, 0f, 0f, disp);
-                            sMouseDownTime = now - 20;
-                            dispatchMouseMotion(MotionEvent.ACTION_DOWN, now - 20, tx, ty, MotionEvent.BUTTON_PRIMARY, 0, 0f, 0f, disp);
-                            dispatchMouseMotion(MotionEvent.ACTION_BUTTON_PRESS, now - 20, tx, ty, MotionEvent.BUTTON_PRIMARY, MotionEvent.BUTTON_PRIMARY, 0f, 0f, disp);
-                            dispatchMouseMotion(MotionEvent.ACTION_BUTTON_RELEASE, now, tx, ty, 0, MotionEvent.BUTTON_PRIMARY, 0f, 0f, disp);
-                            dispatchMouseMotion(MotionEvent.ACTION_UP, now, tx, ty, 0, 0, 0f, 0f, disp);
-                            dispatchMouseMotion(MotionEvent.ACTION_HOVER_MOVE, now, tx, ty, 0, 0, 0f, 0f, disp);
-                            if (!mirror && disp == sVdId && sHandler != null) {
-                                final int targetVd = disp;
-                                postForLease(() -> {
-                                    if (sMirrorMode == 0 && sVdId == targetVd) {
-                                        focusDisplayForKey(targetVd);
-                                    }
-                                }, 35L);
-                            }
-                        }
-                        break;
-                    }
-                    case 2: { // RIGHT_CLICK / BACK (a1 > 0.5f => explicit context secondary click)
-                        int disp = mirror ? resolveMirrorTargetDisplay(sCursorX, sCursorY) : sVdId;
-                        boolean forceContextButton = (a1 > 0.5f)
-                                || (mirror && disp == sSideVdId && sSideVdId > 0)
-                                || (mirror && disp == 0 && isHelperTopOnDisplay0());
-                        if (forceContextButton) {
-                            float[] mapped=mapPointer(mirror,disp,sCursorX,sCursorY);
-                            float tx=mapped[0],ty=mapped[1];
-                            dispatchMouseMotion(MotionEvent.ACTION_HOVER_MOVE, now - 25, tx, ty, 0, 0, 0f, 0f, disp);
-                            sMouseDownTime = now - 20;
-                            dispatchMouseMotion(MotionEvent.ACTION_DOWN, now - 20, tx, ty, MotionEvent.BUTTON_SECONDARY, 0, 0f, 0f, disp);
-                            dispatchMouseMotion(MotionEvent.ACTION_BUTTON_PRESS, now - 20, tx, ty, MotionEvent.BUTTON_SECONDARY, MotionEvent.BUTTON_SECONDARY, 0f, 0f, disp);
-                            dispatchMouseMotion(MotionEvent.ACTION_BUTTON_RELEASE, now, tx, ty, 0, MotionEvent.BUTTON_SECONDARY, 0f, 0f, disp);
-                            dispatchMouseMotion(MotionEvent.ACTION_UP, now, tx, ty, 0, 0, 0f, 0f, disp);
-                            dispatchMouseMotion(MotionEvent.ACTION_HOVER_MOVE, now, tx, ty, 0, 0, 0f, 0f, disp);
-                        } else {
-                            triggerBackAfterLock = true;
-                        }
-                        break;
-                    }
-                    case 3: { // LEFT_DOWN (drag)
-                        sMouseDownTime = now;
-                        sMouseButtons = MotionEvent.BUTTON_PRIMARY;
-                        int disp = mirror ? resolveMirrorTargetDisplay(sCursorX, sCursorY) : sVdId;
-                        sMirDragDisplayId = mirror ? disp : -1;
-                        float[] mapped=mapPointer(mirror,disp,sCursorX,sCursorY);
-                        float tx=mapped[0],ty=mapped[1];
-                        if (mirror && disp == sSideVdId && sSideVdId > 0) {
-                            dispatchTouchMotion(MotionEvent.ACTION_DOWN, now, tx, ty, disp);
-                        } else {
-                            dispatchMouseMotion(MotionEvent.ACTION_DOWN, now, tx, ty, MotionEvent.BUTTON_PRIMARY, 0, 0f, 0f, disp);
-                            dispatchMouseMotion(MotionEvent.ACTION_BUTTON_PRESS, now, tx, ty, MotionEvent.BUTTON_PRIMARY, MotionEvent.BUTTON_PRIMARY, 0f, 0f, disp);
-                        }
-                        break;
-                    }
-                    case 4: { // LEFT_UP (drag end)
-                        int disp = mirror ? (sMirDragDisplayId >= 0 ? sMirDragDisplayId : resolveMirrorTargetDisplay(sCursorX, sCursorY)) : sVdId;
-                        sMirDragDisplayId = -1;
-                        sMouseButtons = 0;
-                        float[] mapped=mapPointer(mirror,disp,sCursorX,sCursorY);
-                        float tx=mapped[0],ty=mapped[1];
-                        if (mirror && disp == sSideVdId && sSideVdId > 0) {
-                            dispatchTouchMotion(MotionEvent.ACTION_UP, now, tx, ty, disp);
-                            scheduleMirrorSideClickPostChecks();
-                        } else {
-                            dispatchMouseMotion(MotionEvent.ACTION_BUTTON_RELEASE, now, tx, ty, 0, MotionEvent.BUTTON_PRIMARY, 0f, 0f, disp);
-                            dispatchMouseMotion(MotionEvent.ACTION_UP, now, tx, ty, 0, 0, 0f, 0f, disp);
-                            dispatchMouseMotion(MotionEvent.ACTION_HOVER_MOVE, now + 5, tx, ty, 0, 0, 0f, 0f, disp);
-                            if (!mirror && disp == sVdId && sHandler != null) {
-                                final int targetVd = disp;
-                                postForLease(() -> {
-                                    if (sMirrorMode == 0 && sVdId == targetVd) {
-                                        focusDisplayForKey(targetVd);
-                                    }
-                                }, 35L);
-                            }
-                        }
-                        break;
-                    }
-                    case 5: { // SCROLL (hscroll=a1, vscroll=a2)
-                        int disp = mirror ? resolveMirrorTargetDisplay(sCursorX, sCursorY) : sVdId;
-                        float[] mapped=mapPointer(mirror,disp,sCursorX,sCursorY);
-                        float tx=mapped[0],ty=mapped[1];
-                        dispatchMouseMotion(MotionEvent.ACTION_SCROLL, now, tx, ty, sMouseButtons, 0, a1, a2, disp);
-                        break;
-                    }
-                    case 7: { // MOVE_ABS
-                        sCursorX = Math.max(0f, Math.min(maxX, a1));
-                        sCursorY = Math.max(0f, Math.min(maxY, a2));
-                        int disp = mirror
-                                ? (sMirDragDisplayId >= 0 ? sMirDragDisplayId : resolveMirrorTargetDisplay(sCursorX, sCursorY))
-                                : sVdId;
-                        float[] mapped=mapPointer(mirror,disp,sCursorX,sCursorY);
-                        float tx=mapped[0],ty=mapped[1];
-                        if (mirror && disp == sSideVdId && sSideVdId > 0 && sMouseButtons != 0) {
-                            dispatchTouchMotion(MotionEvent.ACTION_MOVE, now, tx, ty, disp);
-                        } else {
-                            dispatchMouseMotion(sMouseButtons != 0 ? MotionEvent.ACTION_MOVE : MotionEvent.ACTION_HOVER_MOVE,
-                                    now, tx, ty, sMouseButtons, 0, 0f, 0f, disp);
-                        }
-                        break;
-                    }
-                }
-                if (mirror) {
-                    updateMirrorCursorSurface(sCursorX, sCursorY, sMouseButtons != 0 || type == 3, true);
-                }
-            } catch (Throwable t) {
-                t.printStackTrace();
-            }
-        }
-        if (triggerBackAfterLock) {
-            injectKey(KeyEvent.KEYCODE_BACK, 0);
+            POINTER.mouse(type,a1,a2);
         }
     }
 
     private static void reassertDisplay0FocusForMirrorCapture() {
         try {
-            if (sMirrorMode == 1 && sMirMouseCaptured && sWm != null && sMMoveDisplayToTop != null) {
+            if (sMirrorMode == 1 && POINTER.captured() && sWm != null && sMMoveDisplayToTop != null) {
                 sMMoveDisplayToTop.invoke(sWm, 0, "extMirSideCap");
             }
         } catch (Throwable ignored) {}
@@ -2413,35 +1984,7 @@ public class SkyBridgeDaemon implements Runnable {
                 sLastInjectStatus=-2;
                 return;
             }
-            handleSideDirectTouchLocked(action,sx,sy);
-        }
-    }
-
-    private static void handleSideDirectTouchLocked(int action, float sx, float sy) {
-        if (sExtId <= 0 || !legacyProjectionAccepted || legacySuspended || findExternalDisplay() == null) return;
-        if (!Float.isFinite(sx) || !Float.isFinite(sy)) return;
-        synchronized (sCursorLock) {
-            try {
-                if (sMirrorMode != 1 || sSideVdId <= 0 || sIIm == null || sMInjectInput == null) return;
-                long now = SystemClock.uptimeMillis();
-                if (action == MotionEvent.ACTION_DOWN) {
-                    sSideTouchDownTime = now;
-                }
-                float cx = Math.max(0f, Math.min(Math.max(1, sPhysW) - 1f, sx));
-                float cy = Math.max(0f, Math.min(Math.max(1, sPhysH) - 1f, sy));
-                dispatchTouchMotionWithDownTime(action, now, sSideTouchDownTime > 0 ? sSideTouchDownTime : now, cx, cy, sSideVdId);
-                if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
-                    sSideTouchDownTime = 0L;
-                    if (action == MotionEvent.ACTION_UP) {
-                        scheduleMirrorSideClickPostChecks();
-                    }
-                }
-                if (sMirCursorVisible) {
-                    updateMirrorCursorSurface(cx, cy, false, false);
-                }
-            } catch (Throwable t) {
-                t.printStackTrace();
-            }
+            POINTER.sideTouch(action,sx,sy);
         }
     }
 
@@ -2452,181 +1995,8 @@ public class SkyBridgeDaemon implements Runnable {
                 sLastInjectStatus=-2;
                 return false;
             }
-            return handleCapturedMirrorMouseLocked(actionType,a1,a2,a3);
+            return POINTER.capturedMouse(actionType,a1,a2,a3);
         }
-    }
-
-    private static boolean handleCapturedMirrorMouseLocked(int actionType, float a1, float a2, float a3) {
-        if (sExtId<=0 || !legacyProjectionAccepted || legacySuspended || findExternalDisplay()==null) return false;
-        if (!Float.isFinite(a1) || !Float.isFinite(a2) || !Float.isFinite(a3)) return false;
-        synchronized (sCursorLock) {
-            try {
-                if (sMirrorMode != 1 || sSideVdId <= 0 || sPhysW <= 0 || sPhysH <= 0) {
-                    sMirMouseCaptured = false;
-                    return false;
-                }
-                if (actionType == 9) { // REASSERT_D0_FOCUS while keeping sidebar capture alive
-                    if (!sMirMouseCaptured) return false;
-                    reassertDisplay0FocusForMirrorCapture();
-                    return true;
-                }
-                if (!sMirMouseCaptured && actionType != 5) {
-                    return false;
-                }
-                long now = SystemClock.uptimeMillis();
-                sLastMirCapActionMs = now;
-                if (actionType == 5) {
-                    // Explicit local interrupt (finger touch on Display 0 / ESC / mode exit):
-                    // NEVER clamp sCursorX out of the sidebar to cause a phantom jump; release cleanly!
-                    if (sMouseButtons != 0) {
-                        if ((sMouseButtons & MotionEvent.BUTTON_PRIMARY) != 0) {
-                            dispatchTouchMotion(MotionEvent.ACTION_UP, now, sCursorX, sCursorY, sSideVdId);
-                        } else {
-                            dispatchMouseMotion(MotionEvent.ACTION_BUTTON_RELEASE, now, sCursorX, sCursorY, 0, sMouseButtons, 0f, 0f, sSideVdId);
-                            dispatchMouseMotion(MotionEvent.ACTION_UP, now, sCursorX, sCursorY, 0, 0, 0f, 0f, sSideVdId);
-                        }
-                        sMouseButtons = 0;
-                        sMouseDownTime = 0L;
-                    }
-                    sMirMouseCaptured = false;
-                    sHasLastPollD0 = false;
-                    sJustExitedSideEdge = false;
-                    sMirEdgeCooldownUntilMs = now + 320L;
-                    updateMirrorCursorSurface(sCursorX, sCursorY, false, false);
-                    return false;
-                }
-
-                MirrorGeometry g = sMirGeom;
-                if (!Float.isFinite(sCursorX)) sCursorX = sPhysW * 0.5f;
-                if (!Float.isFinite(sCursorY)) sCursorY = sPhysH * 0.5f;
-                float nx = (actionType == 0) ? Math.max(0f, Math.min(sPhysW - 1f, sCursorX + a1)) : sCursorX;
-                float ny = (actionType == 0) ? Math.max(0f, Math.min(sPhysH - 1f, sCursorY + a2)) : sCursorY;
-
-                boolean hasHorizMargin = (sPhysW - g.mirW >= EDGE_MARGIN_MIN_PX);
-                boolean hasVertMargin = !hasHorizMargin && (sPhysH - g.mirH >= EDGE_MARGIN_MIN_PX);
-                boolean inHorizMain = !hasHorizMargin
-                        || (nx >= g.mirX + (g.mirX >= EDGE_MARGIN_MIN_PX ? 4f : 0f)
-                                && nx <= (g.mirX + g.mirW) - ((sPhysW - g.mirX - g.mirW >= EDGE_MARGIN_MIN_PX) ? 5f : 0f));
-                boolean inVertMain = !hasVertMargin
-                        || (ny >= g.mirY + (g.mirY >= EDGE_MARGIN_MIN_PX ? 4f : 0f)
-                                && ny <= (g.mirY + g.mirH) - ((sPhysH - g.mirY - g.mirH >= EDGE_MARGIN_MIN_PX) ? 5f : 0f));
-                boolean crossedBack = (actionType == 0) && (inHorizMain && inVertMain);
-                if (crossedBack) {
-                    if (sMouseButtons != 0) {
-                        if ((sMouseButtons & MotionEvent.BUTTON_PRIMARY) != 0) {
-                            dispatchTouchMotion(MotionEvent.ACTION_UP, now, sCursorX, sCursorY, sSideVdId);
-                        } else {
-                            dispatchMouseMotion(MotionEvent.ACTION_BUTTON_RELEASE, now, sCursorX, sCursorY, 0, sMouseButtons, 0f, 0f, sSideVdId);
-                            dispatchMouseMotion(MotionEvent.ACTION_UP, now, sCursorX, sCursorY, 0, 0, 0f, 0f, sSideVdId);
-                        }
-                        sMouseButtons = 0;
-                        sMouseDownTime = 0L;
-                    }
-                    sCursorX = Math.max(g.mirX, Math.min(g.mirX + g.mirW - 1f, nx));
-                    sCursorY = Math.max(g.mirY, Math.min(g.mirY + g.mirH - 1f, ny));
-                    sMirMouseCaptured = false;
-                    sHasLastPollD0 = false;
-                    sJustExitedSideEdge = true;
-                    sMirEdgeCooldownUntilMs = now + 700L;
-                    updateMirrorCursorSurface(sCursorX, sCursorY, false, true);
-                    return false;
-                }
-
-                sMirMouseCaptured = true;
-                sCursorX = nx;
-                sCursorY = ny;
-                switch (actionType) {
-                    case 0: { // MOVE_REL
-                        if ((sMouseButtons & MotionEvent.BUTTON_PRIMARY) != 0) {
-                            dispatchTouchMotion(MotionEvent.ACTION_MOVE, now, sCursorX, sCursorY, sSideVdId);
-                        } else if (sMouseButtons != 0) {
-                            dispatchMouseMotion(MotionEvent.ACTION_MOVE, now, sCursorX, sCursorY, sMouseButtons, 0, 0f, 0f, sSideVdId);
-                        } else {
-                            dispatchMouseMotion(MotionEvent.ACTION_HOVER_MOVE, now, sCursorX, sCursorY, 0, 0, 0f, 0f, sSideVdId);
-                        }
-                        break;
-                    }
-                    case 1: { // LEFT_DOWN
-                        if (sMouseButtons == 0) {
-                            sMouseDownTime = now;
-                            sMouseButtons = MotionEvent.BUTTON_PRIMARY;
-                            dispatchTouchMotion(MotionEvent.ACTION_DOWN, now, sCursorX, sCursorY, sSideVdId);
-                            reassertDisplay0FocusForMirrorCapture();
-                        }
-                        break;
-                    }
-                    case 2: { // LEFT_UP
-                        if ((sMouseButtons & MotionEvent.BUTTON_PRIMARY) != 0) {
-                            sMouseButtons &= ~MotionEvent.BUTTON_PRIMARY;
-                            dispatchTouchMotion(MotionEvent.ACTION_UP, now, sCursorX, sCursorY, sSideVdId);
-                            sMouseDownTime = 0L;
-                            scheduleMirrorSideClickPostChecks();
-                        }
-                        break;
-                    }
-                    case 4: { // SCROLL
-                        dispatchMouseMotion(MotionEvent.ACTION_SCROLL, now, sCursorX, sCursorY, sMouseButtons, 0, a1, a3, sSideVdId);
-                        break;
-                    }
-                    case 6: { // SECONDARY / MIDDLE DOWN (a1 = button bitmask)
-                        int btn = Math.round(a1);
-                        if (btn == MotionEvent.BUTTON_SECONDARY || btn == MotionEvent.BUTTON_TERTIARY) {
-                            sMouseDownTime = now;
-                            sMouseButtons |= btn;
-                            dispatchMouseMotion(MotionEvent.ACTION_DOWN, now, sCursorX, sCursorY, sMouseButtons, 0, 0f, 0f, sSideVdId);
-                            dispatchMouseMotion(MotionEvent.ACTION_BUTTON_PRESS, now, sCursorX, sCursorY, sMouseButtons, btn, 0f, 0f, sSideVdId);
-                        }
-                        break;
-                    }
-                    case 7: { // SECONDARY / MIDDLE UP (a1 = button bitmask)
-                        int btn = Math.round(a1);
-                        if (btn == MotionEvent.BUTTON_SECONDARY || btn == MotionEvent.BUTTON_TERTIARY) {
-                            sMouseButtons &= ~btn;
-                            dispatchMouseMotion(MotionEvent.ACTION_BUTTON_RELEASE, now, sCursorX, sCursorY, sMouseButtons, btn, 0f, 0f, sSideVdId);
-                            dispatchMouseMotion(MotionEvent.ACTION_UP, now, sCursorX, sCursorY, sMouseButtons, 0, 0f, 0f, sSideVdId);
-                            dispatchMouseMotion(MotionEvent.ACTION_HOVER_MOVE, now + 4, sCursorX, sCursorY, 0, 0, 0f, 0f, sSideVdId);
-                            if (sMouseButtons == 0) sMouseDownTime = 0L;
-                        }
-                        break;
-                    }
-                }
-                updateMirrorCursorSurface(sCursorX, sCursorY, sMouseButtons != 0 || actionType == 1, true);
-                return true;
-            } catch (Throwable t) {
-                t.printStackTrace();
-                sMirMouseCaptured = false;
-                return false;
-            }
-        }
-    }
-
-    private static boolean triggerEdgeHoverEntry(float ptX, float ptY) {
-        if (!Float.isFinite(ptX) || !Float.isFinite(ptY)) return false;
-        synchronized (sCursorLock) {
-            if (sMirMouseCaptured) return true;
-            long now = SystemClock.uptimeMillis();
-            if (now < sMirEdgeCooldownUntilMs || now - sLastTouchpadMs < 350L || sJustExitedSideEdge) return false;
-            float[] entry = computeEdgeEntryPoint(ptX, ptY, ptX, ptY, true);
-            if (entry == null) return false;
-            sMirMouseCaptured = true;
-            sLastMirCapActionMs = now;
-            sCursorX = entry[0];
-            sCursorY = entry[1];
-            updateMirrorCursorSurface(sCursorX, sCursorY, false, true);
-            return true;
-        }
-    }
-
-    private static void dispatchTouchMotion(int action, long now, float x, float y, int targetDisplayId) {
-        dispatchTouchMotionWithDownTime(action, now, sMouseDownTime > 0 ? sMouseDownTime : now, x, y, targetDisplayId);
-    }
-
-    private static void dispatchTouchMotionWithDownTime(int action,long now,long downTime,float x,float y,int targetDisplayId){
-        INPUT_EVENTS.dispatchTouchMotionWithDownTime(action,now,downTime,x,y,targetDisplayId);
-    }
-
-    private static void dispatchMouseMotion(int action,long now,float x,float y,int buttonState,int actionButton,float hscroll,float vscroll,int targetDisplayId) throws Exception {
-        INPUT_EVENTS.dispatchMouseMotion(action,now,sMouseDownTime,x,y,buttonState,actionButton,hscroll,vscroll,targetDisplayId);
     }
 
     private static boolean isAllowedLaunchTarget(String pkg, String cls) { return TASK_AUTHORITY.allowedLaunch(pkg,cls); }
@@ -2657,9 +2027,9 @@ public class SkyBridgeDaemon implements Runnable {
             Object rc = sMStartActivity.invoke(sAtm, null, "com.android.shell", null, intent, null, null, null, 0, 0, null, opts.toBundle());
             if (sHandler != null) {
                 final int targetVd = sVdId;
-                if (sInputToExt != 0 && targetVd > 0) {
+                if (INPUT_ROUTING.mode() != 0 && targetVd > 0) {
                     sHandler.postDelayed(() -> {
-                        if (sMirrorMode == 0 && sVdId == targetVd && sInputToExt != 0) {
+                        if (sMirrorMode == 0 && sVdId == targetVd && INPUT_ROUTING.mode() != 0) {
                             focusDisplayForKey(targetVd);
                         }
                     }, 120L);
@@ -3137,8 +2507,8 @@ public class SkyBridgeDaemon implements Runnable {
     // Temporary adapter over pre-existing generation-fenced input runtime. No new input authority.
     private static final com.extbridge.daemon.controller.LegacyInputWireController legacyInputWire =
             com.extbridge.daemon.app.LegacyInputGraph.create(new com.extbridge.daemon.repo.LegacyInputCommands() {
-                public int getMode(){return sInputToExt;}
-                public void setModeAndSync(int mode){sInputToExt=mode; syncInput();}
+                public int getMode(){return INPUT_ROUTING.mode();}
+                public void setModeAndSync(int mode){INPUT_ROUTING.setModeAndSync(mode);}
                 public void back(){injectKey(KeyEvent.KEYCODE_BACK,0);}
                 public void home(){injectKey(KeyEvent.KEYCODE_HOME,0);}
                 public void mouse(int action,float a1,float a2){injectMouseAction(action,a1,a2);}
@@ -3151,8 +2521,8 @@ public class SkyBridgeDaemon implements Runnable {
                 public void sideTouch(int action,float x,float y){handleSideDirectTouch(action,x,y);}
                 public boolean capturedMouse(int action,float a1,float a2,float a3){return handleCapturedMirrorMouse(action,a1,a2,a3);}
                 public boolean edgeHover(float x,float y){return triggerEdgeHoverEntry(x,y);}
-                public int cursorX(){return Math.round(sCursorX);}
-                public int cursorY(){return Math.round(sCursorY);}
+                public int cursorX(){return Math.round(POINTER.x());}
+                public int cursorY(){return Math.round(POINTER.y());}
                 public int lastInjectionStatus(){return sLastInjectStatus;}
             });
 
@@ -3160,10 +2530,7 @@ public class SkyBridgeDaemon implements Runnable {
             com.extbridge.daemon.app.LegacyOutputCommandGraph.create(new com.extbridge.daemon.repo.LegacyOutputCommands(){
                 public com.extbridge.daemon.model.LegacyOutputStatus status(){
                     int cx, cy;
-                    synchronized (sCursorLock) {
-                        cx = Math.round(sCursorX);
-                        cy = Math.round(sCursorY);
-                    }
+                    float[] position=POINTER.position();cx=Math.round(position[0]);cy=Math.round(position[1]);
                     int splitAct, splitRatioPct;
                     String s0, s1;
                     com.extbridge.daemon.model.SplitDesktopState split=SPLIT.state();
@@ -3179,10 +2546,10 @@ public class SkyBridgeDaemon implements Runnable {
                     st.virtH=sMirrorMode == 1 ? sPhysH : sVirtH;
                     st.virtDpi=sVirtDpi;
                     st.virtFpsX100=Math.round(sVirtFps * 100f);
-                    st.inputMode=sInputToExt;
+                    st.inputMode=INPUT_ROUTING.mode();
                     st.cursorX=cx;
                     st.cursorY=cy;
-                    st.lastInputCount=sLastExtInputCnt;
+                    st.lastInputCount=INPUT_ROUTING.count();
                     st.modesSummary=getModesSummary();
                     st.renderMode=sRenderMode;
                     st.mirrorMode=sMirrorMode;
@@ -3712,11 +3079,11 @@ public class SkyBridgeDaemon implements Runnable {
             ()->!legacySuspended&&legacyProjectionAccepted&&sExtId>0&&findExternalDisplay()!=null,
             SkyBridgeDaemon::restoreDimFocus,SkyBridgeDaemon::runCmdOut);
     private static void restoreDimFocus(){
-                    if (sMirrorMode == 0 && sVdId > 0 && sInputToExt != 0) {
+                    if (sMirrorMode == 0 && sVdId > 0 && INPUT_ROUTING.mode() != 0) {
                         final int targetVd = sVdId;
                         if (sHandler != null) {
                             postForLease(() -> {
-                                if (sMirrorMode == 0 && sVdId == targetVd && sInputToExt != 0) {
+                                if (sMirrorMode == 0 && sVdId == targetVd && INPUT_ROUTING.mode() != 0) {
                                     focusDisplayForKey(targetVd);
                                 }
                             }, 60L);
@@ -3788,4 +3155,65 @@ public class SkyBridgeDaemon implements Runnable {
     private static void relayoutSplitTasks(boolean front){SPLIT.relayout(front);}
     private static void detachPkgFromSplit(String pkg,int id){SPLIT.detach(pkg,id);}
     private static void exitSplitAndRestore(boolean focus){SPLIT.exit(focus);}
+
+    private static com.extbridge.daemon.model.PointerGeometry toPointerGeometry(MirrorGeometry g){
+        return new com.extbridge.daemon.model.PointerGeometry(g.d0W,g.d0H,g.mirX,g.mirY,g.mirW,g.mirH);
+    }
+    private static final com.extbridge.daemon.service.PointerMotionService POINTER=
+        com.extbridge.daemon.app.PointerMotionGraph.create(new com.extbridge.daemon.repo.PointerRuntimeRepository(){
+            public boolean validExternal(){return sExtId>0&&legacyProjectionAccepted&&!legacySuspended&&findExternalDisplay()!=null;}
+            public boolean injectionAvailable(){return sIIm!=null&&sMInjectInput!=null;}
+            public boolean schedulerAvailable(){return sHandler!=null;}
+            public int mirrorMode(){return sMirrorMode;}public int mirrorSideMode(){return sMirrorSideMode;}
+            public int desktopId(){return sVdId;}public int sideId(){return sSideVdId;}
+            public int physicalW(){return sPhysW;}public int physicalH(){return sPhysH;}
+            public int virtualW(){return sVirtW;}public int virtualH(){return sVirtH;}
+            public com.extbridge.daemon.model.PointerGeometry geometry(){return toPointerGeometry(sMirGeom);}
+            public boolean insideMain(float x,float y){return sMirGeom.inside(x,y);}
+            public float[] map(boolean mirror,int target,float x,float y){
+                MirrorGeometry g=sMirGeom;return mirror?new float[]{g.mapX(target,x,sPhysW),g.mapY(target,y,sPhysH)}:new float[]{x,y};
+            }
+            public long uptime(){return SystemClock.uptimeMillis();}
+            public boolean helperTopDisplay0(){return isHelperTopOnDisplay0();}
+            public boolean cursorVisible(){return sMirCursorVisible;}
+            public void render(float x,float y,boolean pressing,boolean show){updateMirrorCursorSurface(x,y,pressing,show);}
+            public void touch(int action,long now,long down,float x,float y,int target){INPUT_EVENTS.dispatchTouchMotionWithDownTime(action,now,down,x,y,target);}
+            public void mouse(int action,long now,long down,float x,float y,int btn,int ab,float h,float v,int target)throws Exception{
+                INPUT_EVENTS.dispatchMouseMotion(action,now,down,x,y,btn,ab,h,v,target);
+            }
+            public void post(Runnable r,long delay){postForLease(r,delay);}
+            public void sidePostChecks(){scheduleMirrorSideClickPostChecks();}
+            public void focus(int target){focusDisplayForKey(target);}
+            public void reassertDisplay0(){reassertDisplay0FocusForMirrorCapture();}
+            public void back(){injectKey(KeyEvent.KEYCODE_BACK,0);}
+            public void notifyCapture(boolean enter,float x,float y){notifyMirrorEdgeCapture(enter,x,y);}
+        });
+    private static boolean triggerEdgeHoverEntry(float x,float y){return POINTER.hover(x,y);}
+    private static void releaseStaleMouseDragOnHelperDeath(){POINTER.releaseStale();}
+
+    private static final com.extbridge.daemon.repo.manager.AndroidExternalInputDevices EXTERNAL_INPUT_DEVICES=
+        new com.extbridge.daemon.repo.manager.AndroidExternalInputDevices(()->sIm,()->sMAddAssoc,()->sMRemAssoc);
+    private static final com.extbridge.daemon.service.InputRoutingService INPUT_ROUTING=
+        com.extbridge.daemon.app.InputRoutingGraph.create(new com.extbridge.daemon.repo.InputRoutingRepository(){
+            public boolean available(){return EXTERNAL_INPUT_DEVICES.available();}
+            public boolean addAvailable(){return EXTERNAL_INPUT_DEVICES.addAvailable();}
+            public boolean removeAvailable(){return EXTERNAL_INPUT_DEVICES.removeAvailable();}
+            public boolean validTarget(){return sExtId>=0&&legacyProjectionAccepted&&!legacySuspended&&findExternalDisplay()!=null;}
+            public String uniqueId(){return sVdUniqueId;}
+            public void visitDevices(java.util.function.Consumer<com.extbridge.daemon.model.ExternalInputDevice> visitor){EXTERNAL_INPUT_DEVICES.visitDevices(visitor);}
+            public boolean cursorDevicePresent(){return EXTERNAL_INPUT_DEVICES.cursorDevicePresent();}
+            public boolean bind(String descriptor,String id){return EXTERNAL_INPUT_DEVICES.bind(descriptor,id);}
+            public boolean unbind(String descriptor){return EXTERNAL_INPUT_DEVICES.unbind(descriptor);}
+            public int mirrorMode(){return sMirrorMode;}public int desktopId(){return sVdId;}
+            public long uptime(){return SystemClock.uptimeMillis();}
+            public boolean schedulerAvailable(){return sHandler!=null;}
+            public void localImePolicy(int target){applyDisplayLocalImePolicy(target);}
+            public void focus(int target){focusDisplayForKey(target);}
+            public void post(Runnable r){if(sHandler!=null)sHandler.post(r);}
+            public void notifyHelper(){notifyHelperSync();}
+        });
+    private static void unbindInput(){INPUT_ROUTING.unbind();}
+    private static void syncInput(){INPUT_ROUTING.sync();}
+    private static void checkInput(){INPUT_ROUTING.check();}
+    private static boolean hasExternalCursorDevice(){return INPUT_ROUTING.cursorPresent();}
 }

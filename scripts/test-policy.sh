@@ -118,3 +118,8 @@ python3 scripts/check-system-runtime.py
 javac --release 11 -encoding UTF-8 -cp "$out" -d "$out" tests/TaskWindowSplitTest.java
 java -cp "$out" TaskWindowSplitTest
 python3 scripts/check-task-window-split.py
+javac --release 11 -encoding UTF-8 -cp "$out" -d "$out" tests/PointerMotionPolicyTest.java
+java -cp "$out" PointerMotionPolicyTest
+javac --release 11 -encoding UTF-8 -cp "$out" -d "$out" tests/InputRoutingPolicyTest.java
+java -cp "$out" InputRoutingPolicyTest
+python3 scripts/check-pointer-routing.py
