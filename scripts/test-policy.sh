@@ -2,6 +2,7 @@
 set -eu
 cd "$(dirname "$0")/.."
 out=build/policy-tests
+rm -rf "$out"
 mkdir -p "$out"
 helper=helper/src/com/extbridge/helper/sky0458
 javac --release 11 -encoding UTF-8 -d "$out" \
@@ -64,6 +65,10 @@ javac --release 11 -encoding UTF-8 -cp "$out" -d "$out" \
     "$helper/model/LegacyApplyRecord.java" "$helper/model/LegacySplitRecord.java" "$helper/model/LegacySnapshotRecord.java" \
     "$helper/repo/LegacyClientRepository.java" "$helper/domain/LegacyClientDomain.java" "$helper/service/LegacyClientService.java" tests/LegacyClientRouteTest.java
 java -cp "$out" LegacyClientRouteTest
+# Compile actual Android input repository against explicitly isolated host stubs.
+javac --release 11 -encoding UTF-8 -cp "$out" -d "$out" \
+    $(find tests/input-adapter-fixture -name '*.java') bridge/src/com/extbridge/daemon/repo/manager/AndroidInputEventRepository.java tests/InputTargetAdapterTest.java
+java -cp "$out" InputTargetAdapterTest
 python3 scripts/check-architecture.py
 python3 scripts/audit-full-architecture.py
 python3 scripts/check-helper-wire.py
@@ -74,3 +79,4 @@ python3 scripts/check-projection-resource-owner.py
 python3 scripts/check-helper-view-owners.py
 python3 scripts/check-projection-create-owner.py
 python3 scripts/check-projection-transforms.py
+python3 scripts/check-input-target-safety.py

@@ -199,7 +199,6 @@ public class SkyBridgeDaemon implements Runnable {
     private static long sMouseDownTime = 0L;
     private static long sSideTouchDownTime = 0L;
     private static volatile int sLastInjectStatus = 1; // 1=ok, -1=SecurityException (INJECT_EVENTS denied), -2=other error
-    private static volatile long sLastInjectDenyLogMs = 0L;
     private static volatile boolean sShuttingDown = false;
     private static volatile boolean sCleanupDoneOnShutdown = false;
     private static volatile boolean sForceRebuild = false;
@@ -2057,32 +2056,10 @@ public class SkyBridgeDaemon implements Runnable {
         return invokeInjectInputMode(ev, targetDisplayId, 0);
     }
 
-    private static boolean invokeInjectInputMode(InputEvent ev, int targetDisplayId, int mode) {
-        if (ev == null || targetDisplayId < 0 || sIIm == null || sMInjectInput == null) return false;
-        try {
-            if (sMSetDisplayId != null) sMSetDisplayId.invoke(ev, targetDisplayId);
-            Object res = sMInjectInput.invoke(sIIm, ev, mode);
-            boolean ok = !(res instanceof Boolean) || (Boolean) res;
-            if (ok) sLastInjectStatus = 1;
-            return ok;
-        } catch (Throwable t) {
-            if (mode != 0) {
-                return invokeInjectInputMode(ev, targetDisplayId, 0);
-            }
-            Throwable root = (t instanceof InvocationTargetException && t.getCause() != null) ? t.getCause() : t;
-            if (root instanceof SecurityException) {
-                sLastInjectStatus = -1;
-                long now = SystemClock.uptimeMillis();
-                if (now - sLastInjectDenyLogMs > 5000L) {
-                    sLastInjectDenyLogMs = now;
-                    System.err.println("EXTBRIDGE_INJECT_SECURITY_DENIED: " + root.getMessage());
-                }
-            } else {
-                sLastInjectStatus = -2;
-                t.printStackTrace();
-            }
-            return false;
-        }
+    private static final com.extbridge.daemon.repo.manager.AndroidInputEventRepository INPUT_EVENTS =
+            com.extbridge.daemon.app.InputEventGraph.create(()->sIIm,()->sMInjectInput,()->sMSetDisplayId,status->sLastInjectStatus=status);
+    private static boolean invokeInjectInputMode(InputEvent ev,int targetDisplayId,int mode){
+        return INPUT_EVENTS.invokeInjectInputMode(ev,targetDisplayId,mode);
     }
 
     private static void focusDisplayForKey(int dispId) {
@@ -2681,56 +2658,12 @@ public class SkyBridgeDaemon implements Runnable {
         dispatchTouchMotionWithDownTime(action, now, sMouseDownTime > 0 ? sMouseDownTime : now, x, y, targetDisplayId);
     }
 
-    private static void dispatchTouchMotionWithDownTime(int action, long now, long downTime, float x, float y, int targetDisplayId) {
-        MotionEvent.PointerProperties[] props = new MotionEvent.PointerProperties[1];
-        props[0] = new MotionEvent.PointerProperties();
-        props[0].id = 0;
-        props[0].toolType = MotionEvent.TOOL_TYPE_FINGER;
-
-        MotionEvent.PointerCoords[] coords = new MotionEvent.PointerCoords[1];
-        coords[0] = new MotionEvent.PointerCoords();
-        coords[0].x = x;
-        coords[0].y = y;
-        coords[0].pressure = (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) ? 0.0f : 1.0f;
-        coords[0].size = 1.0f;
-
-        MotionEvent ev = MotionEvent.obtain(downTime, now, action,
-                1, props, coords, 0, 0, 1.0f, 1.0f, 0, 0, InputDevice.SOURCE_TOUCHSCREEN, 0);
-        try {
-            invokeInjectInput(ev, targetDisplayId);
-        } finally {
-            ev.recycle();
-        }
+    private static void dispatchTouchMotionWithDownTime(int action,long now,long downTime,float x,float y,int targetDisplayId){
+        INPUT_EVENTS.dispatchTouchMotionWithDownTime(action,now,downTime,x,y,targetDisplayId);
     }
 
-    private static void dispatchMouseMotion(int action, long now, float x, float y, int buttonState, int actionButton, float hscroll, float vscroll, int targetDisplayId) throws Exception {
-        MotionEvent.PointerProperties[] props = new MotionEvent.PointerProperties[1];
-        props[0] = new MotionEvent.PointerProperties();
-        props[0].id = 0;
-        props[0].toolType = MotionEvent.TOOL_TYPE_MOUSE;
-
-        MotionEvent.PointerCoords[] coords = new MotionEvent.PointerCoords[1];
-        coords[0] = new MotionEvent.PointerCoords();
-        coords[0].x = x;
-        coords[0].y = y;
-        coords[0].pressure = (buttonState != 0) ? 1.0f : 0.0f;
-        coords[0].size = 1.0f;
-        if (action == MotionEvent.ACTION_SCROLL) {
-            coords[0].setAxisValue(MotionEvent.AXIS_HSCROLL, hscroll);
-            coords[0].setAxisValue(MotionEvent.AXIS_VSCROLL, vscroll);
-        }
-
-        long downTime = (action == MotionEvent.ACTION_HOVER_MOVE || action == MotionEvent.ACTION_SCROLL) ? now : sMouseDownTime;
-        MotionEvent ev = MotionEvent.obtain(downTime, now, action, 1, props, coords,
-                0, buttonState, 1.0f, 1.0f, 0, 0, InputDevice.SOURCE_MOUSE, 0);
-        if (actionButton != 0) {
-            try { MotionEvent.class.getMethod("setActionButton", int.class).invoke(ev, actionButton); } catch (Throwable ignored) {}
-        }
-        try {
-            invokeInjectInput(ev, targetDisplayId);
-        } finally {
-            ev.recycle();
-        }
+    private static void dispatchMouseMotion(int action,long now,float x,float y,int buttonState,int actionButton,float hscroll,float vscroll,int targetDisplayId) throws Exception {
+        INPUT_EVENTS.dispatchMouseMotion(action,now,sMouseDownTime,x,y,buttonState,actionButton,hscroll,vscroll,targetDisplayId);
     }
 
     private static boolean isAllowedLaunchTarget(String pkg, String cls) {
