@@ -3,7 +3,7 @@ import android.os.IBinder;
 import android.os.Parcel;
 /** Existing trusted daemon binder, death linkage and control socket transport. */
 public final class BinderConnectionRepository {
-    private static final String BINDER_DESC="com.extbridge.daemon.IBridgeControl";
+    public static final String BINDER_DESC="com.extbridge.daemon.IBridgeControl";
     private BinderConnectionRepository(){}
     private static final OwnedConnection<IBinder> CONNECTION=new OwnedConnection<>();
     private static volatile IBinder sLinkedBinder;

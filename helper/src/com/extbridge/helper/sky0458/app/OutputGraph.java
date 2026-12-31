@@ -5,7 +5,7 @@ import android.hardware.display.DisplayManager;
 import com.extbridge.common.domain.DisplayCatalog;
 import com.extbridge.common.repo.manager.AndroidScreenRepository;
 import com.extbridge.common.repo.manager.OwnedDisplays;
-import com.extbridge.helper.sky0458.BridgeClient;
+import com.extbridge.helper.sky0458.repo.manager.BinderConnectionRepository;
 import com.extbridge.helper.sky0458.controller.OutputController;
 import com.extbridge.helper.sky0458.domain.OutputDomain;
 import com.extbridge.helper.sky0458.repo.manager.BinderDisplayRepository;
@@ -19,6 +19,6 @@ public final class OutputGraph {
         int local=activity.getDisplay()==null?0:activity.getDisplay().getDisplayId();
         return new OutputController(activity,dm,new OutputService(
                 new DisplayCatalog(new AndroidScreenRepository(dm,new OwnedDisplays(),local)),
-                new OutputDomain(new BinderDisplayRepository(BridgeClient::getService,BridgeClient.BINDER_DESC))));
+                new OutputDomain(new BinderDisplayRepository(BinderConnectionRepository::getService,BinderConnectionRepository.BINDER_DESC))));
     }
 }

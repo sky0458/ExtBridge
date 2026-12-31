@@ -6,7 +6,7 @@ import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import com.extbridge.helper.sky0458.R;
-import com.extbridge.helper.sky0458.BridgeClient;
+import com.extbridge.helper.sky0458.repo.manager.BinderConnectionRepository;
 import com.extbridge.helper.sky0458.controller.OutputController;
 
 /** Independent public-API entry: no overlay, accessibility, adb or daemon activation needed. */
@@ -27,7 +27,7 @@ public final class PresentationActivity extends Activity {
         output=OutputGraph.create(this);
         select.setOnClickListener(v->output.openChooser());
     }
-    @Override protected void onResume(){super.onResume();BridgeClient.requestBinder(this);if(output!=null)output.start();}
+    @Override protected void onResume(){super.onResume();BinderConnectionRepository.requestBinder(this);if(output!=null)output.start();}
     @Override protected void onPause(){if(output!=null)output.stop();super.onPause();}
     @Override protected void onDestroy(){if(output!=null)output.close();super.onDestroy();}
 }

@@ -31,5 +31,9 @@ javac --release 11 -encoding UTF-8 -cp "$out" -d "$out" \
     "$helper/repo/WirelessActivationRepository.java" "$helper/repo/PrivilegedActivationRepository.java" \
     "$helper/domain/WirelessActivationDomain.java" "$helper/domain/PrivilegedActivationDomain.java" "$helper/service/ActivationFlowService.java" tests/ActivationFlowTest.java
 java -cp "$out" ActivationFlowTest
+javac --release 11 -encoding UTF-8 -cp "$out" -d "$out" \
+    bridge/src/com/extbridge/daemon/controller/LegacyInputWireCodec.java tests/LegacyInputWireTest.java
+java -cp "$out" LegacyInputWireTest
 python3 scripts/check-architecture.py
 python3 scripts/audit-full-architecture.py
+python3 scripts/check-helper-wire.py

@@ -44,15 +44,34 @@ for layer, bad in [
     except AssertionError: pass
     else: raise AssertionError("negative architecture fixture escaped "+layer)
 print(f"PASS migrated architecture imports {len(files)} files + 4 negative fixtures")
-# Keep all 36 legacy Binder branches unchanged at source level. Runtime wire/hardware still required.
+# Preserve the 26 unmigrated legacy branches exactly and verify the ten moved
+# input cases remain covered by the actual post-authentication dispatcher.
 baseline=subprocess.check_output(['git','show','ee4eca4b793311d1f41e10fb0c38b0ba3155e369:bridge/src/com/extbridge/daemon/ExtBridge.java'],cwd=ROOT,text=True)
 actual=(daemon/'SkyBridgeDaemon.java').read_text()
 def branches(s):
-    start=s.index('            if (code == 10) {')
-    end=s.index('            return super.onTransact(code, data, reply, flags);',start)
-    s=s[start:end]
-    return s.replace('MirrorGeom ','MirrorGeometry ').replace('com.extbridge.helper.sky0458','com.extbridge.helper')
+    end=s.index('            return super.onTransact(code, data, reply, flags);')
+    s=s[:end]
+    pattern=r'^(?:            if|            } else if) \(code == (\d+)\) \{'
+    found=list(re.finditer(pattern,s,re.M))
+    return {int(m[1]):s[m.end():found[i+1].start() if i+1<len(found) else len(s)]
+            .replace('MirrorGeom ','MirrorGeometry ').replace('com.extbridge.helper.sky0458','com.extbridge.helper')
+            for i,m in enumerate(found)}
 old=branches(baseline);new=branches(actual)
-assert old==new,"legacy Binder branch bodies changed; independent review required"
-assert len(re.findall(r'code == (\d+)\)',old))==36
-print("PASS all 36 legacy transaction bodies source-identical (type/namespace rename normalized)")
+moved={10,11,13,14,17,18,19,41,42,43}
+assert set(old)==set(range(10,45))|{99}
+assert set(new)==set(old)-moved
+assert new=={code:body for code,body in old.items() if code not in moved}, "unmigrated legacy wire branch changed"
+codec=(daemon/'controller/LegacyInputWireCodec.java').read_text()
+observed=set(map(int,re.findall(r'case (\d+):',codec)))
+assert observed==moved
+# Compare ordered request reads and reply writes for all transferred cases.
+def shape(s):
+    return re.findall(r'\b(data\.read(?:Int|Float|String)|reply\.writeInt)\(',s)
+case_parts=re.split(r'case (\d+):',codec)
+for i in range(1,len(case_parts),2):
+    code=int(case_parts[i]);assert shape(case_parts[i+1])==shape(old[code]), f'input v1 field shape changed: {code}'
+auth=actual.index('if (!isTrustedCaller(Binder.getCallingUid()))')
+enforce=actual.index('data.enforceInterface(BINDER_DESC);',actual.index('if (code >= 10 && code <= 99)',auth))
+dispatch=actual.index('legacyInputWire.handles(code)',enforce)
+assert auth<enforce<dispatch
+print("PASS 26 unchanged daemon v1 transaction bodies + 10 migrated input wire shapes and trusted dispatch")

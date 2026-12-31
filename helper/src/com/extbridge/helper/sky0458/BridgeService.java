@@ -144,7 +144,7 @@ public class BridgeService extends Service {
     private volatile boolean mDestroyed = false;
     private final AtomicLong mPollSeq = new AtomicLong(0);
     private final com.extbridge.helper.sky0458.service.LegacyPollService<BridgeClient.Status,BridgeClient.TaskEntry,BridgeClient.SysStatus,BridgeClient.MirrorTelemetry> legacyPoll =
-            com.extbridge.helper.sky0458.app.LegacyPollGraph.create();
+            com.extbridge.helper.sky0458.app.LegacyPollGraph.create(BridgeClient.Status::new,BridgeClient.TaskEntry::new,BridgeClient.SysStatus::new,BridgeClient.MirrorTelemetry::new);
     private String mLastNotifSig = "";
     private NotificationManager mNm;
     private DisplayManager mDm;

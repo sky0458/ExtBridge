@@ -4043,6 +4043,28 @@ public class SkyBridgeDaemon implements Runnable {
         return verifiedUid > 0 && callingUid == verifiedUid;
     }
 
+    // Temporary adapter over pre-existing generation-fenced input runtime. No new input authority.
+    private static final com.extbridge.daemon.controller.LegacyInputWireController legacyInputWire =
+            com.extbridge.daemon.app.LegacyInputGraph.create(new com.extbridge.daemon.repo.LegacyInputCommands() {
+                public int getMode(){return sInputToExt;}
+                public void setModeAndSync(int mode){sInputToExt=mode; syncInput();}
+                public void back(){injectKey(KeyEvent.KEYCODE_BACK,0);}
+                public void home(){injectKey(KeyEvent.KEYCODE_HOME,0);}
+                public void mouse(int action,float a1,float a2){injectMouseAction(action,a1,a2);}
+                public void key(int keyCode,int metaState){injectKey(keyCode,metaState);}
+                public void ascii(String text){injectAscii(text);}
+                public void paste(boolean controlV){
+                    if(controlV)injectKey(KeyEvent.KEYCODE_V,KeyEvent.META_CTRL_ON | KeyEvent.META_CTRL_LEFT_ON);
+                    else injectKey(KeyEvent.KEYCODE_PASTE,0);
+                }
+                public void sideTouch(int action,float x,float y){handleSideDirectTouch(action,x,y);}
+                public boolean capturedMouse(int action,float a1,float a2,float a3){return handleCapturedMirrorMouse(action,a1,a2,a3);}
+                public boolean edgeHover(float x,float y){return triggerEdgeHoverEntry(x,y);}
+                public int cursorX(){return Math.round(sCursorX);}
+                public int cursorY(){return Math.round(sCursorY);}
+                public int lastInjectionStatus(){return sLastInjectStatus;}
+            });
+
     private static class BridgeBinder extends Binder {
         BridgeBinder() {
             attachInterface(null, BINDER_DESC);
@@ -4068,15 +4090,8 @@ public class SkyBridgeDaemon implements Runnable {
                 if (data == null) return false;
                 data.enforceInterface(BINDER_DESC);
             }
-            if (code == 10) {
-                sInputToExt = (sInputToExt == 0) ? 1 : 0;
-                syncInput();
-                if (reply != null) reply.writeInt(sInputToExt);
-                return true;
-            } else if (code == 11) {
-                injectKey(KeyEvent.KEYCODE_BACK, 0);
-                return true;
-            } else if (code == 12) {
+            if (legacyInputWire.handles(code)) return legacyInputWire.transact(code,data,reply);
+            if (code == 12) {
                 boolean useHalfPicker;
                 synchronized (sSplitLock) {
                     useHalfPicker = sSplitActive && getEmptySplitSlot() >= 0;
@@ -4086,12 +4101,6 @@ public class SkyBridgeDaemon implements Runnable {
                 } else {
                     minimizeToExtHome(-1, null);
                 }
-                return true;
-            } else if (code == 13) {
-                injectKey(KeyEvent.KEYCODE_HOME, 0);
-                return true;
-            } else if (code == 14) {
-                if (reply != null) reply.writeInt(sInputToExt);
                 return true;
             } else if (code == 15) {
                 if (reply != null) {
@@ -4157,41 +4166,6 @@ public class SkyBridgeDaemon implements Runnable {
                     reply.writeInt(sPhysH);
                     reply.writeInt(Math.round(sPhysFps * 100f));
                 }
-                return true;
-            } else if (code == 17) {
-                int actionType = data.readInt();
-                float a1 = data.readFloat();
-                float a2 = data.readFloat();
-                injectMouseAction(actionType, a1, a2);
-                if (reply != null) {
-                    reply.writeInt(Math.round(sCursorX));
-                    reply.writeInt(Math.round(sCursorY));
-                    reply.writeInt(sLastInjectStatus);
-                }
-                return true;
-            } else if (code == 18) {
-                int sub = data.readInt();
-                int arg1 = data.readInt();
-                int arg2 = data.readInt();
-                String txt = data.readString();
-                if (sub == 0) {
-                    injectKey(arg1, arg2);
-                } else if (sub == 1) {
-                    injectAscii(txt);
-                } else if (sub == 2) {
-                    if (arg1 == 1) {
-                        injectKey(KeyEvent.KEYCODE_V, KeyEvent.META_CTRL_ON | KeyEvent.META_CTRL_LEFT_ON);
-                    } else {
-                        injectKey(KeyEvent.KEYCODE_PASTE, 0);
-                    }
-                }
-                if (reply != null) reply.writeInt(1);
-                return true;
-            } else if (code == 19) {
-                int mode = data.readInt();
-                sInputToExt = (mode != 0) ? 1 : 0;
-                syncInput();
-                if (reply != null) reply.writeInt(sInputToExt);
                 return true;
             } else if (code == 20) {
                 String pkg = data.readString();
@@ -4410,35 +4384,6 @@ public class SkyBridgeDaemon implements Runnable {
             } else if (code == 40) {
                 boolean ok = grantAppWidgetBind();
                 if (reply != null) reply.writeInt(ok ? 1 : 0);
-                return true;
-            } else if (code == 41) {
-                int action = data.readInt();
-                float sx = data.readFloat();
-                float sy = data.readFloat();
-                handleSideDirectTouch(action, sx, sy);
-                if (reply != null) reply.writeInt(1);
-                return true;
-            } else if (code == 42) {
-                int actionType = data.readInt();
-                float a1 = data.readFloat();
-                float a2 = data.readFloat();
-                float a3 = data.readFloat();
-                boolean stay = handleCapturedMirrorMouse(actionType, a1, a2, a3);
-                if (reply != null) {
-                    reply.writeInt(stay ? 1 : 0);
-                    reply.writeInt(Math.round(sCursorX));
-                    reply.writeInt(Math.round(sCursorY));
-                }
-                return true;
-            } else if (code == 43) {
-                float px = data.readFloat();
-                float py = data.readFloat();
-                boolean entered = triggerEdgeHoverEntry(px, py);
-                if (reply != null) {
-                    reply.writeInt(entered ? 1 : 0);
-                    reply.writeInt(Math.round(sCursorX));
-                    reply.writeInt(Math.round(sCursorY));
-                }
                 return true;
             } else if (code == 44) {
                 int reqTid = data.readInt();

@@ -1,15 +1,10 @@
 package com.extbridge.helper.sky0458;
 
 import android.graphics.Bitmap;
-import android.graphics.BitmapFactory;
-import android.graphics.ColorSpace;
 import android.graphics.Rect;
-import android.hardware.HardwareBuffer;
 import android.os.IBinder;
-import android.os.Parcel;
+import com.extbridge.helper.sky0458.repo.manager.*;
 
-import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -22,389 +17,70 @@ public class BridgeClient {
     public static final int SYS_OPEN_SETTINGS = 5;
     public static final int SYS_SCREEN_DIM = 6;
 
-    public static class TaskEntry {
-        public int taskId;
-        public String pkg;
-        public int flags;
-        public boolean onExt() { return (flags & 1) != 0; }
-        public boolean isRunning() { return (flags & 2) != 0; }
-        public boolean isTopExt() { return (flags & 4) != 0; }
-        public boolean isFreeform() { return (flags & 8) != 0; }
-        public boolean isInSplit() { return (flags & 16) != 0; }
-    }
+    public static class TaskEntry extends com.extbridge.helper.sky0458.model.LegacyTaskRecord {}
 
-    public static class SysStatus {
-        public boolean valid;
-        public boolean wifiOn;
-        public String wifiSsid = "";
-        public boolean btOn;
-        public String btName = "";
-        public boolean airplaneOn;
-        public boolean powerSaveOn;
-        public boolean screenDimmed;
-    }
+    public static class SysStatus extends com.extbridge.helper.sky0458.model.LegacySystemRecord {}
 
-    private static volatile Bitmap sCachedWpBitmap;
     public static class Status extends com.extbridge.helper.sky0458.model.LegacyStatusRecord {}
 
-    public static class MirrorTelemetry {
-        public boolean valid;
-        public String audioRoute = "平板外放";
-        public String audioDetail = "";
-        public String mediaPkg = "";
-        public int mediaState = 0; // 0=none, 1=stopped, 2=paused, 3=playing
-        public String mediaTitle = "";
-        public String mediaSubtitle = "";
-        public String calendarText = "";
-        public String battDetail = "";
-        public String wifiDetail = "";
-    }
+    public static class MirrorTelemetry extends com.extbridge.helper.sky0458.model.LegacyTelemetryRecord {}
 
     public static void setOnBinderReady(Runnable r){com.extbridge.helper.sky0458.repo.manager.BinderConnectionRepository.setOnBinderReady(r);}
     public static void removeOnBinderReady(Runnable r){com.extbridge.helper.sky0458.repo.manager.BinderConnectionRepository.removeOnBinderReady(r);}
     public static void setBinder(IBinder b){com.extbridge.helper.sky0458.repo.manager.BinderConnectionRepository.setBinder(b);}
     public static void requestBinder(android.content.Context ctx){com.extbridge.helper.sky0458.repo.manager.BinderConnectionRepository.requestBinder(ctx);}
     public static IBinder getService(){return com.extbridge.helper.sky0458.repo.manager.BinderConnectionRepository.getService();}
-    private static void sendCtlSocketCmdAsync(String cmd){com.extbridge.helper.sky0458.repo.manager.BinderConnectionRepository.sendCtlSocketCmdAsync(cmd);}
-    private static Parcel obtainInterfaceParcel(){return com.extbridge.helper.sky0458.repo.manager.BinderConnectionRepository.obtainInterfaceParcel();}
 
     public static Status getStatus(){
         return com.extbridge.helper.sky0458.repo.manager.LegacyStatusRepository.read(new Status());
     }
 
-    public static int toggleInput() {
-        return simpleCall(10);
-    }
+    public static int toggleInput(){return LegacyInputWireRepository.toggleInput();}
 
-    public static int setInputMode(int mode) {
-        IBinder b = getService();
-        if (b == null) return -1;
-        Parcel d = obtainInterfaceParcel();
-        Parcel r = Parcel.obtain();
-        try {
-            d.writeInt(mode);
-            b.transact(19, d, r, 0);
-            return r.readInt();
-        } catch (Throwable t) {
-            return -1;
-        } finally {
-            d.recycle();
-            r.recycle();
-        }
-    }
+    public static int setInputMode(int mode){return LegacyInputWireRepository.setInputMode(mode);}
 
-    public static void sendBack() { simpleOneWay(11); }
-    public static void relaunchLauncher() { simpleOneWay(12); }
-    public static void sendHome() { simpleOneWay(13); }
-    public static void rebuild() { simpleOneWay(21); }
+    public static void sendBack(){LegacyInputWireRepository.sendBack();}
+    public static void relaunchLauncher(){LegacyTaskWireRepository.relaunchLauncher();}
+    public static void sendHome(){LegacyInputWireRepository.sendHome();}
+    public static void rebuild(){LegacyDisplayWireRepository.rebuild();}
 
     public static boolean applyConfig(int w, int h, int dpi, float fps, int physModeId) {
         return applyConfig(w, h, dpi, fps, physModeId, -1);
     }
 
-    public static class ApplyResult {
-        public boolean ok;
-        public int physResult; // 0=ok/unchanged, 1=switched, -1=edid unsupported, -2=invoke failed, -3=system locked physical mode
-        public int physW;
-        public int physH;
-        public float physFps;
-    }
+    public static class ApplyResult extends com.extbridge.helper.sky0458.model.LegacyApplyRecord {}
 
     public static boolean applyConfig(int w, int h, int dpi, float fps, int physModeId, int rot) {
         return applyConfigDetailed(w, h, dpi, fps, physModeId, rot).ok;
     }
 
-    public static ApplyResult applyConfigDetailed(int w, int h, int dpi, float fps, int physModeId, int rot) {
-        ApplyResult res = new ApplyResult();
-        IBinder b = getService();
-        if (b == null) return res;
-        Parcel d = obtainInterfaceParcel();
-        Parcel r = Parcel.obtain();
-        try {
-            d.writeInt(w);
-            d.writeInt(h);
-            d.writeInt(dpi);
-            d.writeInt(Math.round(fps * 100f));
-            d.writeInt(physModeId);
-            d.writeInt(rot);
-            b.transact(16, d, r, 0);
-            res.ok = r.readInt() == 1;
-            if (r.dataAvail() >= 16) {
-                res.physResult = r.readInt();
-                res.physW = r.readInt();
-                res.physH = r.readInt();
-                res.physFps = r.readInt() / 100f;
-            }
-            return res;
-        } catch (Throwable t) {
-            return res;
-        } finally {
-            d.recycle();
-            r.recycle();
-        }
-    }
+    public static ApplyResult applyConfigDetailed(int w, int h, int dpi, float fps, int physModeId, int rot){return LegacyDisplayWireRepository.applyConfigDetailed(w, h, dpi, fps, physModeId, rot, new ApplyResult());}
 
-    public static void shutdownDaemon(android.content.Context ctx) {
-        sendCtlSocketCmdAsync("SHUTDOWN");
-        IBinder b = getService();
-        if (b != null) {
-            Parcel d = obtainInterfaceParcel();
-            Parcel r = Parcel.obtain();
-            try {
-                b.transact(99, d, r, 0);
-            } catch (Throwable ignored) {
-            } finally {
-                d.recycle();
-                r.recycle();
-            }
-        }
-        com.extbridge.helper.sky0458.repo.manager.BinderConnectionRepository.clear(b);
-    }
+    public static void shutdownDaemon(android.content.Context ctx){LegacySystemWireRepository.shutdownDaemon(ctx);}
 
-    public static int[] sendMouse(int actionType, float a1, float a2) {
-        IBinder b = getService();
-        if (b == null) return null;
-        Parcel d = obtainInterfaceParcel();
-        Parcel r = Parcel.obtain();
-        try {
-            d.writeInt(actionType);
-            d.writeFloat(a1);
-            d.writeFloat(a2);
-            if (!b.transact(17, d, r, 0) || r.dataAvail() < 8) return null;
-            int cx = r.readInt();
-            int cy = r.readInt();
-            int inj = r.dataAvail() >= 4 ? r.readInt() : 1;
-            return new int[]{cx, cy, inj};
-        } catch (Throwable t) {
-            return null;
-        } finally {
-            d.recycle();
-            r.recycle();
-        }
-    }
+    public static int[] sendMouse(int actionType, float a1, float a2){return LegacyInputWireRepository.sendMouse(actionType, a1, a2);}
 
-    public static void sendKey(int keyCode, int metaState) {
-        IBinder b = getService();
-        if (b == null) return;
-        Parcel d = obtainInterfaceParcel();
-        Parcel r = Parcel.obtain();
-        try {
-            d.writeInt(0);
-            d.writeInt(keyCode);
-            d.writeInt(metaState);
-            d.writeString(null);
-            b.transact(18, d, r, 0);
-        } catch (Throwable ignored) {
-        } finally {
-            d.recycle();
-            r.recycle();
-        }
-    }
+    public static void sendKey(int keyCode, int metaState){LegacyInputWireRepository.sendKey(keyCode, metaState);}
 
-    public static void sendAscii(String txt) {
-        IBinder b = getService();
-        if (b == null) return;
-        Parcel d = obtainInterfaceParcel();
-        Parcel r = Parcel.obtain();
-        try {
-            d.writeInt(1);
-            d.writeInt(0);
-            d.writeInt(0);
-            d.writeString(txt);
-            b.transact(18, d, r, 0);
-        } catch (Throwable ignored) {
-        } finally {
-            d.recycle();
-            r.recycle();
-        }
-    }
+    public static void sendAscii(String txt){LegacyInputWireRepository.sendAscii(txt);}
 
-    public static void sendPaste(boolean useCtrlV) {
-        IBinder b = getService();
-        if (b == null) return;
-        Parcel d = obtainInterfaceParcel();
-        Parcel r = Parcel.obtain();
-        try {
-            d.writeInt(2);
-            d.writeInt(useCtrlV ? 1 : 0);
-            d.writeInt(0);
-            d.writeString(null);
-            b.transact(18, d, r, 0);
-        } catch (Throwable ignored) {
-        } finally {
-            d.recycle();
-            r.recycle();
-        }
-    }
+    public static void sendPaste(boolean useCtrlV){LegacyInputWireRepository.sendPaste(useCtrlV);}
 
-    public static boolean launchComponent(String pkg, String cls) {
-        IBinder b = getService();
-        if (b == null) return false;
-        Parcel d = obtainInterfaceParcel();
-        Parcel r = Parcel.obtain();
-        try {
-            d.writeString(pkg);
-            d.writeString(cls);
-            return b.transact(20, d, r, 0) && r.dataAvail() >= 4 && r.readInt() == 1;
-        } catch (Throwable ignored) {
-            return false;
-        } finally {
-            d.recycle();
-            r.recycle();
-        }
-    }
+    public static boolean launchComponent(String pkg, String cls){return LegacyTaskWireRepository.launchComponent(pkg, cls);}
 
-    public static Bitmap getWallpaperBitmap(boolean force) {
-        if (!force && sCachedWpBitmap != null && !sCachedWpBitmap.isRecycled()) {
-            return sCachedWpBitmap;
-        }
-        IBinder b = getService();
-        if (b == null) return sCachedWpBitmap;
-        Parcel d = obtainInterfaceParcel();
-        Parcel r = Parcel.obtain();
-        try {
-            d.writeInt(force ? 1 : 0);
-            if (b.transact(22, d, r, 0)) {
-                byte[] bytes = r.createByteArray();
-                if (bytes != null && bytes.length > 0) {
-                    Bitmap bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.length);
-                    if (bmp != null) {
-                        sCachedWpBitmap = bmp;
-                        return bmp;
-                    }
-                }
-            }
-        } catch (Throwable ignored) {
-        } finally {
-            d.recycle();
-            r.recycle();
-        }
-        return sCachedWpBitmap;
-    }
+    public static Bitmap getWallpaperBitmap(boolean force){return LegacyGraphicsWireRepository.getWallpaperBitmap(force);}
 
-    public static List<TaskEntry> getTasks() {
-        List<TaskEntry> out = new ArrayList<>();
-        IBinder b = getService();
-        if (b == null) return out;
-        Parcel d = obtainInterfaceParcel();
-        Parcel r = Parcel.obtain();
-        try {
-            if (b.transact(23, d, r, 0)) {
-                int n = r.readInt();
-                for (int i = 0; i < n && i < 20; i++) {
-                    TaskEntry te = new TaskEntry();
-                    te.taskId = r.readInt();
-                    te.pkg = r.readString();
-                    te.flags = r.readInt();
-                    if (te.pkg != null && !te.pkg.isEmpty()) out.add(te);
-                }
-            }
-        } catch (Throwable ignored) {
-        } finally {
-            d.recycle();
-            r.recycle();
-        }
-        return out;
-    }
+    public static List<TaskEntry> getTasks(){return LegacyTaskWireRepository.getTasks(TaskEntry::new);}
 
-    public static boolean switchToTask(int taskId, String pkg) {
-        IBinder b = getService();
-        if (b == null) return false;
-        Parcel d = obtainInterfaceParcel();
-        Parcel r = Parcel.obtain();
-        try {
-            d.writeInt(taskId);
-            d.writeString(pkg);
-            b.transact(24, d, r, 0);
-            return r.readInt() == 1;
-        } catch (Throwable ignored) {
-            return false;
-        } finally {
-            d.recycle();
-            r.recycle();
-        }
-    }
+    public static boolean switchToTask(int taskId, String pkg){return LegacyTaskWireRepository.switchToTask(taskId, pkg);}
 
-    public static boolean minimizeToExtHome(int taskId, String pkg) {
-        IBinder b = getService();
-        if (b == null) return false;
-        Parcel d = obtainInterfaceParcel();
-        Parcel r = Parcel.obtain();
-        try {
-            d.writeInt(taskId);
-            d.writeString(pkg);
-            b.transact(37, d, r, 0);
-            return r.readInt() == 1;
-        } catch (Throwable ignored) {
-            return false;
-        } finally {
-            d.recycle();
-            r.recycle();
-        }
-    }
+    public static boolean minimizeToExtHome(int taskId, String pkg){return LegacyTaskWireRepository.minimizeToExtHome(taskId, pkg);}
 
-    public static boolean removeTask(int taskId) {
-        IBinder b = getService();
-        if (b == null) return false;
-        Parcel d = obtainInterfaceParcel();
-        Parcel r = Parcel.obtain();
-        try {
-            d.writeInt(taskId);
-            b.transact(25, d, r, 0);
-            return r.readInt() == 1;
-        } catch (Throwable ignored) {
-            return false;
-        } finally {
-            d.recycle();
-            r.recycle();
-        }
-    }
+    public static boolean removeTask(int taskId){return LegacyTaskWireRepository.removeTask(taskId);}
 
-    public static SysStatus getSysStatus() {
-        SysStatus st = new SysStatus();
-        IBinder b = getService();
-        if (b == null) return st;
-        Parcel d = obtainInterfaceParcel();
-        Parcel r = Parcel.obtain();
-        try {
-            if (b.transact(26, d, r, 0)) {
-                st.valid = true;
-                st.wifiOn = r.readInt() == 1;
-                String ws = r.readString();
-                st.wifiSsid = ws != null ? ws : "";
-                st.btOn = r.readInt() == 1;
-                String bn = r.readString();
-                st.btName = bn != null ? bn : "";
-                st.airplaneOn = r.readInt() == 1;
-                st.powerSaveOn = r.readInt() == 1;
-                st.screenDimmed = (r.dataAvail() >= 4) && (r.readInt() == 1);
-            }
-        } catch (Throwable ignored) {
-        } finally {
-            d.recycle();
-            r.recycle();
-        }
-        return st;
-    }
+    public static SysStatus getSysStatus(){return LegacySystemWireRepository.getSysStatus(new SysStatus());}
 
-    public static boolean execSysAction(int act, int arg, String str) {
-        IBinder b = getService();
-        if (b == null) return false;
-        Parcel d = obtainInterfaceParcel();
-        Parcel r = Parcel.obtain();
-        try {
-            d.writeInt(act);
-            d.writeInt(arg);
-            d.writeString(str);
-            b.transact(27, d, r, 0);
-            return r.readInt() == 1;
-        } catch (Throwable ignored) {
-            return false;
-        } finally {
-            d.recycle();
-            r.recycle();
-        }
-    }
+    public static boolean execSysAction(int act, int arg, String str){return LegacySystemWireRepository.execSysAction(act, arg, str);}
 
     public static final int MIRROR_MODE_DEX = 0;
     public static final int MIRROR_MODE_MIRROR = 1;
@@ -413,64 +89,19 @@ public class BridgeClient {
         return mode == MIRROR_MODE_MIRROR ? "原生镜像" : "DeX 扩展桌面";
     }
 
-    public static int setMirrorMode(int mode) {
-        IBinder b = getService();
-        if (b == null) return -1;
-        Parcel d = obtainInterfaceParcel();
-        Parcel r = Parcel.obtain();
-        try {
-            d.writeInt(mode);
-            b.transact(28, d, r, 0);
-            return r.readInt();
-        } catch (Throwable ignored) {
-            return -1;
-        } finally {
-            d.recycle();
-            r.recycle();
-        }
-    }
+    public static int setMirrorMode(int mode){return LegacyDisplayWireRepository.setMirrorMode(mode);}
 
     public static int toggleMirrorMode() {
         return setMirrorMode(-1);
     }
 
-    public static int setFullscreenPolicy(int enable) {
-        IBinder b = getService();
-        if (b == null) return -1;
-        Parcel d = obtainInterfaceParcel();
-        Parcel r = Parcel.obtain();
-        try {
-            d.writeInt(enable);
-            b.transact(29, d, r, 0);
-            return r.readInt();
-        } catch (Throwable ignored) {
-            return -1;
-        } finally {
-            d.recycle();
-            r.recycle();
-        }
-    }
+    public static int setFullscreenPolicy(int enable){return LegacyDisplayWireRepository.setFullscreenPolicy(enable);}
 
     public static int toggleFullscreenPolicy() {
         return setFullscreenPolicy(-1);
     }
 
-    public static int setRotation(int rot) {
-        IBinder b = getService();
-        if (b == null) return -1;
-        Parcel d = obtainInterfaceParcel();
-        Parcel r = Parcel.obtain();
-        try {
-            d.writeInt(rot);
-            b.transact(34, d, r, 0);
-            return r.readInt();
-        } catch (Throwable ignored) {
-            return -1;
-        } finally {
-            d.recycle();
-            r.recycle();
-        }
-    }
+    public static int setRotation(int rot){return LegacyDisplayWireRepository.setRotation(rot);}
 
     public static int cycleRotation() {
         return setRotation(-1);
@@ -507,76 +138,13 @@ public class BridgeClient {
         }
     }
 
-    public static int prepareAppLaunch(String pkg) {
-        if (pkg == null || pkg.isEmpty()) return 0;
-        IBinder b = getService();
-        if (b == null) return 0;
-        Parcel d = obtainInterfaceParcel();
-        Parcel r = Parcel.obtain();
-        try {
-            d.writeString(pkg);
-            b.transact(30, d, r, 0);
-            return r.readInt();
-        } catch (Throwable ignored) {
-            return 0;
-        } finally {
-            d.recycle();
-            r.recycle();
-        }
-    }
+    public static int prepareAppLaunch(String pkg){return LegacyTaskWireRepository.prepareAppLaunch(pkg);}
 
-    public static Map<String, Integer> getAllAppModes() {
-        Map<String, Integer> map = new HashMap<>();
-        IBinder b = getService();
-        if (b == null) return map;
-        Parcel d = obtainInterfaceParcel();
-        Parcel r = Parcel.obtain();
-        try {
-            b.transact(31, d, r, 0);
-            String s = r.readString();
-            if (s != null && !s.isEmpty()) {
-                for (String item : s.split(";")) {
-                    int eq = item.indexOf('=');
-                    if (eq > 0 && eq < item.length() - 1) {
-                        String pkg = item.substring(0, eq).trim();
-                        int mode = Integer.parseInt(item.substring(eq + 1).trim());
-                        if (!pkg.isEmpty() && mode >= 0 && mode <= 3) {
-                            map.put(pkg, mode);
-                        }
-                    }
-                }
-            }
-        } catch (Throwable ignored) {
-        } finally {
-            d.recycle();
-            r.recycle();
-        }
-        return map;
-    }
+    public static Map<String, Integer> getAllAppModes(){return LegacyTaskWireRepository.getAllAppModes();}
 
-    public static boolean setAppMode(String pkg, int mode, boolean restart) {
-        if (pkg == null || pkg.isEmpty()) return false;
-        IBinder b = getService();
-        if (b == null) return false;
-        Parcel d = obtainInterfaceParcel();
-        Parcel r = Parcel.obtain();
-        try {
-            d.writeString(pkg);
-            d.writeInt(mode);
-            d.writeInt(restart ? 1 : 0);
-            b.transact(32, d, r, 0);
-            return r.readInt() == 1;
-        } catch (Throwable ignored) {
-            return false;
-        } finally {
-            d.recycle();
-            r.recycle();
-        }
-    }
+    public static boolean setAppMode(String pkg, int mode, boolean restart){return LegacyTaskWireRepository.setAppMode(pkg, mode, restart);}
 
-    public static boolean resetAllAppModes() {
-        return simpleCall(33) == 1;
-    }
+    public static boolean resetAllAppModes(){return LegacyTaskWireRepository.resetAllAppModes();}
 
     public static final int SPLIT_ASSIGN_LEFT_TOP = 1;
     public static final int SPLIT_ASSIGN_RIGHT_BOTTOM = 2;
@@ -585,133 +153,17 @@ public class BridgeClient {
     public static final int SPLIT_SWAP = 5;
     public static final int SPLIT_EXIT = 6;
 
-    public static final class SplitResult {
-        public boolean ok;
-        public boolean splitActive;
-        public int ratioPct = 50;
-        public String slot0Pkg = "";
-        public String slot1Pkg = "";
-    }
+    public static final class SplitResult extends com.extbridge.helper.sky0458.model.LegacySplitRecord {}
 
-    public static SplitResult splitActionDetailed(int action, int arg, String pkg, String cls) {
-        SplitResult res = new SplitResult();
-        IBinder b = getService();
-        if (b == null) return res;
-        Parcel d = obtainInterfaceParcel();
-        Parcel r = Parcel.obtain();
-        try {
-            d.writeInt(action);
-            d.writeInt(arg);
-            d.writeString(pkg != null ? pkg : "");
-            d.writeString(cls != null ? cls : "");
-            if (b.transact(35, d, r, 0)) {
-                res.ok = r.readInt() == 1;
-                if (r.dataAvail() >= 8) {
-                    res.splitActive = r.readInt() == 1;
-                    res.ratioPct = r.readInt();
-                    String s0 = r.readString();
-                    String s1 = r.readString();
-                    res.slot0Pkg = s0 != null ? s0 : "";
-                    res.slot1Pkg = s1 != null ? s1 : "";
-                }
-            }
-            return res;
-        } catch (Throwable ignored) {
-            return res;
-        } finally {
-            d.recycle();
-            r.recycle();
-        }
-    }
+    public static SplitResult splitActionDetailed(int action, int arg, String pkg, String cls){return LegacyTaskWireRepository.splitActionDetailed(action, arg, pkg, cls, new SplitResult());}
 
     public static boolean splitAction(int action, int arg, String pkg, String cls) {
         return splitActionDetailed(action, arg, pkg, cls).ok;
     }
 
-    public static final class TaskSnapshotData {
-        public Bitmap bitmap;
-        public Rect bounds;
-        public boolean ownBitmap;
-    }
+    public static final class TaskSnapshotData extends com.extbridge.helper.sky0458.model.LegacySnapshotRecord<Bitmap, Rect> {}
 
-    private static volatile boolean sHwBufSnapshotBlocked = false;
-
-    public static TaskSnapshotData captureTaskSnapshot(int taskId, String pkg, boolean live) {
-        if (!sHwBufSnapshotBlocked) {
-            TaskSnapshotData hw = captureTaskSnapshotInternal(taskId, pkg, live, false);
-            if (hw != null) return hw;
-        }
-        return captureTaskSnapshotInternal(taskId, pkg, live, true);
-    }
-
-    private static TaskSnapshotData captureTaskSnapshotInternal(int taskId, String pkg, boolean live, boolean forceJpeg) {
-        IBinder b = getService();
-        if (b == null) return new TaskSnapshotData();
-        Parcel d = obtainInterfaceParcel();
-        Parcel r = Parcel.obtain();
-        HardwareBuffer hb = null;
-        try {
-            int flags = (live ? 1 : 0) | (forceJpeg ? 2 : 0);
-            d.writeInt(taskId);
-            d.writeString(pkg != null ? pkg : "");
-            d.writeInt(flags);
-            if (!b.transact(44, d, r, 0) || r.dataAvail() < 4) {
-                if (!forceJpeg) {
-                    sHwBufSnapshotBlocked = true;
-                    return null;
-                }
-                return new TaskSnapshotData();
-            }
-            TaskSnapshotData out = new TaskSnapshotData();
-            int hasBounds = r.readInt();
-            if (hasBounds == 1 && r.dataAvail() >= 16) {
-                out.bounds = new Rect(r.readInt(), r.readInt(), r.readInt(), r.readInt());
-            }
-            if (r.dataAvail() < 4) return out;
-            int snapType = r.readInt();
-            if (snapType == 1) {
-                int csOrd = r.readInt();
-                hb = HardwareBuffer.CREATOR.createFromParcel(r);
-                if (hb != null && !hb.isClosed() && hb.getWidth() > 0 && hb.getHeight() > 0) {
-                    ColorSpace.Named[] names = ColorSpace.Named.values();
-                    ColorSpace cs = ColorSpace.get(
-                            (csOrd >= 0 && csOrd < names.length) ? names[csOrd] : ColorSpace.Named.SRGB);
-                    Bitmap bmp = Bitmap.wrapHardwareBuffer(hb, cs);
-                    if (bmp != null) {
-                        out.bitmap = bmp;
-                        out.ownBitmap = true;
-                        return out;
-                    }
-                }
-                if (!forceJpeg) {
-                    sHwBufSnapshotBlocked = true;
-                    return null;
-                }
-            } else if (snapType == 2) {
-                byte[] bytes = r.createByteArray();
-                if (bytes != null && bytes.length > 0) {
-                    Bitmap bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.length);
-                    if (bmp != null) {
-                        out.bitmap = bmp;
-                        out.ownBitmap = true;
-                    }
-                }
-            }
-            return out;
-        } catch (Throwable t) {
-            if (!forceJpeg) {
-                sHwBufSnapshotBlocked = true;
-                return null;
-            }
-            return new TaskSnapshotData();
-        } finally {
-            if (hb != null && !hb.isClosed()) {
-                try { hb.close(); } catch (Throwable ignored) {}
-            }
-            d.recycle();
-            r.recycle();
-        }
-    }
+    public static TaskSnapshotData captureTaskSnapshot(int taskId, String pkg, boolean live){return LegacyGraphicsWireRepository.captureTaskSnapshot(taskId, pkg, live, TaskSnapshotData::new);}
 
     public static boolean assignSplitSlot(int slot, String pkg, String cls) {
         return splitAction(slot == 0 ? SPLIT_ASSIGN_LEFT_TOP : SPLIT_ASSIGN_RIGHT_BOTTOM, -1, pkg, cls);
@@ -734,24 +186,7 @@ public class BridgeClient {
     }
 
     /** Switches a task between floating freeform window (1) and fullscreen (0); -1 toggles. */
-    public static int toggleTaskFreeform(int taskId, String pkg, int enableFreeform) {
-        IBinder b = getService();
-        if (b == null) return -1;
-        Parcel d = obtainInterfaceParcel();
-        Parcel r = Parcel.obtain();
-        try {
-            d.writeInt(taskId);
-            d.writeString(pkg != null ? pkg : "");
-            d.writeInt(enableFreeform);
-            b.transact(36, d, r, 0);
-            return r.readInt();
-        } catch (Throwable ignored) {
-            return -1;
-        } finally {
-            d.recycle();
-            r.recycle();
-        }
-    }
+    public static int toggleTaskFreeform(int taskId, String pkg, int enableFreeform){return LegacyTaskWireRepository.toggleTaskFreeform(taskId, pkg, enableFreeform);}
 
     public static final int MIRROR_SIDE_OFF = 0;
     public static final int MIRROR_SIDE_ALIGN_LEFT = 1;
@@ -941,145 +376,16 @@ public class BridgeClient {
         return "靠左/靠上 · 融合大边栏";
     }
 
-    public static int setMirrorSideMode(int mode) {
-        IBinder b = getService();
-        if (b == null) return -1;
-        Parcel d = obtainInterfaceParcel();
-        Parcel r = Parcel.obtain();
-        try {
-            d.writeInt(mode);
-            b.transact(38, d, r, 0);
-            return r.readInt();
-        } catch (Throwable ignored) {
-            return -1;
-        } finally {
-            d.recycle();
-            r.recycle();
-        }
-    }
+    public static int setMirrorSideMode(int mode){return LegacyDisplayWireRepository.setMirrorSideMode(mode);}
 
-    public static MirrorTelemetry getMirrorTelemetry() {
-        MirrorTelemetry mt = new MirrorTelemetry();
-        IBinder b = getService();
-        if (b == null) return mt;
-        Parcel d = obtainInterfaceParcel();
-        Parcel r = Parcel.obtain();
-        try {
-            if (b.transact(39, d, r, 0)) {
-                mt.valid = true;
-                String ar = r.readString();
-                String ad = r.readString();
-                String mp = r.readString();
-                int ms = r.readInt();
-                String ttl = r.readString();
-                String sub = r.readString();
-                String cal = r.readString();
-                String bat = r.readString();
-                String wif = r.readString();
-                if (ar != null && !ar.isEmpty()) mt.audioRoute = ar;
-                if (ad != null) mt.audioDetail = ad;
-                if (mp != null) mt.mediaPkg = mp;
-                mt.mediaState = ms;
-                if (ttl != null) mt.mediaTitle = ttl;
-                if (sub != null) mt.mediaSubtitle = sub;
-                if (cal != null) mt.calendarText = cal;
-                if (bat != null) mt.battDetail = bat;
-                if (wif != null) mt.wifiDetail = wif;
-            }
-        } catch (Throwable ignored) {
-        } finally {
-            d.recycle();
-            r.recycle();
-        }
-        return mt;
-    }
+    public static MirrorTelemetry getMirrorTelemetry(){return LegacySystemWireRepository.getMirrorTelemetry(new MirrorTelemetry());}
 
-    public static boolean ensureAppWidgetPermission() {
-        return simpleCall(40) == 1;
-    }
+    public static boolean ensureAppWidgetPermission(){return LegacySystemWireRepository.ensureAppWidgetPermission();}
 
-    public static void sendSideTouch(int actionMasked, float sx, float sy) {
-        IBinder b = getService();
-        if (b == null) return;
-        Parcel d = obtainInterfaceParcel();
-        Parcel r = Parcel.obtain();
-        try {
-            d.writeInt(actionMasked);
-            d.writeFloat(sx);
-            d.writeFloat(sy);
-            b.transact(41, d, r, 0);
-        } catch (Throwable ignored) {
-        } finally {
-            d.recycle();
-            r.recycle();
-        }
-    }
+    public static void sendSideTouch(int actionMasked, float sx, float sy){LegacyInputWireRepository.sendSideTouch(actionMasked, sx, sy);}
 
-    public static int[] sendCapturedMirrorMouse(int actionType, float a1, float a2, float a3) {
-        IBinder b = getService();
-        if (b == null) return new int[]{0, 0, 0};
-        Parcel d = obtainInterfaceParcel();
-        Parcel r = Parcel.obtain();
-        try {
-            d.writeInt(actionType);
-            d.writeFloat(a1);
-            d.writeFloat(a2);
-            d.writeFloat(a3);
-            if (b.transact(42, d, r, 0)) {
-                return new int[]{r.readInt(), r.readInt(), r.readInt()};
-            }
-        } catch (Throwable ignored) {
-        } finally {
-            d.recycle();
-            r.recycle();
-        }
-        return new int[]{0, 0, 0};
-    }
+    public static int[] sendCapturedMirrorMouse(int actionType, float a1, float a2, float a3){return LegacyInputWireRepository.sendCapturedMirrorMouse(actionType, a1, a2, a3);}
 
-    public static int[] notifyMirrorEdgeHover(float px, float py) {
-        IBinder b = getService();
-        if (b == null) return new int[]{0, 0, 0};
-        Parcel d = obtainInterfaceParcel();
-        Parcel r = Parcel.obtain();
-        try {
-            d.writeFloat(px);
-            d.writeFloat(py);
-            if (b.transact(43, d, r, 0)) {
-                return new int[]{r.readInt(), r.readInt(), r.readInt()};
-            }
-        } catch (Throwable ignored) {
-        } finally {
-            d.recycle();
-            r.recycle();
-        }
-        return new int[]{0, 0, 0};
-    }
+    public static int[] notifyMirrorEdgeHover(float px, float py){return LegacyInputWireRepository.notifyMirrorEdgeHover(px, py);}
 
-    private static int simpleCall(int code) {
-        IBinder b = getService();
-        if (b == null) return -1;
-        Parcel d = obtainInterfaceParcel();
-        Parcel r = Parcel.obtain();
-        try {
-            b.transact(code, d, r, 0);
-            return r.readInt();
-        } catch (Throwable t) {
-            return -1;
-        } finally {
-            d.recycle();
-            r.recycle();
-        }
-    }
-
-    private static void simpleOneWay(int code) {
-        IBinder b = getService();
-        if (b == null) return;
-        Parcel d = obtainInterfaceParcel();
-        try {
-            b.transact(code, d, null, IBinder.FLAG_ONEWAY);
-        } catch (Throwable ignored) {
-        } finally {
-            d.recycle();
-        }
-    }
 }
