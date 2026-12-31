@@ -32,3 +32,5 @@ Thumbs.db
 *.iml
 .gradle/
 local.properties
+
+.kotlin/
