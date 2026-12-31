@@ -32,8 +32,13 @@ javac --release 11 -encoding UTF-8 -cp "$out" -d "$out" \
     "$helper/domain/WirelessActivationDomain.java" "$helper/domain/PrivilegedActivationDomain.java" "$helper/service/ActivationFlowService.java" tests/ActivationFlowTest.java
 java -cp "$out" ActivationFlowTest
 javac --release 11 -encoding UTF-8 -cp "$out" -d "$out" \
-    bridge/src/com/extbridge/daemon/controller/LegacyInputWireCodec.java tests/LegacyInputWireTest.java
+    bridge/src/com/extbridge/daemon/controller/LegacyInputWireCodec.java tests/LegacyInputWireTest.java \
+    bridge/src/com/extbridge/daemon/controller/LegacyOutputWireCodec.java tests/LegacyOutputWireTest.java
 java -cp "$out" LegacyInputWireTest
+java -cp "$out" LegacyOutputWireTest
+javac --release 11 -encoding UTF-8 -cp "$out" -d "$out" tests/LegacyProjectionTest.java tests/LegacyRestoreTest.java
+java -cp "$out" LegacyProjectionTest
+java -cp "$out" LegacyRestoreTest
 python3 scripts/check-architecture.py
 python3 scripts/audit-full-architecture.py
 python3 scripts/check-helper-wire.py

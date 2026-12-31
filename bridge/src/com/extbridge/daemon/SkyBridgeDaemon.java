@@ -998,6 +998,47 @@ public class SkyBridgeDaemon implements Runnable {
         return false;
     }
 
+    // Existing platform resources stay behind a narrow mode lifecycle port.
+    private static final com.extbridge.daemon.service.LegacyProjectionService legacyProjection =
+            com.extbridge.daemon.app.LegacyProjectionGraph.create(new com.extbridge.daemon.repo.LegacyProjectionRepository(){
+                public boolean mirrorMode(){return sMirrorMode==1;}
+                public boolean desktopPresent(){return sVd!=null;}
+                public boolean mirrorPresent(){return sMir0Sc!=null;}
+                public boolean sidePresent(){return sSideVd!=null;}
+                public boolean rootPresent(){return sRootSc!=null;}
+                public boolean stockFallback(){return "NATIVE_MIRROR_STOCK".equals(sRenderMode);}
+                public boolean forceRebuild(){return sForceRebuild;}
+                public void clearForceRebuild(){sForceRebuild=false;}
+                public void clearSideAttempt(){sSideVdAttempted=false;}
+                public int sideMode(){return sMirrorSideMode;}
+                public boolean sideAttempted(){return sSideVdAttempted;}
+                public int lastSideAttemptMode(){return sLastSideVdAttemptMode;}
+                public int externalId(){return sExtId;}
+                public int sideId(){return sSideVdId;}
+                public int lastPushedId(){return sLastPushedExtId;}
+                public void markPushedId(int id){sLastPushedExtId=id;}
+                public boolean helperBinderAlive(){return sHelperProcToken!=null&&sHelperProcToken.pingBinder();}
+                public void cleanup(){cleanupDisplay(false);}
+                public void attachMirror(int id){attachMirrorDisplay(id);}
+                public void attachDesktop(int id){attachDisplay(id);}
+                public boolean updateMirrorGeometry(){return SkyBridgeDaemon.updateMirrorGeometry(true);}
+                public boolean reassert(){return SkyBridgeDaemon.reassert();}
+                public void failAttach(String reason){failedLegacyAttach(reason);}
+                public void rescueSideTasks(int svd){
+                    final long lease=resourceGeneration;
+                    sBgIoExec.execute(()->{
+                        synchronized(sDisplayLock){
+                            if(lease==resourceGeneration&&!legacySuspended)rescueStrayTasksOnSideVd(svd);
+                        }
+                    });
+                }
+                public void applySurfaceTransform(){SkyBridgeDaemon.applySurfaceTransform();}
+                public void notifyHelper(){notifyHelperSync();}
+                public void pushBinder(){enqueuePushBinderToHelper(true);}
+                public void checkInput(){SkyBridgeDaemon.checkInput();}
+                public void enforceRunningTasks(){enforceRunningExtTasksFullscreen(sFullscreenPolicy==1);}
+            });
+
     private static void tick() {
         long nowMs = SystemClock.uptimeMillis();
         if ((sHelperProcToken == null || !sHelperProcToken.pingBinder())
@@ -1046,87 +1087,7 @@ public class SkyBridgeDaemon implements Runnable {
                     || (geometryBefore != null && geometryNow != null && !geometryNow.sameGeometry(geometryBefore));
             boolean physFpsChanged = Math.abs(prevPhysFps - sPhysFps) > 0.2f;
 
-            if (sMirrorMode == 1) {
-                if (sVd != null) {
-                    cleanupDisplay(false);
-                }
-                if (sForceRebuild) {
-                    sForceRebuild = false;
-                    sSideVdAttempted = false;
-                    cleanupDisplay(false);
-                }
-                if (physSizeChanged && (sMir0Sc != null || sSideVd != null)) {
-                    sSideVdAttempted = false;
-                    cleanupDisplay(false);
-                }
-                boolean needSide = (sMirrorSideMode > 0);
-                boolean stockFallback = "NATIVE_MIRROR_STOCK".equals(sRenderMode);
-                boolean sideRetryNeeded = needSide && sSideVd == null && (!sSideVdAttempted || sLastSideVdAttemptMode != sMirrorSideMode);
-                boolean needAttachMirror = (extId != sExtId)
-                        || (!stockFallback && (sRootSc == null || sMir0Sc == null || sideRetryNeeded || (!needSide && sSideVd != null)));
-                if (needAttachMirror) {
-                    cleanupDisplay(false);
-                    attachMirrorDisplay(extId);
-                    sLastPushedExtId = extId;
-                } else {
-                    boolean geomUpdated = false;
-                    if (!stockFallback) {
-                        geomUpdated = updateMirrorGeometry(true);
-                        if(!reassert()){failedLegacyAttach("MIRROR_REASSERT_REJECTED");return;}
-                        if (sSideVdId > 0) {
-                            final int svd = sSideVdId;
-                            final long lease=resourceGeneration;
-                            sBgIoExec.execute(() -> {
-                                synchronized(sDisplayLock) {
-                                    if(lease==resourceGeneration&&!legacySuspended)rescueStrayTasksOnSideVd(svd);
-                                }
-                            });
-                        }
-                    }
-                    if ((physSizeChanged || physFpsChanged) && !geomUpdated) {
-                        notifyHelperSync();
-                    }
-                    if (extId != sLastPushedExtId) {
-                        sLastPushedExtId = extId;
-                        if (sHelperProcToken == null || !sHelperProcToken.pingBinder()) {
-                            enqueuePushBinderToHelper(true);
-                        }
-                    }
-                }
-                return;
-            }
-
-            if (sMir0Sc != null || sSideVd != null || "NATIVE_MIRROR_STOCK".equals(sRenderMode)) {
-                sSideVdAttempted = false;
-                cleanupDisplay(false);
-            }
-
-            if (sForceRebuild && sVd != null) {
-                sForceRebuild = false;
-                cleanupDisplay(false);
-            }
-
-            if (extId != sExtId || sVd == null) {
-                cleanupDisplay(false);
-                attachDisplay(extId);
-                sLastPushedExtId = extId;
-            } else {
-                if (physSizeChanged) {
-                    applySurfaceTransform();
-                }
-                if (physSizeChanged || physFpsChanged) {
-                    notifyHelperSync();
-                }
-                if(!reassert()){failedLegacyAttach("DESKTOP_REASSERT_REJECTED");return;}
-                checkInput();
-                enforceRunningExtTasksFullscreen(sFullscreenPolicy == 1);
-                if (extId != sLastPushedExtId) {
-                    sLastPushedExtId = extId;
-                    if (sHelperProcToken == null || !sHelperProcToken.pingBinder()) {
-                        enqueuePushBinderToHelper(true);
-                    }
-                }
-            }
+            legacyProjection.update(extId,physSizeChanged,physFpsChanged);
         }
     }
 
@@ -1147,40 +1108,13 @@ public class SkyBridgeDaemon implements Runnable {
      * do not override true native 3440x1440@60Hz or 2560x1440@60Hz+ panel modes).
      */
     private static Display.Mode pickBestNativeEdidMode(Display ext) {
-        if (ext == null) return null;
+        if(ext==null)return null;
         try {
-            Display.Mode[] modes = ext.getSupportedModes();
-            if (modes == null || modes.length == 0) return null;
-            boolean has50Plus = false;
-            for (Display.Mode m : modes) {
-                if (m != null && m.getRefreshRate() >= 49.5f && isValidDims(m.getPhysicalWidth(), m.getPhysicalHeight())) {
-                    has50Plus = true;
-                    break;
-                }
-            }
-            Display.Mode best = null;
-            long bestArea = -1L;
-            float bestFpsScore = -1f;
-            for (Display.Mode m : modes) {
-                if (m == null) continue;
-                int mw = m.getPhysicalWidth();
-                int mh = m.getPhysicalHeight();
-                float mf = m.getRefreshRate();
-                if (!isValidDims(mw, mh)) continue;
-                if (has50Plus && mf < 49.5f) continue;
-                long area = (long) mw * (long) mh;
-                // Prefer smooth refresh up to 120Hz cleanly without penalizing 60Hz native ultrawides
-                float fpsScore = Math.min(mf, 120f);
-                if (area > bestArea || (area == bestArea && fpsScore > bestFpsScore + 0.2f)) {
-                    best = m;
-                    bestArea = area;
-                    bestFpsScore = fpsScore;
-                }
-            }
-            return best;
-        } catch (Throwable ignored) {
-            return null;
-        }
+            Display.Mode[] modes=ext.getSupportedModes();
+            int selected=com.extbridge.daemon.domain.NativeModeDomain.chooseIndex(
+                    com.extbridge.daemon.repo.manager.AndroidNativeModes.describe(modes));
+            return selected<0?null:modes[selected];
+        } catch(Throwable ignored){return null;}
     }
 
     private static void attachDisplay(int extId) {
@@ -2081,153 +2015,149 @@ public class SkyBridgeDaemon implements Runnable {
         notifyHelperSync();
     }
 
+    private static final com.extbridge.daemon.service.LegacyRestoreService legacyRestore =
+            com.extbridge.daemon.app.LegacyRestoreGraph.create(new com.extbridge.daemon.repo.LegacyRestoreRepository(){
+                public boolean shuttingDown(){return sShuttingDown;}
+                public boolean cleanupDoneOnShutdown(){return sCleanupDoneOnShutdown;}
+                public void markCleanupDoneOnShutdown(){sCleanupDoneOnShutdown=true;}
+                public void invalidateProjection(){++resourceGeneration;legacyProjectionAccepted=false;}
+                public void unregisterMirrorListener(){unregisterMirrorDisplayListener();}
+                public boolean externalUnplugged(){return findExternalDisplay()==null;}
+                public void clearSideAttempt(){sSideVdAttempted=false;}
+                public boolean brightnessRestorePending(){return sScreenDimmed||BRIGHTNESS.exists();}
+                public void restoreBrightness(){setMainScreenDim(0);}
+                public boolean oldGestureTargetValid(){
+                    return sMirrorMode == 1
+                        ? (sMirDragDisplayId == 0 || (sSideVd != null && sSideVd.getDisplay() != null && sSideVd.getDisplay().isValid()))
+                        : (sVd != null && sVd.getDisplay() != null && sVd.getDisplay().isValid());
+                }
+                public void releaseOldGesture(){releaseStaleMouseDragOnHelperDeath();}
+                public void clearGestureLocally(){
+                    synchronized(sCursorLock){
+                        sMouseButtons=0;sMouseDownTime=0L;sSideTouchDownTime=0L;
+                        sMirDragDisplayId=-1;sMirMouseCaptured=false;
+                    }
+                }
+                public void stopMirrorCursor(){stopMirrorCursorPoller();}
+                public void unbindInput(){SkyBridgeDaemon.unbindInput();}
+                public int externalId(){return sExtId;}
+                public int desktopId(){return sVdId;}
+                public void unbindWindowManager(boolean unbindWm,int prevExtId){
+                    try {
+                        if (unbindWm && prevExtId > 0 && legacyTarget != null && legacyTarget.id == prevExtId
+                                && displaySession != null && displaySession.matches(prevExtId,legacyTarget.generation)
+                                && com.extbridge.common.repo.manager.AndroidScreenRepository.matchesLegacy(sDm.getDisplay(prevExtId),legacyTarget)
+                                && sWm != null && sMReplaceContent != null) {
+                            try {
+                                sMReplaceContent.invoke(sWm, prevExtId, null);
+                            } catch (Throwable t) {
+                                System.err.println("EXTBRIDGE_UNBIND_WM_ERR extId=" + prevExtId + ": " + t);
+                            }
+                        }
+                    } catch (Throwable ignored) {}
+                }
+                public void releaseVirtuals(){
+                    try {
+                        if (sVd != null) { VIRTUALS.release(sVd,sVdId); sVd = null; }
+                    } catch (Throwable ignored) {}
+                    sCreatedVdW = 0;
+                    sCreatedVdH = 0;
+                    try {
+                        if (sSideVd != null) { VIRTUALS.release(sSideVd,sSideVdId); sSideVd = null; }
+                    } catch (Throwable ignored) {}
+                }
+                public void releaseQueues(){
+                    try {
+                        if (sBbq != null) {
+                            sBbq.getClass().getMethod("destroy").invoke(sBbq);
+                            sBbq = null;
+                        }
+                    } catch (Throwable ignored) {}
+                    try {
+                        if (sSideBbq != null) {
+                            sSideBbq.getClass().getMethod("destroy").invoke(sSideBbq);
+                            sSideBbq = null;
+                        }
+                    } catch (Throwable ignored) {}
+                    try {
+                        if (sMirCursorBbq != null) {
+                            sMirCursorBbq.getClass().getMethod("destroy").invoke(sMirCursorBbq);
+                            sMirCursorBbq = null;
+                        }
+                    } catch (Throwable ignored) {}
+                }
+                public void releaseSurfaces(){
+                    try {
+                        if (sSurf != null) { sSurf.release(); sSurf = null; }
+                    } catch (Throwable ignored) {}
+                    try {
+                        if (sSideSurf != null) { sSideSurf.release(); sSideSurf = null; }
+                    } catch (Throwable ignored) {}
+                    try {
+                        if (sMirCursorSurf != null) { sMirCursorSurf.release(); sMirCursorSurf = null; }
+                    } catch (Throwable ignored) {}
+                    try {
+                        if (sSt != null) { sSt.release(); sSt = null; }
+                    } catch (Throwable ignored) {}
+                }
+                public void releaseLayers(){
+                    Object tx = null;
+                    try {
+                        tx = newSurfaceTx();
+                        Object[] scs = new Object[]{sMirCursorSc, sMirCursorWrapSc, sMir0Sc, sMir0BgSc, sMir0WrapSc, sSideMirSc, sMirrorSc, sScaleSc, sBgSc, sRootSc};
+                        for (Object sc : scs) {
+                            if (sc != null) {
+                                try { sTxReparent.invoke(tx, sc, null); } catch (Throwable ignored) {}
+                                try { sTxRemove.invoke(tx, sc); } catch (Throwable ignored) {}
+                            }
+                        }
+                        sMirCursorSc = null;
+                        sMirCursorWrapSc = null;
+                        sMir0Sc = null;
+                        sMir0BgSc = null;
+                        sMir0WrapSc = null;
+                        sSideMirSc = null;
+                        sMirrorSc = null;
+                        sScaleSc = null;
+                        sBgSc = null;
+                        sRootSc = null;
+                        if (sTxApplySync != null) {
+                            try { sTxApplySync.invoke(tx, true); } catch (Throwable ignored) { sTxApply.invoke(tx); }
+                        } else {
+                            sTxApply.invoke(tx);
+                        }
+                        for (Object sc : scs) {
+                            if (sc != null && sScRelease != null) {
+                                try { sScRelease.invoke(sc); } catch (Throwable ignored) {}
+                            }
+                        }
+                    } catch (Throwable ignored) {
+                    } finally {
+                        closeSurfaceTx(tx);
+                    }
+                }
+                public void clearProjectionState(){
+                    sExtId = -1;
+                    sVdId = -1;
+                    sSideVdId = -1;
+                    sMirW = 0;
+                    sMirH = 0;
+                    sMirGeom = new MirrorGeometry(0, 0, 0, 0, 0, 0);
+                    sLastAppliedMirSideMode = -1;
+                    sVdUniqueId = null;
+                    sRenderMode = "NONE";
+                }
+                public boolean mirrorMode(){return sMirrorMode==1;}
+                public boolean splitActive(){return sSplitActive;}
+                public void exitSplitAndRestore(){try{SkyBridgeDaemon.exitSplitAndRestore(false);}catch(Throwable ignored){}}
+                public void clearSplitState(){synchronized(sSplitLock){SkyBridgeDaemon.clearSplitState();}}
+                public void restoreGlobalFullscreen(){restoreGlobalFullscreenPrefs();}
+                public void resetAppCompat(){resetAppFullscreenCompatAll();}
+            });
+
     private static void cleanupDisplay(boolean unbindWm) {
         synchronized (sDisplayLock) {
-            if (unbindWm && sShuttingDown && sCleanupDoneOnShutdown) {
-                return;
-            }
-            if (unbindWm && sShuttingDown) {
-                sCleanupDoneOnShutdown = true;
-            }
-            ++resourceGeneration;
-            legacyProjectionAccepted=false;
-            unregisterMirrorDisplayListener();
-            boolean extUnplugged = (findExternalDisplay() == null);
-            if (extUnplugged) {
-                sSideVdAttempted = false;
-            }
-
-            // 1. Restore main screen brightness FIRST so persistent low brightness can never survive a kill!
-            if (unbindWm || sShuttingDown || extUnplugged) {
-                if (sScreenDimmed || BRIGHTNESS.exists()) {
-                    setMainScreenDim(0);
-                }
-            }
-
-            // Release old gesture before removing the owned display. If lease no longer
-            // exists, clear locally; never redirect a release to newly selected output.
-            boolean oldValid = sMirrorMode == 1
-                    ? (sMirDragDisplayId == 0 || (sSideVd != null && sSideVd.getDisplay() != null && sSideVd.getDisplay().isValid()))
-                    : (sVd != null && sVd.getDisplay() != null && sVd.getDisplay().isValid());
-            if (oldValid) releaseStaleMouseDragOnHelperDeath();
-            else synchronized (sCursorLock) {
-                sMouseButtons = 0; sMouseDownTime = 0L; sSideTouchDownTime = 0L;
-                sMirDragDisplayId = -1; sMirMouseCaptured = false;
-            }
-            stopMirrorCursorPoller();
-            unbindInput();
-
-            // 3. Detach & remove all SurfaceControl layers + VirtualDisplays (<10ms)
-            int prevExtId = sExtId;
-            int prevVdId = sVdId;
-            try {
-                if (unbindWm && prevExtId > 0 && legacyTarget != null && legacyTarget.id == prevExtId
-                        && displaySession != null && displaySession.matches(prevExtId,legacyTarget.generation)
-                        && com.extbridge.common.repo.manager.AndroidScreenRepository.matchesLegacy(sDm.getDisplay(prevExtId),legacyTarget)
-                        && sWm != null && sMReplaceContent != null) {
-                    try {
-                        sMReplaceContent.invoke(sWm, prevExtId, null);
-                    } catch (Throwable t) {
-                        System.err.println("EXTBRIDGE_UNBIND_WM_ERR extId=" + prevExtId + ": " + t);
-                    }
-                }
-            } catch (Throwable ignored) {}
-            try {
-                if (sVd != null) { VIRTUALS.release(sVd,sVdId); sVd = null; }
-            } catch (Throwable ignored) {}
-            sCreatedVdW = 0;
-            sCreatedVdH = 0;
-            try {
-                if (sSideVd != null) { VIRTUALS.release(sSideVd,sSideVdId); sSideVd = null; }
-            } catch (Throwable ignored) {}
-            try {
-                if (sBbq != null) {
-                    sBbq.getClass().getMethod("destroy").invoke(sBbq);
-                    sBbq = null;
-                }
-            } catch (Throwable ignored) {}
-            try {
-                if (sSideBbq != null) {
-                    sSideBbq.getClass().getMethod("destroy").invoke(sSideBbq);
-                    sSideBbq = null;
-                }
-            } catch (Throwable ignored) {}
-            try {
-                if (sMirCursorBbq != null) {
-                    sMirCursorBbq.getClass().getMethod("destroy").invoke(sMirCursorBbq);
-                    sMirCursorBbq = null;
-                }
-            } catch (Throwable ignored) {}
-            try {
-                if (sSurf != null) { sSurf.release(); sSurf = null; }
-            } catch (Throwable ignored) {}
-            try {
-                if (sSideSurf != null) { sSideSurf.release(); sSideSurf = null; }
-            } catch (Throwable ignored) {}
-            try {
-                if (sMirCursorSurf != null) { sMirCursorSurf.release(); sMirCursorSurf = null; }
-            } catch (Throwable ignored) {}
-            try {
-                if (sSt != null) { sSt.release(); sSt = null; }
-            } catch (Throwable ignored) {}
-            Object tx = null;
-            try {
-                tx = newSurfaceTx();
-                Object[] scs = new Object[]{sMirCursorSc, sMirCursorWrapSc, sMir0Sc, sMir0BgSc, sMir0WrapSc, sSideMirSc, sMirrorSc, sScaleSc, sBgSc, sRootSc};
-                for (Object sc : scs) {
-                    if (sc != null) {
-                        try { sTxReparent.invoke(tx, sc, null); } catch (Throwable ignored) {}
-                        try { sTxRemove.invoke(tx, sc); } catch (Throwable ignored) {}
-                    }
-                }
-                sMirCursorSc = null;
-                sMirCursorWrapSc = null;
-                sMir0Sc = null;
-                sMir0BgSc = null;
-                sMir0WrapSc = null;
-                sSideMirSc = null;
-                sMirrorSc = null;
-                sScaleSc = null;
-                sBgSc = null;
-                sRootSc = null;
-                if (sTxApplySync != null) {
-                    try { sTxApplySync.invoke(tx, true); } catch (Throwable ignored) { sTxApply.invoke(tx); }
-                } else {
-                    sTxApply.invoke(tx);
-                }
-                for (Object sc : scs) {
-                    if (sc != null && sScRelease != null) {
-                        try { sScRelease.invoke(sc); } catch (Throwable ignored) {}
-                    }
-                }
-            } catch (Throwable ignored) {
-            } finally {
-                closeSurfaceTx(tx);
-            }
-            sExtId = -1;
-            sVdId = -1;
-            sSideVdId = -1;
-            sMirW = 0;
-            sMirH = 0;
-            sMirGeom = new MirrorGeometry(0, 0, 0, 0, 0, 0);
-            sLastAppliedMirSideMode = -1;
-            sVdUniqueId = null;
-            sRenderMode = "NONE";
-
-            // 4. Exit split & reset per-app compat overrides last
-            if (unbindWm || sShuttingDown || sMirrorMode == 1 || extUnplugged) {
-                if (sSplitActive && prevVdId > 0) {
-                    try { exitSplitAndRestore(false); } catch (Throwable ignored) {}
-                } else {
-                    synchronized (sSplitLock) {
-                        clearSplitState();
-                    }
-                }
-            }
-            if (unbindWm || sShuttingDown || extUnplugged) {
-                restoreGlobalFullscreenPrefs();
-                resetAppFullscreenCompatAll();
-            }
+            legacyRestore.cleanup(unbindWm);
         }
     }
 
@@ -4065,6 +3995,120 @@ public class SkyBridgeDaemon implements Runnable {
                 public int lastInjectionStatus(){return sLastInjectStatus;}
             });
 
+    private static final com.extbridge.daemon.controller.LegacyOutputWireController legacyOutputWire =
+            com.extbridge.daemon.app.LegacyOutputCommandGraph.create(new com.extbridge.daemon.repo.LegacyOutputCommands(){
+                public com.extbridge.daemon.model.LegacyOutputStatus status(){
+                    int cx, cy;
+                    synchronized (sCursorLock) {
+                        cx = Math.round(sCursorX);
+                        cy = Math.round(sCursorY);
+                    }
+                    int splitAct, splitRatioPct;
+                    String s0, s1;
+                    synchronized (sSplitLock) {
+                        splitAct = sSplitActive ? 1 : 0;
+                        splitRatioPct = Math.round(sSplitRatio * 100f);
+                        s0 = sSplitSlot0Pkg != null ? sSplitSlot0Pkg : "";
+                        s1 = sSplitSlot1Pkg != null ? sSplitSlot1Pkg : "";
+                    }
+                    MirrorGeometry g = sMirGeom;
+                    com.extbridge.daemon.model.LegacyOutputStatus st=new com.extbridge.daemon.model.LegacyOutputStatus();
+                    st.extId=sExtId;
+                    st.vdId=sVdId;
+                    st.physW=sPhysW;
+                    st.physH=sPhysH;
+                    st.physFpsX100=Math.round(sPhysFps * 100f);
+                    st.virtW=sMirrorMode == 1 ? sPhysW : sVirtW;
+                    st.virtH=sMirrorMode == 1 ? sPhysH : sVirtH;
+                    st.virtDpi=sVirtDpi;
+                    st.virtFpsX100=Math.round(sVirtFps * 100f);
+                    st.inputMode=sInputToExt;
+                    st.cursorX=cx;
+                    st.cursorY=cy;
+                    st.lastInputCount=sLastExtInputCnt;
+                    st.modesSummary=getModesSummary();
+                    st.renderMode=sRenderMode;
+                    st.mirrorMode=sMirrorMode;
+                    st.fullscreenPolicy=sFullscreenPolicy;
+                    st.rotation=sVirtRot;
+                    st.lastInjectStatus=sLastInjectStatus;
+                    st.splitActive=splitAct;
+                    st.splitRatioPct=splitRatioPct;
+                    st.slot0=s0;
+                    st.slot1=s1;
+                    st.sideMode=sMirrorSideMode;
+                    st.sideId=sSideVdId;
+                    st.d0W=g.d0W;
+                    st.d0H=g.d0H;
+                    st.mirX=g.mirX;
+                    st.mirY=g.mirY;
+                    st.mirW=g.mirW;
+                    st.mirH=g.mirH;
+                    return st;
+                }
+                public boolean applyConfig(int w,int h,int dpi,int fpsX100,int phys,int rotation){return SkyBridgeDaemon.applyConfig(w,h,dpi,fpsX100,phys,rotation);}
+                public int lastPhysicalResult(){return sLastPhysResult;}
+                public int physicalWidth(){return sPhysW;}
+                public int physicalHeight(){return sPhysH;}
+                public int physicalFpsX100(){return Math.round(sPhysFps*100f);}
+                public void rebuild(){sForceRebuild=true;sSideVdAttempted=false;tick();}
+                public void setMirrorMode(int req){
+                    int prev = sMirrorMode;
+                    sMirrorMode = (req < 0) ? (prev == 0 ? 1 : 0) : (req == 1 ? 1 : 0);
+                    if (prev != sMirrorMode) {
+                        sSideVdAttempted = false;
+                        synchronized (sSplitLock) {
+                            if (sSplitActive) exitSplitAndRestore(false);
+                        }
+                    }
+                    if (sMirrorMode != 1) {
+                        saveConf();
+                    }
+                    tick();
+                    notifyHelperSync();
+                }
+                public int mirrorMode(){return sMirrorMode;}
+                public void setFullscreenPolicy(int req){
+                    int next = (req < 0) ? (sFullscreenPolicy == 0 ? 1 : 0) : (req != 0 ? 1 : 0);
+                    if (next != sFullscreenPolicy) {
+                        sFullscreenPolicy = next;
+                        saveConf();
+                        if (sFullscreenPolicy == 0) {
+                            resetAppFullscreenCompatAll();
+                        }
+                        if (sVdId > 0) {
+                            applyDisplayFullscreenPolicy(sVdId, sFullscreenPolicy == 1);
+                        }
+                        if (sMirrorMode != 1 && sVd != null) {
+                            sForceRebuild = true;
+                            tick();
+                        }
+                        notifyHelperSync();
+                    }
+                }
+                public int fullscreenPolicy(){return sFullscreenPolicy;}
+                public int setRotation(int req){return SkyBridgeDaemon.setRotation(req);}
+                public void setSideMode(int req){
+                    int prev = sMirrorSideMode;
+                    int next = (req < 0) ? ((prev + 1) % 4) : Math.max(0, Math.min(3, req));
+                    if (next != prev) {
+                        sMirrorSideMode = next;
+                        sSideVdAttempted = false;
+                        saveConf();
+                        if (sMirrorMode == 1) {
+                            if ((prev == 0) != (next == 0)) {
+                                sForceRebuild = true;
+                            }
+                            tick();
+                        }
+                        notifyHelperSync();
+                    }
+                }
+                public int sideMode(){return sMirrorSideMode;}
+                public void beginShutdown(){sShuttingDown=true;cleanupDisplay(true);}
+                public void scheduleExit(){new Thread(()->{SystemClock.sleep(80);System.exit(0);}).start();}
+            });
+
     private static class BridgeBinder extends Binder {
         BridgeBinder() {
             attachInterface(null, BINDER_DESC);
@@ -4091,6 +4135,7 @@ public class SkyBridgeDaemon implements Runnable {
                 data.enforceInterface(BINDER_DESC);
             }
             if (legacyInputWire.handles(code)) return legacyInputWire.transact(code,data,reply);
+            if (legacyOutputWire.handles(code)) return legacyOutputWire.transact(code,data,reply);
             if (code == 12) {
                 boolean useHalfPicker;
                 synchronized (sSplitLock) {
@@ -4102,82 +4147,11 @@ public class SkyBridgeDaemon implements Runnable {
                     minimizeToExtHome(-1, null);
                 }
                 return true;
-            } else if (code == 15) {
-                if (reply != null) {
-                    int cx, cy;
-                    synchronized (sCursorLock) {
-                        cx = Math.round(sCursorX);
-                        cy = Math.round(sCursorY);
-                    }
-                    int splitAct, splitRatioPct;
-                    String s0, s1;
-                    synchronized (sSplitLock) {
-                        splitAct = sSplitActive ? 1 : 0;
-                        splitRatioPct = Math.round(sSplitRatio * 100f);
-                        s0 = sSplitSlot0Pkg != null ? sSplitSlot0Pkg : "";
-                        s1 = sSplitSlot1Pkg != null ? sSplitSlot1Pkg : "";
-                    }
-                    MirrorGeometry g = sMirGeom;
-                    reply.writeInt(sExtId);
-                    reply.writeInt(sVdId);
-                    reply.writeInt(sPhysW);
-                    reply.writeInt(sPhysH);
-                    reply.writeInt(Math.round(sPhysFps * 100f));
-                    reply.writeInt(sMirrorMode == 1 ? sPhysW : sVirtW);
-                    reply.writeInt(sMirrorMode == 1 ? sPhysH : sVirtH);
-                    reply.writeInt(sVirtDpi);
-                    reply.writeInt(Math.round(sVirtFps * 100f));
-                    reply.writeInt(sInputToExt);
-                    reply.writeInt(cx);
-                    reply.writeInt(cy);
-                    reply.writeInt(sLastExtInputCnt);
-                    reply.writeString(getModesSummary());
-                    reply.writeString(sRenderMode);
-                    reply.writeInt(sMirrorMode);
-                    reply.writeInt(sFullscreenPolicy);
-                    reply.writeInt(sVirtRot);
-                    reply.writeInt(sLastInjectStatus);
-                    reply.writeInt(splitAct);
-                    reply.writeInt(splitRatioPct);
-                    reply.writeString(s0);
-                    reply.writeString(s1);
-                    reply.writeInt(sMirrorSideMode);
-                    reply.writeInt(sSideVdId);
-                    reply.writeInt(g.d0W);
-                    reply.writeInt(g.d0H);
-                    reply.writeInt(g.mirX);
-                    reply.writeInt(g.mirY);
-                    reply.writeInt(g.mirW);
-                    reply.writeInt(g.mirH);
-                }
-                return true;
-            } else if (code == 16) {
-                int w = data.readInt();
-                int h = data.readInt();
-                int dpi = data.readInt();
-                int fpsX100 = data.readInt();
-                int physModeId = data.readInt();
-                int reqRot = data.dataAvail() > 0 ? data.readInt() : -1;
-                boolean ok = applyConfig(w, h, dpi, fpsX100, physModeId, reqRot);
-                if (reply != null) {
-                    reply.writeInt(ok ? 1 : 0);
-                    reply.writeInt(sLastPhysResult);
-                    reply.writeInt(sPhysW);
-                    reply.writeInt(sPhysH);
-                    reply.writeInt(Math.round(sPhysFps * 100f));
-                }
-                return true;
             } else if (code == 20) {
                 String pkg = data.readString();
                 String cls = data.readString();
                 boolean ok = launchComponentOnVd(pkg, cls);
                 if (reply != null) reply.writeInt(ok ? 1 : 0);
-                return true;
-            } else if (code == 21) {
-                sForceRebuild = true;
-                sSideVdAttempted = false;
-                tick();
-                if (reply != null) reply.writeInt(1);
                 return true;
             } else if (code == 22) {
                 boolean force = data.readInt() == 1;
@@ -4207,43 +4181,6 @@ public class SkyBridgeDaemon implements Runnable {
                 String str = data.readString();
                 boolean ok = execSysAction(act, arg, str);
                 if (reply != null) reply.writeInt(ok ? 1 : 0);
-                return true;
-            } else if (code == 28) {
-                int req = data.readInt();
-                int prev = sMirrorMode;
-                sMirrorMode = (req < 0) ? (prev == 0 ? 1 : 0) : (req == 1 ? 1 : 0);
-                if (prev != sMirrorMode) {
-                    sSideVdAttempted = false;
-                    synchronized (sSplitLock) {
-                        if (sSplitActive) exitSplitAndRestore(false);
-                    }
-                }
-                if (sMirrorMode != 1) {
-                    saveConf();
-                }
-                tick();
-                notifyHelperSync();
-                if (reply != null) reply.writeInt(sMirrorMode);
-                return true;
-            } else if (code == 29) {
-                int req = data.readInt();
-                int next = (req < 0) ? (sFullscreenPolicy == 0 ? 1 : 0) : (req != 0 ? 1 : 0);
-                if (next != sFullscreenPolicy) {
-                    sFullscreenPolicy = next;
-                    saveConf();
-                    if (sFullscreenPolicy == 0) {
-                        resetAppFullscreenCompatAll();
-                    }
-                    if (sVdId > 0) {
-                        applyDisplayFullscreenPolicy(sVdId, sFullscreenPolicy == 1);
-                    }
-                    if (sMirrorMode != 1 && sVd != null) {
-                        sForceRebuild = true;
-                        tick();
-                    }
-                    notifyHelperSync();
-                }
-                if (reply != null) reply.writeInt(sFullscreenPolicy);
                 return true;
             } else if (code == 30) {
                 String pkg = data.readString();
@@ -4319,11 +4256,6 @@ public class SkyBridgeDaemon implements Runnable {
                 notifyHelperSync();
                 if (reply != null) reply.writeInt(1);
                 return true;
-            } else if (code == 34) {
-                int reqRot = data.readInt();
-                int cur = setRotation(reqRot);
-                if (reply != null) reply.writeInt(cur);
-                return true;
             } else if (code == 35) {
                 int action = data.readInt();
                 int arg = data.readInt();
@@ -4360,24 +4292,6 @@ public class SkyBridgeDaemon implements Runnable {
                 boolean ok = minimizeToExtHome(tid, pkg);
                 if (reply != null) reply.writeInt(ok ? 1 : 0);
                 return true;
-            } else if (code == 38) {
-                int req = data.readInt();
-                int prev = sMirrorSideMode;
-                int next = (req < 0) ? ((prev + 1) % 4) : Math.max(0, Math.min(3, req));
-                if (next != prev) {
-                    sMirrorSideMode = next;
-                    sSideVdAttempted = false;
-                    saveConf();
-                    if (sMirrorMode == 1) {
-                        if ((prev == 0) != (next == 0)) {
-                            sForceRebuild = true;
-                        }
-                        tick();
-                    }
-                    notifyHelperSync();
-                }
-                if (reply != null) reply.writeInt(sMirrorSideMode);
-                return true;
             } else if (code == 39) {
                 writeMirrorTelemetryToParcel(reply);
                 return true;
@@ -4392,15 +4306,6 @@ public class SkyBridgeDaemon implements Runnable {
                 if (reply != null) {
                     captureTaskSnapshotToParcel(reqTid, pkg, modeFlag, reply);
                 }
-                return true;
-            } else if (code == 99) {
-                sShuttingDown = true;
-                cleanupDisplay(true);
-                if (reply != null) reply.writeInt(1);
-                new Thread(() -> {
-                    SystemClock.sleep(80);
-                    System.exit(0);
-                }).start();
                 return true;
             }
             return super.onTransact(code, data, reply, flags);
