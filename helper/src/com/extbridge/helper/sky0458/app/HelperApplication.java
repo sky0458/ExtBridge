@@ -3,8 +3,6 @@ package com.extbridge.helper.sky0458.app;
 import android.app.Application;
 import android.content.Context;
 import com.extbridge.helper.sky0458.controller.BridgeClient;
-import com.extbridge.helper.sky0458.controller.AdbBootstrap;
-import com.extbridge.helper.sky0458.controller.ShizukuBootstrap;
 import com.extbridge.helper.sky0458.service.*;
 import com.extbridge.helper.sky0458.model.DiscoveryEndpoints;
 import java.util.function.Supplier;
@@ -23,6 +21,10 @@ public final class HelperApplication extends Application {
             new com.extbridge.helper.sky0458.repo.manager.AndroidBridgeRuntimeRepository(()->client.execSysAction(6,-1,null),
                 (slot,pkg,cls)->client.splitActionDetailed(slot==0?1:2,-1,pkg,cls,new com.extbridge.helper.sky0458.model.LegacySplitRecord()))));
         com.extbridge.helper.sky0458.controller.BridgeRuntimeEntry.install(runtime);
+        MirrorSettingsService<Context> mirrorSettings=new MirrorSettingsService<>(MirrorPreferencesGraph::create,
+            new com.extbridge.helper.sky0458.domain.MirrorWidgetEffectsDomain<>(
+                new com.extbridge.helper.sky0458.repo.manager.AndroidMirrorWidgetEffectsRepository(runtime::deleteHostedWidget,runtime::refreshPreferences)));
+        com.extbridge.helper.sky0458.controller.MirrorSettingsEntry.install(mirrorSettings);
         com.extbridge.helper.sky0458.controller.TouchpadEntry.install(new TouchpadService<>(
             new com.extbridge.helper.sky0458.domain.TouchpadDomain<>(new com.extbridge.helper.sky0458.repo.manager.AndroidTouchpadRepository(
                 new com.extbridge.helper.sky0458.repo.TouchpadRepository.Backend<Context>(){
@@ -51,9 +53,20 @@ public final class HelperApplication extends Application {
         SideCaptureService<Context> side=new SideCaptureService<>(new com.extbridge.helper.sky0458.domain.SideCaptureDomain<>(
             new com.extbridge.helper.sky0458.repo.manager.AndroidSideCaptureRepository(()->client.sendCapturedMirrorMouse(5,0f,0f,0f))));
         com.extbridge.helper.sky0458.controller.SideMouseCaptureEntry.install(side);
+        ShizukuAccessService<Context> shizuku=new ShizukuAccessService<>(new com.extbridge.helper.sky0458.domain.ShizukuAccessDomain<>(new com.extbridge.helper.sky0458.repo.manager.activation.AndroidShizukuAccessRepository()));
+        ActivationFacadeService<Context> activation=new ActivationFacadeService<>(new ActivationFacadeService.Dependencies<Context>(){
+            public ActivationRunService activation(){return ActivationGraph.create();}
+            public LocalActivationService local(){return ActivationGraph.localNetwork();}
+            public DiscoveryService discovery(Context ctx){return ActivationGraph.discovery(ctx);}
+            public ActivationFlowService flow(Context ctx,Supplier<DiscoveryEndpoints> endpoints,Runnable connected,Runnable check){return ActivationGraph.flow(ctx,endpoints,connected,check);}
+            public ActivationPreferencesService preferences(Context ctx){return ActivationGraph.preferences(ctx);}
+            public ActivationUtilityService<Context> utility(){
+                return new ActivationUtilityService<>(new com.extbridge.helper.sky0458.domain.ActivationUtilityDomain<>(new com.extbridge.helper.sky0458.repo.manager.activation.AndroidActivationUtilityRepository()));
+            }
+        },new com.extbridge.helper.sky0458.domain.ActivationUiDomain<>(new com.extbridge.helper.sky0458.repo.manager.activation.AndroidActivationUiRepository()));
         BridgeExitService<Context> exit=new BridgeExitService<>(new com.extbridge.helper.sky0458.domain.BridgeExitDomain<>(
             new com.extbridge.helper.sky0458.repo.manager.AndroidBridgeExitRepository(()->runtime.setStopping(true),side::finishActive,
-                runtime::runningContext,runtime::runningHooks,AdbBootstrap::killLocalAdbServerAsync,()->client.getService()!=null,
+                runtime::runningContext,runtime::runningHooks,activation::killLocalAdbServerAsync,()->client.getService()!=null,
                 client::shutdownDaemon,com.extbridge.helper.sky0458.protocol.ManifestComponents.CONTROL_NOTIFICATION_ID)));
         com.extbridge.helper.sky0458.controller.BridgeExitEntry.install(exit);
         DockControlService<Context> dock=new DockControlService<>(new com.extbridge.helper.sky0458.domain.DockControlDomain<>(
@@ -77,7 +90,7 @@ public final class HelperApplication extends Application {
         com.extbridge.helper.sky0458.controller.AdbPairingReceiverEntry.install(new PairNotificationService<>(
             new com.extbridge.helper.sky0458.domain.PairNotificationDomain<>(
                 new com.extbridge.helper.sky0458.repo.manager.activation.AndroidPairNotificationRepository(runtime::ensureStarted,
-                    ()->client.readStatus(new com.extbridge.helper.sky0458.model.LegacyStatusRecord()).connected))));
+                    ()->client.readStatus(new com.extbridge.helper.sky0458.model.LegacyStatusRecord()).connected))),activation);
         NavigationService<com.extbridge.helper.sky0458.controller.NavAssistEntry> nav=new NavigationService<>(
             new com.extbridge.helper.sky0458.domain.NavigationDomain<>());
         com.extbridge.helper.sky0458.controller.NavAssistEntry.install(nav);
@@ -111,16 +124,23 @@ public final class HelperApplication extends Application {
             new com.extbridge.helper.sky0458.domain.ProviderCommandDomain<>(
                 new com.extbridge.helper.sky0458.repo.manager.AndroidProviderCommandRepository(
                     runtime::stopping,client::setBinder,runtime::ensureStarted,runtime::refresh,runtime::edgeCapture,BridgeClient.BINDER_DESC))));
-        ShizukuBootstrap.install(new ShizukuAccessService<>(new com.extbridge.helper.sky0458.domain.ShizukuAccessDomain<>(new com.extbridge.helper.sky0458.repo.manager.activation.AndroidShizukuAccessRepository())));
-        AdbBootstrap.install(new AdbBootstrap.Dependencies(){
-            public ActivationRunService activation(){return ActivationGraph.create();}
-            public LocalActivationService local(){return ActivationGraph.localNetwork();}
-            public DiscoveryService discovery(Context ctx){return ActivationGraph.discovery(ctx);}
-            public ActivationFlowService flow(Context ctx,Supplier<DiscoveryEndpoints> endpoints,Runnable connected,Runnable check){return ActivationGraph.flow(ctx,endpoints,connected,check);}
-            public ActivationPreferencesService preferences(Context ctx){return ActivationGraph.preferences(ctx);}
-            public ActivationUtilityService<Context> utility(){
-                return new ActivationUtilityService<>(new com.extbridge.helper.sky0458.domain.ActivationUtilityDomain<>(new com.extbridge.helper.sky0458.repo.manager.activation.AndroidActivationUtilityRepository()));
-            }
-        });
+        OnboardingService<Context> onboarding=new OnboardingService<>(new com.extbridge.helper.sky0458.domain.OnboardingDomain<>(
+            new com.extbridge.helper.sky0458.repo.manager.AndroidCorePermissionsRepository(nav::running),
+            new com.extbridge.helper.sky0458.repo.database.AndroidOnboardingPreferences()));
+        AppRulesService<Context,android.graphics.drawable.Drawable> appRules=new AppRulesService<>(new com.extbridge.helper.sky0458.domain.AppRulesDomain<>(
+            new com.extbridge.helper.sky0458.repo.manager.AndroidAppRulesRepository(client::getAllAppModes)));
+        WidgetCatalogService<Context,android.appwidget.AppWidgetProviderInfo,android.graphics.drawable.Drawable,android.appwidget.AppWidgetHost> widgets=
+            new WidgetCatalogService<>(new com.extbridge.helper.sky0458.domain.WidgetCatalogDomain<>(new com.extbridge.helper.sky0458.repo.manager.AndroidWidgetCatalogRepository()));
+        com.extbridge.helper.sky0458.controller.MainEntry.install(new com.extbridge.helper.sky0458.controller.ui.MainUiDependencies(
+            client,runtime,dock,exit,mirrorSettings,activation,shizuku,onboarding,appRules,widgets,new MonitorRecommendationService(),UiThemeGraph::create,
+            activity->{
+                com.extbridge.helper.sky0458.controller.OutputController chooser=OutputGraph.create(activity);
+                return new com.extbridge.helper.sky0458.controller.ui.OutputChooserHandle(){
+                    public void start(){chooser.start();}
+                    public void stop(){chooser.stop();}
+                    public void openChooser(){chooser.openChooser();}
+                    public void close(){chooser.close();}
+                };
+            }));
     }
 }

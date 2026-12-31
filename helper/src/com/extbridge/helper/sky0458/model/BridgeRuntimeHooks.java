@@ -17,6 +17,7 @@ public interface BridgeRuntimeHooks{
     default void dockHidden(boolean hidden){}
     default void overlayHostChanged(){}
     default void hostTouch(float x,float y){}
+    default boolean deleteHostedWidget(int widgetId){return false;}
     default boolean assignSplit(int slot,int taskId,String pkg,String cls){return false;}
 
 

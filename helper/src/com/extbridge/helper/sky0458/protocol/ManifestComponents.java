@@ -10,5 +10,6 @@ public final class ManifestComponents {
     public static final String SIDE_CONTROL="com.extbridge.helper.sky0458.SideControlActivity";
     public static final String TOUCHPAD="com.extbridge.helper.sky0458.TouchpadActivity";
     public static final String LAUNCHER="com.extbridge.helper.sky0458.LauncherActivity";
+    public static final String NAV_ASSIST="com.extbridge.helper.sky0458.NavAssistService";
     public static final String PAIR_RECEIVER="com.extbridge.helper.sky0458.AdbPairingReceiver";
 }

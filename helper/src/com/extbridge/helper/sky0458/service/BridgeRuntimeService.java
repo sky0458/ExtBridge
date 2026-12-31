@@ -21,6 +21,8 @@ public final class BridgeRuntimeService<C>{
     public void overlayHostChanged(){domain.overlayHostChanged();}
     public void hostTouch(float x,float y){domain.hostTouch(x,y);}
     public void assignSplit(int slot,int tid,String pkg,String cls){domain.assignSplit(slot,tid,pkg,cls);}
+    public void refreshPreferences(){domain.refreshPreferences();}
+    public boolean deleteHostedWidget(int id){return domain.deleteHostedWidget(id);}
     public void noteCapturedPointer(){domain.noteCapturedPointer();}
     public void edgeCapture(boolean enter){domain.edgeCapture(enter);}
 }

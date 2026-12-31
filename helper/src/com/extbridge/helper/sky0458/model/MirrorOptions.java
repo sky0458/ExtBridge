@@ -1,6 +1,7 @@
 package com.extbridge.helper.sky0458.model;
 /** Original persisted option values; titles/visual theme rendering remain controller-owned. */
 public final class MirrorOptions {
+    public static final int WIDGET_HOST_ID=0xEB01;
     private MirrorOptions(){}
     public static final String DEFAULT_PRESETS="clock,battery,wifi,bt,audio,media,screendim";
     public static final String[] PRESET_KEYS={"clock","battery","wifi","bt","audio","media","calendar","perf","netspeed","storage","pomodoro","memo","quickctrl","screendim"};

@@ -2,6 +2,8 @@ package com.extbridge.helper.sky0458.controller;
 
 import com.extbridge.helper.sky0458.protocol.ManifestComponents;
 import com.extbridge.helper.sky0458.service.PairNotificationService;
+import com.extbridge.helper.sky0458.service.ActivationFacadeService;
+import com.extbridge.helper.sky0458.protocol.ActivationNotificationProtocol;
 
 import android.app.ActivityOptions;
 import android.app.RemoteInput;
@@ -18,49 +20,50 @@ import android.widget.Toast;
  */
 public class AdbPairingReceiverEntry extends BroadcastReceiver {
     private static PairNotificationService<Context> service;
-    public static void install(PairNotificationService<Context> value){service=java.util.Objects.requireNonNull(value);}
+    private static ActivationFacadeService<Context> activation;
+    public static void install(PairNotificationService<Context> value,ActivationFacadeService<Context> facade){service=java.util.Objects.requireNonNull(value);activation=java.util.Objects.requireNonNull(facade);}
 
     @Override
     public void onReceive(final Context context, Intent intent) {
         if (intent == null) return;
         String action = intent.getAction();
-        if (AdbBootstrap.ACTION_STOP_PAIR_NOTIF.equals(action)) {
-            AdbBootstrap.cancelPairingNotification(context);
+        if (ActivationNotificationProtocol.ACTION_STOP_PAIR_NOTIF.equals(action)) {
+            activation.cancelPairingNotification(context);
             return;
         }
-        if (!AdbBootstrap.ACTION_PAIR_REPLY.equals(action)) return;
+        if (!ActivationNotificationProtocol.ACTION_PAIR_REPLY.equals(action)) return;
 
         Bundle input = RemoteInput.getResultsFromIntent(intent);
         if (input == null) return;
-        CharSequence raw = input.getCharSequence(AdbBootstrap.KEY_PAIR_INPUT);
+        CharSequence raw = input.getCharSequence(ActivationNotificationProtocol.KEY_PAIR_INPUT);
         String text = service.text(raw);
         if (text.isEmpty()) {
-            AdbBootstrap.showPairingNotification(context, "未输入配对码，请重新输入 6 位数字");
+            activation.showPairingNotification(context, "未输入配对码，请重新输入 6 位数字");
             return;
         }
 
         final Context appCtx = context.getApplicationContext();
         // Keep app process alive via ForegroundService instead of holding PendingResult >10s (ANR)
         service.keepProcessAlive(appCtx);
-        AdbBootstrap.showPairingNotification(appCtx, "正在验证配对码并启动 ExtBridge...");
-        AdbBootstrap.pairFromNotificationAsync(appCtx, text, new AdbBootstrap.ProgressListener() {
+        activation.showPairingNotification(appCtx, "正在验证配对码并启动 ExtBridge...");
+        activation.pairFromNotificationAsync(appCtx, text, new ActivationFacadeService.ProgressListener() {
             @Override
             public void onStep(String message) {
-                AdbBootstrap.showPairingNotification(appCtx, message);
+                activation.showPairingNotification(appCtx, message);
             }
 
             @Override
             public void onResult(boolean success, String message) {
                 Toast.makeText(appCtx, message, Toast.LENGTH_LONG).show();
                 if (!success) {
-                    AdbBootstrap.showPairingNotification(appCtx, message);
+                    activation.showPairingNotification(appCtx, message);
                     return;
                 }
                 new Thread(() -> {
                     boolean connected = service.connected();
                     new android.os.Handler(android.os.Looper.getMainLooper()).post(() -> {
                         if (connected) {
-                            AdbBootstrap.cancelPairingNotification(appCtx);
+                            activation.cancelPairingNotification(appCtx);
                             try {
                                 Intent launch = new Intent().setClassName(appCtx,ManifestComponents.MAIN_ACTIVITY);
                                 launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
@@ -73,7 +76,7 @@ public class AdbPairingReceiverEntry extends BroadcastReceiver {
                                 }
                             } catch (Throwable ignored) {}
                         } else {
-                            AdbBootstrap.showPairingNotification(appCtx, message);
+                            activation.showPairingNotification(appCtx, message);
                         }
                     });
                 }, "ExtPairCheck").start();

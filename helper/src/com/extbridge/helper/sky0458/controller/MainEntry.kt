@@ -1,12 +1,18 @@
-package com.extbridge.helper.sky0458
+package com.extbridge.helper.sky0458.controller
 
-import com.extbridge.helper.sky0458.controller.ShizukuBootstrap
 
-import com.extbridge.helper.sky0458.controller.AdbBootstrap
+
+import com.extbridge.helper.sky0458.controller.ui.MainUiDependencies
+import com.extbridge.helper.sky0458.controller.ui.OutputChooserHandle
+import com.extbridge.helper.sky0458.protocol.ManifestComponents
+import com.extbridge.helper.sky0458.protocol.LegacyUiModes
+import com.extbridge.helper.sky0458.model.LegacyStatusRecord
+import com.extbridge.helper.sky0458.model.LegacySystemRecord
+import com.extbridge.helper.sky0458.model.LegacyApplyRecord
+import com.extbridge.helper.sky0458.service.ActivationFacadeService
 
 import com.extbridge.helper.sky0458.controller.components.DisplayUiText
 
-import com.extbridge.helper.sky0458.controller.BridgeClient
 
 import android.app.ActivityOptions
 import android.app.NotificationManager
@@ -17,7 +23,6 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
-import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Canvas
@@ -127,11 +132,22 @@ import top.yukonga.miuix.kmp.utils.PressFeedbackType
 import java.util.Locale
 import kotlin.math.roundToInt
 
-class MainActivity : ComponentActivity() {
+open class MainEntry : ComponentActivity() {
+    private val client get()=deps.client
+    private val runtime get()=deps.runtime
+    private val mirror get()=deps.mirror
+    private val dock get()=deps.dock
+    private val activation get()=deps.activation
+    private val shizuku get()=deps.shizuku
+    private val onboarding get()=deps.onboarding
+    private val widgets get()=deps.widgets
+    private val widgetPending by lazy { widgets.pending() }
     private val stateRefreshRevision = java.util.concurrent.atomic.AtomicLong()
-    private var outputController: com.extbridge.helper.sky0458.controller.OutputController? = null
+    private var outputController: OutputChooserHandle? = null
 
     companion object {
+        private lateinit var deps: MainUiDependencies
+        @JvmStatic fun install(value: MainUiDependencies) { deps=value }
         private val RES_PRESETS = arrayOf(
             intArrayOf(3840, 2160),
             intArrayOf(3440, 1440),
@@ -163,10 +179,6 @@ class MainActivity : ComponentActivity() {
         )
         private val DPI_QUICK_PRESETS = listOf(120, 160, 200, 240, 280)
 
-        private const val PREF_ONBOARDING = "extbridge_onboarding"
-        private const val KEY_STARTUP_PERMS_DONE = "startup_perms_done"
-        private const val KEY_NOTIF_ASKED = "notif_asked"
-        private const val KEY_DEV_GUIDE_DONE = "dev_guide_done"
 
         private const val REQ_NOTIF_STARTUP = 3901
         private const val REQ_NOTIF_DEV_GATE = 3902
@@ -192,7 +204,7 @@ class MainActivity : ComponentActivity() {
     private var navTab by mutableIntStateOf(0)
     private var displaySubTab by mutableIntStateOf(0) // 0=DeX, 1=Mirror
 
-    private var daemonStatus by mutableStateOf(BridgeClient.Status())
+    private var daemonStatus by mutableStateOf(LegacyStatusRecord())
     private var screenDimmed by mutableStateOf(false)
     private var dockAutoHide by mutableStateOf(false)
 
@@ -271,8 +283,6 @@ class MainActivity : ComponentActivity() {
     private var actStatusColor by mutableStateOf(HyperBlue)
 
     // Widget picker & App rules cache
-    private var pendingWidgetSlot = -1
-    private var pendingWidgetId = -1
     private val widgetCandidates = mutableStateListOf<WidgetCandidateItem>()
     private var widgetLoading by mutableStateOf(false)
 
@@ -288,9 +298,9 @@ class MainActivity : ComponentActivity() {
 
     private val refreshLoop = object : Runnable {
         override fun run() {
-            val connected = BridgeClient.getService() != null
+            val connected = client.getService() != null
             if (!connected) {
-                BridgeClient.requestBinder(this@MainActivity)
+                client.requestBinder(this@MainEntry)
             }
             refreshAllState(syncFromDaemon = false)
             handler.postDelayed(this, if (connected) 2000L else 1200L)
@@ -300,11 +310,11 @@ class MainActivity : ComponentActivity() {
     private val autoPromptCheck: Runnable = object : Runnable {
         override fun run() {
             if (isFinishing || startupPermInProgress || showPermDialog) return
-            if (BridgeClient.getService() != null) return
-            if (!autoShizukuTried && AdbBootstrap.isAutoShizukuEnabled(this@MainActivity) && ShizukuBootstrap.isReadyAndGranted()) {
+            if (client.getService() != null) return
+            if (!autoShizukuTried && activation.isAutoShizukuEnabled(this@MainEntry) && shizuku.readyAndGranted()) {
                 autoShizukuTried = true
-                Toast.makeText(this@MainActivity, "正在通过 Shizuku 自动激活 ExtBridge 服务…", Toast.LENGTH_SHORT).show()
-                AdbBootstrap.shizukuBootstrapAsync(this@MainActivity, false, object : AdbBootstrap.ProgressListener {
+                Toast.makeText(this@MainEntry, "正在通过 Shizuku 自动激活 ExtBridge 服务…", Toast.LENGTH_SHORT).show()
+                activation.shizukuBootstrapAsync(this@MainEntry, false, object : ActivationFacadeService.ProgressListener {
                     override fun onStep(message: String?) {}
                     override fun onResult(success: Boolean, message: String?) {
                         refreshAllState(syncFromDaemon = true)
@@ -315,10 +325,10 @@ class MainActivity : ComponentActivity() {
                 })
                 return
             }
-            if (!autoRootTried && AdbBootstrap.isAutoRootEnabled(this@MainActivity)) {
+            if (!autoRootTried && activation.isAutoRootEnabled(this@MainEntry)) {
                 autoRootTried = true
-                Toast.makeText(this@MainActivity, "正在尝试自动 Root 激活 ExtBridge 服务…", Toast.LENGTH_SHORT).show()
-                AdbBootstrap.rootBootstrapAsync(this@MainActivity, false, object : AdbBootstrap.ProgressListener {
+                Toast.makeText(this@MainEntry, "正在尝试自动 Root 激活 ExtBridge 服务…", Toast.LENGTH_SHORT).show()
+                activation.rootBootstrapAsync(this@MainEntry, false, object : ActivationFacadeService.ProgressListener {
                     override fun onStep(message: String?) {}
                     override fun onResult(success: Boolean, message: String?) {
                         refreshAllState(syncFromDaemon = true)
@@ -339,17 +349,17 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         if (ensureOnDisplay0()) return
         enableEdgeToEdge()
-        outputController = com.extbridge.helper.sky0458.app.OutputGraph.create(this)
+        outputController = deps.output.apply(this)
 
-        themeModeIdx = com.extbridge.helper.sky0458.app.UiThemeGraph.create(this).get()
-        com.extbridge.helper.sky0458.controller.BridgeRuntimeEntry.setStopping(false)
-        BridgeService.ensureStarted(this)
+        themeModeIdx = deps.theme.apply(this).get()
+        runtime.setStopping(false)
+        runtime.ensureStarted(this)
 
         bindShizukuCallbacks()
         syncLocalPrefsToState()
         refreshAllState(syncFromDaemon = true)
 
-        if (!onboardingPrefs().getBoolean(KEY_STARTUP_PERMS_DONE, false) && !hasAllCorePerms()) {
+        if (!onboarding.startupDone(this) && !hasAllCorePerms()) {
             startupPermInProgress = true
             handler.postDelayed({ startFirstLaunchPermissions() }, 220L)
         }
@@ -376,15 +386,15 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         outputController?.start()
         bindShizukuCallbacks()
-        BridgeClient.setOnBinderReady(binderReadyCb)
-        if (BridgeClient.getService() == null) BridgeClient.requestBinder(this)
-        com.extbridge.helper.sky0458.controller.BridgeRuntimeEntry.setStopping(false)
-        BridgeService.ensureStarted(this)
+        client.setOnBinderReady(binderReadyCb)
+        if (client.getService() == null) client.requestBinder(this)
+        runtime.setStopping(false)
+        runtime.ensureStarted(this)
         syncLocalPrefsToState()
 
         if (waitingSettingsReturn) {
             waitingSettingsReturn = false
-            BridgeService.refreshFromReceiver(this)
+            runtime.refresh(this)
             refreshAllState(syncFromDaemon = false)
             if (pendingPermMode == PERM_MODE_STARTUP) {
                 finishOrPromptStartupPerms()
@@ -411,14 +421,14 @@ class MainActivity : ComponentActivity() {
         outputController?.stop()
         stateRefreshRevision.incrementAndGet()
         super.onPause()
-        BridgeClient.removeOnBinderReady(binderReadyCb)
+        client.removeOnBinderReady(binderReadyCb)
         handler.removeCallbacks(refreshLoop)
         handler.removeCallbacks(autoPromptCheck)
     }
 
     override fun onDestroy() {
-        ShizukuBootstrap.unbindUiCallbacks()
-        AdbBootstrap.stopDiscoveryIfIdle()
+        shizuku.unbindUiCallbacks()
+        activation.stopDiscoveryIfIdle()
         handler.removeCallbacksAndMessages(null)
         outputController?.close()
         outputController = null
@@ -426,14 +436,14 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun bindShizukuCallbacks() {
-        ShizukuBootstrap.bindUiCallbacks(
+        shizuku.bindUiCallbacks(
             {
                 if (!isFinishing && !isDestroyed) {
                     refreshShizukuUiState()
                     if (!startupPermInProgress && !autoShizukuTried &&
-                        BridgeClient.getService() == null &&
-                        AdbBootstrap.isAutoShizukuEnabled(this) &&
-                        ShizukuBootstrap.isReadyAndGranted()
+                        client.getService() == null &&
+                        activation.isAutoShizukuEnabled(this) &&
+                        shizuku.readyAndGranted()
                     ) {
                         handler.removeCallbacks(autoPromptCheck)
                         handler.post(autoPromptCheck)
@@ -457,19 +467,32 @@ class MainActivity : ComponentActivity() {
         )
     }
 
+    private fun shizukuSummary(): String {
+        if(shizuku.binderAlive()) {
+            if(shizuku.preV11()) return "当前 Shizuku 版本过低（低于 v11），请升级 Shizuku 后重试。"
+            val uid=shizuku.remoteUid()
+            val mode=if(uid==0) "Root / Sui 模式" else "ADB Shell 模式 · uid=${if(uid>0) uid else 2000}"
+            if(shizuku.permissionGranted()) return "Shizuku 服务运行中（$mode）· 已授权，可免配对码一键激活"
+            if(shizuku.showRationale()) return "Shizuku 服务运行中（$mode）· 曾在弹窗中设为不再询问，请打开 Shizuku 手动勾选 ExtBridge"
+            return "Shizuku 服务运行中（$mode）· 点击下方按钮授权后自动激活"
+        }
+        if(shizuku.installed(this)) return "已安装 Shizuku，但后台服务尚未启动。点击「打开 Shizuku」启动后再返回即可一键激活。"
+        return "未检测到 Shizuku / Sui 服务。若设备已常驻 Shizuku 可免输配对码秒级激活；未安装也可直接使用左侧「无线调试」。"
+    }
+
     private fun refreshShizukuUiState() {
-        shizukuInstalled = ShizukuBootstrap.isShizukuInstalled(this)
-        shizukuAlive = ShizukuBootstrap.isBinderAlive()
-        shizukuGranted = ShizukuBootstrap.isPermissionGranted()
-        shizukuRationale = ShizukuBootstrap.shouldShowRationale()
-        shizukuSummary = ShizukuBootstrap.buildStateSummary(this)
+        shizukuInstalled = shizuku.installed(this)
+        shizukuAlive = shizuku.binderAlive()
+        shizukuGranted = shizuku.permissionGranted()
+        shizukuRationale = shizuku.showRationale()
+        shizukuSummary = shizukuSummary()
     }
 
     private fun ensureOnDisplay0(): Boolean {
         return try {
             val d = display
             if (d != null && d.displayId != 0) {
-                val i = Intent(this, MainActivity::class.java)
+                val i = Intent().setClassName(this, ManifestComponents.MAIN_ACTIVITY)
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_MULTIPLE_TASK)
                 val opts = ActivityOptions.makeBasic().setLaunchDisplayId(0)
                 startActivity(i, opts.toBundle())
@@ -484,61 +507,57 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun syncLocalPrefsToState() {
-        dockAutoHide = BridgeService.isDockAutoHideEnabled(this)
-        autoShizukuEnabled = AdbBootstrap.isAutoShizukuEnabled(this)
-        autoRootEnabled = AdbBootstrap.isAutoRootEnabled(this)
-        autoCloseWifiAdbEnabled = AdbBootstrap.isAutoCloseWifiAdbEnabled(this)
-        hasSuHint = AdbBootstrap.hasSuBinaryHint()
+        dockAutoHide = dock.enabled(this)
+        autoShizukuEnabled = activation.isAutoShizukuEnabled(this)
+        autoRootEnabled = activation.isAutoRootEnabled(this)
+        autoCloseWifiAdbEnabled = activation.isAutoCloseWifiAdbEnabled(this)
+        hasSuHint = activation.hasSuBinaryHint()
         refreshShizukuUiState()
-        mirrorThemeId = BridgeService.getMirrorThemeId(this)
-        mirrorSpeedIdx = BridgeService.getMirrorCursorSpeedIdx(this)
-        mirrorMemoPreview = BridgeService.getMirrorMemoText(this)
-        val slots = BridgeService.getMirrorPresetSlots(this)
+        mirrorThemeId = mirror.getMirrorThemeId(this)
+        mirrorSpeedIdx = mirror.getMirrorCursorSpeedIdx(this)
+        mirrorMemoPreview = mirror.getMirrorMemoText(this)
+        val slots = mirror.getMirrorPresetSlots(this)
         mirrorPresets.clear()
         mirrorPresets.addAll(slots)
-        widgetSlot0Ratio = BridgeService.getMirrorWidgetRatio(this, 0)
-        widgetSlot1Ratio = BridgeService.getMirrorWidgetRatio(this, 1)
+        widgetSlot0Ratio = mirror.getMirrorWidgetRatio(this, 0)
+        widgetSlot1Ratio = mirror.getMirrorWidgetRatio(this, 1)
         widgetSlot0Label = resolveBoundWidgetLabel(0)
         widgetSlot1Label = resolveBoundWidgetLabel(1)
     }
 
     private fun resolveBoundWidgetLabel(slot: Int): String? {
-        val wid = BridgeService.getMirrorWidgetId(this, slot)
-        if (wid <= 0) return null
+        val wid=mirror.getMirrorWidgetId(this,slot)
+        if(wid<=0)return null
         return runCatching {
-            val info = AppWidgetManager.getInstance(this).getAppWidgetInfo(wid) ?: return null
-            val lbl = info.loadLabel(packageManager) ?: info.provider.shortClassName
-            val rIdx = BridgeService.getMirrorWidgetRatio(this, slot)
-            val rSuffix = if (rIdx in 1..DisplayUiText.MIRROR_WIDGET_RATIO_LABELS.lastIndex) {
-                " (${DisplayUiText.MIRROR_WIDGET_RATIO_LABELS[rIdx]})"
-            } else ""
-            lbl + rSuffix
+            val lbl=widgets.label(this,wid) ?: return null
+            val idx=mirror.getMirrorWidgetRatio(this,slot)
+            lbl+if(idx in 1..DisplayUiText.MIRROR_WIDGET_RATIO_LABELS.lastIndex) " (${DisplayUiText.MIRROR_WIDGET_RATIO_LABELS[idx]})" else ""
         }.getOrNull()
     }
 
     private fun refreshAllState(syncFromDaemon: Boolean) {
         notifGranted = checkNotifPerm()
-        overlayGranted = Settings.canDrawOverlays(this)
+        overlayGranted = onboarding.overlay(this)
         a11yGranted = checkA11yPerm()
-        dockAutoHide = BridgeService.isDockAutoHideEnabled(this)
+        dockAutoHide = dock.enabled(this)
 
         val refreshRevision = stateRefreshRevision.incrementAndGet()
         Thread {
-            val st = BridgeClient.getStatus()
-            val sys = if (st.connected) BridgeClient.getSysStatus() else BridgeClient.SysStatus()
+            val st = client.readStatus(LegacyStatusRecord())
+            val sys = if (st.connected) client.getSysStatus(LegacySystemRecord()) else LegacySystemRecord()
             runOnUiThread {
                 if (isFinishing || isDestroyed || refreshRevision != stateRefreshRevision.get()) return@runOnUiThread
                 val prevMode = daemonStatus.mirrorMode
                 val wasConnected = daemonStatus.connected
                 daemonStatus = st
-                screenDimmed = (sys.valid && sys.screenDimmed) || BridgeService.isBlackoutActive()
+                screenDimmed = (sys.valid && sys.screenDimmed) || runtime.blackoutActive()
 
                 if (st.connected) {
                     userSkippedActivation = false
                     if (showActivationSheet) {
                         showActivationSheet = false
-                        AdbBootstrap.stopDiscovery()
-                        AdbBootstrap.cancelPairingNotification(this)
+                        activation.stopDiscovery()
+                        activation.cancelPairingNotification(this)
                         Toast.makeText(this, "ExtBridge 核心服务已连接", Toast.LENGTH_SHORT).show()
                     }
                     val syncAllowed = android.os.SystemClock.uptimeMillis() >= suppressDaemonSyncUntilMs
@@ -549,14 +568,14 @@ class MainActivity : ComponentActivity() {
                         selDpi = st.virtDpi
                         selFps = st.virtFps
                         selRot = st.virtRot
-                        displaySubTab = if (st.mirrorMode == BridgeClient.MIRROR_MODE_MIRROR) 1 else 0
+                        displaySubTab = if (st.mirrorMode == LegacyUiModes.MIRROR_MODE_MIRROR) 1 else 0
                     } else if (syncAllowed && selRot != st.virtRot) {
                         selW = st.virtW
                         selH = st.virtH
                         selRot = st.virtRot
                     }
                     if (prevMode != st.mirrorMode) {
-                        displaySubTab = if (st.mirrorMode == BridgeClient.MIRROR_MODE_MIRROR) 1 else 0
+                        displaySubTab = if (st.mirrorMode == LegacyUiModes.MIRROR_MODE_MIRROR) 1 else 0
                     }
                     if (syncAllowed) {
                         mirrorSideMode = st.mirrorSideMode
@@ -784,7 +803,7 @@ class MainActivity : ComponentActivity() {
                 ) {
                     item {
                         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                            if (daemonStatus.mirrorMode == BridgeClient.MIRROR_MODE_MIRROR) {
+                            if (daemonStatus.mirrorMode == LegacyUiModes.MIRROR_MODE_MIRROR) {
                                 MirrorConfigSection()
                             } else {
                                 DexConfigSection()
@@ -953,9 +972,9 @@ class MainActivity : ComponentActivity() {
                         text = "刷新渲染",
                         onClick = {
                             Thread {
-                                BridgeClient.rebuild()
+                                client.rebuild()
                                 runOnUiThread {
-                                    Toast.makeText(this@MainActivity, "已重建扩展渲染管线", Toast.LENGTH_SHORT).show()
+                                    Toast.makeText(this@MainEntry, "已重建扩展渲染管线", Toast.LENGTH_SHORT).show()
                                     refreshAllState(false)
                                 }
                             }.start()
@@ -970,9 +989,9 @@ class MainActivity : ComponentActivity() {
         SmallTitle("输出模式", insideMargin = PaddingValues(horizontal = 6.dp, vertical = 2.dp))
         TabRowWithContour(
             tabs = listOf("DeX 扩展桌面", "原生镜像投屏"),
-            selectedTabIndex = if (st.mirrorMode == BridgeClient.MIRROR_MODE_MIRROR) 1 else 0,
+            selectedTabIndex = if (st.mirrorMode == LegacyUiModes.MIRROR_MODE_MIRROR) 1 else 0,
             onTabSelected = { idx ->
-                val targetMode = if (idx == 1) BridgeClient.MIRROR_MODE_MIRROR else BridgeClient.MIRROR_MODE_DEX
+                val targetMode = if (idx == 1) LegacyUiModes.MIRROR_MODE_MIRROR else LegacyUiModes.MIRROR_MODE_DEX
                 displaySubTab = idx
                 switchOutputMode(targetMode)
             },
@@ -993,16 +1012,16 @@ class MainActivity : ComponentActivity() {
                 active = routeExt,
                 onClick = {
                     Thread {
-                        val next = BridgeClient.toggleInput()
+                        val next = client.toggleInput()
                         runOnUiThread {
                             if (next >= 0) {
                                 Toast.makeText(
-                                    this@MainActivity,
+                                    this@MainEntry,
                                     if (next == 1) "键鼠已切至：扩展屏" else "键鼠已切至：本机内屏",
                                     Toast.LENGTH_SHORT,
                                 ).show()
                             }
-                            BridgeService.refreshFromReceiver(this@MainActivity)
+                            runtime.refresh(this@MainEntry)
                             refreshAllState(false)
                         }
                     }.start()
@@ -1015,7 +1034,7 @@ class MainActivity : ComponentActivity() {
                 subtitle = "多指手势与键盘",
                 icon = ExtVectorIcons.Touchpad,
                 active = false,
-                onClick = { launchOnDisplay0(TouchpadActivity::class.java) },
+                onClick = { launchOnDisplay0(ManifestComponents.TOUCHPAD) },
                 modifier = Modifier.weight(1f),
             )
         }
@@ -1030,20 +1049,20 @@ class MainActivity : ComponentActivity() {
                 icon = ExtVectorIcons.MoonDim,
                 active = screenDimmed,
                 onClick = {
-                    BridgeService.toggleBlackoutFromUi(this@MainActivity)
+                    runtime.toggleBlackout(this@MainEntry)
                     handler.postDelayed({ refreshAllState(false) }, 160L)
                 },
                 modifier = Modifier.weight(1f),
             )
 
-            if (st.mirrorMode == BridgeClient.MIRROR_MODE_MIRROR) {
+            if (st.mirrorMode == LegacyUiModes.MIRROR_MODE_MIRROR) {
                 HyperBentoTile(
                     title = "副屏直控",
                     subtitle = "触控操作镜像边栏",
                     icon = ExtVectorIcons.SidePanel,
                     active = false,
                     activeColor = HyperPurple,
-                    onClick = { launchOnDisplay0(SideControlActivity::class.java) },
+                    onClick = { launchOnDisplay0(ManifestComponents.SIDE_CONTROL) },
                     modifier = Modifier.weight(1f),
                 )
             } else {
@@ -1053,7 +1072,7 @@ class MainActivity : ComponentActivity() {
                     icon = ExtVectorIcons.MonitorDex,
                     active = false,
                     onClick = {
-                        Thread { BridgeClient.relaunchLauncher() }.start()
+                        Thread { client.relaunchLauncher() }.start()
                     },
                     modifier = Modifier.weight(1f),
                 )
@@ -1061,7 +1080,7 @@ class MainActivity : ComponentActivity() {
         }
 
         if (showJumpCard) {
-            val isMirror = (st.mirrorMode == BridgeClient.MIRROR_MODE_MIRROR)
+            val isMirror = (st.mirrorMode == LegacyUiModes.MIRROR_MODE_MIRROR)
             Card {
                 ArrowPreference(
                     title = if (isMirror) "配置镜像布局与融合边栏" else "调节分辨率、DPI 与旋转方向",
@@ -1164,7 +1183,7 @@ class MainActivity : ComponentActivity() {
                         selW = selH
                         selH = tmp
                     }
-                    if (BridgeClient.getService() != null) {
+                    if (client.getService() != null) {
                         applyChosenDexConfig()
                     }
                 },
@@ -1267,16 +1286,16 @@ class MainActivity : ComponentActivity() {
                 suppressDaemonSyncUntilMs = android.os.SystemClock.uptimeMillis() + 1800L
                 mirrorSideMode = mode
                 Thread {
-                    val applied = BridgeClient.setMirrorSideMode(mode)
+                    val applied = client.setMirrorSideMode(mode)
                     runOnUiThread {
                         val finalMode = if (applied >= 0) applied else mode
                         mirrorSideMode = finalMode
                         Toast.makeText(
-                            this@MainActivity,
+                            this@MainEntry,
                             "镜像布局：${DisplayUiText.mirrorSideModeLabel(finalMode)}",
                             Toast.LENGTH_SHORT,
                         ).show()
-                        BridgeService.refreshFromReceiver(this@MainActivity)
+                        runtime.refresh(this@MainEntry)
                         refreshAllState(false)
                     }
                 }.start()
@@ -1288,7 +1307,7 @@ class MainActivity : ComponentActivity() {
             ArrowPreference(
                 title = "打开副屏直控面板",
                 summary = "在手机/平板屏幕上实时触控操作外接边栏与小组件",
-                onClick = { launchOnDisplay0(SideControlActivity::class.java) },
+                onClick = { launchOnDisplay0(ManifestComponents.SIDE_CONTROL) },
             )
             SectionLine()
             ArrowPreference(
@@ -1329,7 +1348,7 @@ class MainActivity : ComponentActivity() {
                     if (key == "custom") {
                         showCustomColorDialog = true
                     } else {
-                        BridgeService.setMirrorThemeId(this@MainActivity, key)
+                        mirror.setMirrorThemeId(this@MainEntry, key)
                         mirrorThemeId = key
                     }
                 },
@@ -1341,7 +1360,7 @@ class MainActivity : ComponentActivity() {
                 items = DisplayUiText.MIRROR_SPEED_LABELS.toList(),
                 selectedIndex = mirrorSpeedIdx.coerceIn(0, DisplayUiText.MIRROR_SPEED_LABELS.lastIndex),
                 onSelectedIndexChange = { idx ->
-                    BridgeService.setMirrorCursorSpeedIdx(this@MainActivity, idx)
+                    mirror.setMirrorCursorSpeedIdx(this@MainEntry, idx)
                     mirrorSpeedIdx = idx
                 },
             )
@@ -1444,14 +1463,14 @@ class MainActivity : ComponentActivity() {
                             insideMargin = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                             onClick = {
                                 Thread {
-                                    BridgeClient.resetAllAppModes()
+                                    client.resetAllAppModes()
                                     runOnUiThread {
                                         for (i in appRuleItems.indices) {
                                             val old = appRuleItems[i]
                                             if (old.mode != 0) appRuleItems[i] = old.copy(mode = 0)
                                         }
-                                        BridgeService.refreshFromReceiver(this@MainActivity)
-                                        Toast.makeText(this@MainActivity, "已恢复全部应用为系统默认", Toast.LENGTH_SHORT).show()
+                                        runtime.refresh(this@MainEntry)
+                                        Toast.makeText(this@MainEntry, "已恢复全部应用为系统默认", Toast.LENGTH_SHORT).show()
                                     }
                                 }.start()
                             },
@@ -1485,11 +1504,11 @@ class MainActivity : ComponentActivity() {
                                     appRuleItems[idx] = appRuleItems[idx].copy(mode = nextMode)
                                 }
                                 Thread {
-                                    BridgeClient.setAppMode(item.pkg, nextMode, true)
+                                    client.setAppMode(item.pkg, nextMode, true)
                                     runOnUiThread {
-                                        BridgeService.refreshFromReceiver(this@MainActivity)
+                                        runtime.refresh(this@MainEntry)
                                         Toast.makeText(
-                                            this@MainActivity,
+                                            this@MainEntry,
                                             "${item.label}：${DisplayUiText.appModeLabel(nextMode)}",
                                             Toast.LENGTH_SHORT,
                                         ).show()
@@ -1523,7 +1542,7 @@ class MainActivity : ComponentActivity() {
                     selectedIndex = themeModeIdx,
                     onSelectedIndexChange = { idx ->
                         themeModeIdx = idx
-                        com.extbridge.helper.sky0458.app.UiThemeGraph.create(this@MainActivity).set(idx)
+                        deps.theme.apply(this@MainEntry).set(idx)
                     },
                 )
             }
@@ -1536,7 +1555,7 @@ class MainActivity : ComponentActivity() {
                     checked = dockAutoHide,
                     onCheckedChange = { next ->
                         dockAutoHide = next
-                        BridgeService.setDockAutoHideEnabled(this@MainActivity, next)
+                        dock.set(this@MainEntry, next)
                     },
                 )
                 SectionLine()
@@ -1547,9 +1566,9 @@ class MainActivity : ComponentActivity() {
                     enabled = daemonStatus.connected,
                     onCheckedChange = { want ->
                         Thread {
-                            BridgeClient.setFullscreenPolicy(if (want) 1 else 0)
+                            client.setFullscreenPolicy(if (want) 1 else 0)
                             runOnUiThread {
-                                BridgeService.refreshFromReceiver(this@MainActivity)
+                                runtime.refresh(this@MainEntry)
                                 refreshAllState(false)
                             }
                         }.start()
@@ -1574,7 +1593,7 @@ class MainActivity : ComponentActivity() {
                     checked = autoShizukuEnabled,
                     onCheckedChange = { next ->
                         autoShizukuEnabled = next
-                        AdbBootstrap.setAutoShizukuEnabled(this@MainActivity, next)
+                        activation.setAutoShizukuEnabled(this@MainEntry, next)
                     },
                 )
                 SectionLine()
@@ -1584,7 +1603,7 @@ class MainActivity : ComponentActivity() {
                     checked = autoRootEnabled,
                     onCheckedChange = { next ->
                         autoRootEnabled = next
-                        AdbBootstrap.setAutoRootEnabled(this@MainActivity, next)
+                        activation.setAutoRootEnabled(this@MainEntry, next)
                     },
                 )
                 SectionLine()
@@ -1594,7 +1613,7 @@ class MainActivity : ComponentActivity() {
                     checked = autoCloseWifiAdbEnabled,
                     onCheckedChange = { next ->
                         autoCloseWifiAdbEnabled = next
-                        AdbBootstrap.setAutoCloseWifiAdbEnabled(this@MainActivity, next)
+                        activation.setAutoCloseWifiAdbEnabled(this@MainEntry, next)
                     },
                 )
                 SectionLine()
@@ -1621,8 +1640,8 @@ class MainActivity : ComponentActivity() {
             TextButton(
                 text = "停止后台服务并退出 ExtBridge",
                 onClick = {
-                    Toast.makeText(this@MainActivity, "正在停止 ExtBridge 守护进程并退出…", Toast.LENGTH_SHORT).show()
-                    BridgeService.stopAllAndExit(this@MainActivity)
+                    Toast.makeText(this@MainEntry, "正在停止 ExtBridge 守护进程并退出…", Toast.LENGTH_SHORT).show()
+                    deps.exit.exit(this@MainEntry)
                 },
                 colors = ButtonDefaults.textButtonColors(
                     color = HyperRed.copy(alpha = 0.14f),
@@ -1652,7 +1671,7 @@ class MainActivity : ComponentActivity() {
             show = showDiagSheet,
             status = daemonStatus,
             onRebuild = {
-                Thread { BridgeClient.rebuild() }.start()
+                Thread { client.rebuild() }.start()
                 Toast.makeText(this, "已发送渲染重建指令", Toast.LENGTH_SHORT).show()
             },
             onDismiss = { showDiagSheet = false },
@@ -1665,7 +1684,7 @@ class MainActivity : ComponentActivity() {
             autoRootEnabled = autoRootEnabled,
             onAutoRootChange = { next ->
                 autoRootEnabled = next
-                AdbBootstrap.setAutoRootEnabled(this, next)
+                activation.setAutoRootEnabled(this, next)
             },
             shizukuAlive = shizukuAlive,
             shizukuGranted = shizukuGranted,
@@ -1675,7 +1694,7 @@ class MainActivity : ComponentActivity() {
             autoShizukuEnabled = autoShizukuEnabled,
             onAutoShizukuChange = { next ->
                 autoShizukuEnabled = next
-                AdbBootstrap.setAutoShizukuEnabled(this, next)
+                activation.setAutoShizukuEnabled(this, next)
             },
             mdnsHint = mdnsHint,
             pairHost = pairHost,
@@ -1698,12 +1717,12 @@ class MainActivity : ComponentActivity() {
             actStatusText = actStatusText,
             actStatusColor = actStatusColor,
             working = actWorking,
-            pcAdbCommand = remember { AdbBootstrap.buildPcAdbCommand() },
+            pcAdbCommand = remember { activation.buildPcAdbCommand() },
             onSelectWirelessTab = { startMdnsDiscovery() },
             onRefreshShizuku = { refreshShizukuUiState() },
             onRunOrAuthShizuku = { triggerShizukuAuthOrRun() },
             onOpenShizukuApp = {
-                if (!ShizukuBootstrap.openShizukuAppOrWebsite(this)) {
+                if (!shizuku.openAppOrWebsite(this)) {
                     Toast.makeText(this, "已打开 Shizuku 官方网站说明页", Toast.LENGTH_SHORT).show()
                 }
             },
@@ -1717,7 +1736,7 @@ class MainActivity : ComponentActivity() {
             onRunWirelessPair = { triggerWirelessPair() },
             onRunWirelessConnect = { triggerWirelessConnect() },
             onCopyAdbCmd = {
-                val cmd = AdbBootstrap.buildPcAdbCommand()
+                val cmd = activation.buildPcAdbCommand()
                 val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
                 cm?.setPrimaryClip(ClipData.newPlainText("extbridge_adb", cmd))
                 Toast.makeText(this, "已复制 ADB 激活命令到剪贴板", Toast.LENGTH_SHORT).show()
@@ -1725,7 +1744,7 @@ class MainActivity : ComponentActivity() {
             onSkip = {
                 userSkippedActivation = true
                 showActivationSheet = false
-                AdbBootstrap.stopDiscovery()
+                activation.stopDiscovery()
             },
         )
 
@@ -1777,7 +1796,7 @@ class MainActivity : ComponentActivity() {
                 selW = cw
                 selH = ch
                 selPhysModeId = -1
-                if (BridgeClient.getService() != null) {
+                if (client.getService() != null) {
                     applyChosenDexConfig()
                 }
             },
@@ -1792,7 +1811,7 @@ class MainActivity : ComponentActivity() {
             onSelectFps = { fps ->
                 selFps = fps
                 selPhysModeId = -1
-                if (BridgeClient.getService() != null) {
+                if (client.getService() != null) {
                     applyChosenDexConfig()
                 }
             },
@@ -1811,15 +1830,15 @@ class MainActivity : ComponentActivity() {
             show = showPresetMgrSheet,
             slots = mirrorPresets.toList(),
             onUpdateSlots = { next ->
-                BridgeService.setMirrorPresetSlots(this, next)
+                mirror.setMirrorPresetSlots(this, next)
                 mirrorPresets.clear()
-                mirrorPresets.addAll(BridgeService.getMirrorPresetSlots(this))
+                mirrorPresets.addAll(mirror.getMirrorPresetSlots(this))
             },
             onEditMemo = { showMemoDialog = true },
             onResetDefault = {
-                BridgeService.setMirrorPresetSlots(this, null)
+                mirror.setMirrorPresetSlots(this, null)
                 mirrorPresets.clear()
-                mirrorPresets.addAll(BridgeService.getMirrorPresetSlots(this))
+                mirrorPresets.addAll(mirror.getMirrorPresetSlots(this))
                 Toast.makeText(this, "已恢复默认 7 张边栏卡片", Toast.LENGTH_SHORT).show()
             },
             onDismiss = { showPresetMgrSheet = false },
@@ -1829,8 +1848,8 @@ class MainActivity : ComponentActivity() {
             show = showMemoDialog,
             initialText = mirrorMemoPreview,
             onSave = { txt ->
-                BridgeService.setMirrorMemoText(this, txt)
-                mirrorMemoPreview = BridgeService.getMirrorMemoText(this)
+                mirror.setMirrorMemoText(this, txt)
+                mirrorMemoPreview = mirror.getMirrorMemoText(this)
                 Toast.makeText(this, "便签内容已同步至外接边栏", Toast.LENGTH_SHORT).show()
             },
             onDismiss = { showMemoDialog = false },
@@ -1838,9 +1857,9 @@ class MainActivity : ComponentActivity() {
 
         CustomMirrorColorDialog(
             show = showCustomColorDialog,
-            initialColorInt = BridgeService.getMirrorCustomBg(this),
+            initialColorInt = mirror.getMirrorCustomBg(this),
             onApplyColor = { colorInt ->
-                BridgeService.setMirrorCustomBg(this, colorInt)
+                mirror.setMirrorCustomBg(this, colorInt)
                 mirrorThemeId = "custom"
                 Toast.makeText(this, "已应用自定义副屏颜色", Toast.LENGTH_SHORT).show()
             },
@@ -1855,11 +1874,11 @@ class MainActivity : ComponentActivity() {
             candidates = widgetCandidates.toList(),
             loading = widgetLoading,
             onChangeRatio = { rIdx ->
-                BridgeService.setMirrorWidgetRatio(this, activeWidgetSlot, rIdx)
+                mirror.setMirrorWidgetRatio(this, activeWidgetSlot, rIdx)
                 syncLocalPrefsToState()
             },
             onClearWidget = {
-                BridgeService.setMirrorWidgetId(this, activeWidgetSlot, -1)
+                mirror.setMirrorWidgetId(this, activeWidgetSlot, -1)
                 syncLocalPrefsToState()
                 Toast.makeText(this, "已清除槽位 ${activeWidgetSlot + 1} 小组件", Toast.LENGTH_SHORT).show()
             },
@@ -1870,22 +1889,22 @@ class MainActivity : ComponentActivity() {
 
     // --- Actions & Business Logic ---
 
-    private fun launchOnDisplay0(cls: Class<*>) {
+    private fun launchOnDisplay0(component: String) {
         runCatching {
             val opts = ActivityOptions.makeBasic().setLaunchDisplayId(0)
-            startActivity(Intent(this, cls), opts.toBundle())
+            startActivity(Intent().setClassName(this, component), opts.toBundle())
         }.onFailure {
-            startActivity(Intent(this, cls))
+            startActivity(Intent().setClassName(this, component))
         }
     }
 
     private fun switchOutputMode(mode: Int) {
         Thread {
-            val applied = BridgeClient.setMirrorMode(mode)
+            val applied = client.setMirrorMode(mode)
             val m = if (applied >= 0) applied else mode
             runOnUiThread {
                 Toast.makeText(this, "已切换为：${DisplayUiText.mirrorModeLabel(m)}", Toast.LENGTH_SHORT).show()
-                BridgeService.refreshFromReceiver(this)
+                runtime.refresh(this)
                 refreshAllState(false)
             }
         }.start()
@@ -1900,7 +1919,7 @@ class MainActivity : ComponentActivity() {
         val physId = selPhysModeId
         val rot = selRot
         Thread {
-            val res = BridgeClient.applyConfigDetailed(w, h, dpi, fps, physId, rot)
+            val res = client.applyConfigDetailed(w, h, dpi, fps, physId, rot, LegacyApplyRecord())
             runOnUiThread {
                 if (isFinishing || isDestroyed) return@runOnUiThread
                 if (!res.ok) {
@@ -1921,78 +1940,15 @@ class MainActivity : ComponentActivity() {
                         Toast.LENGTH_SHORT,
                     ).show()
                 }
-                BridgeService.refreshFromReceiver(this)
+                runtime.refresh(this)
                 refreshAllState(false)
             }
         }.start()
     }
 
     private fun applyMonitorRecommendedDefault() {
-        var bestModeId = -1
-        var bestW = 0
-        var bestH = 0
-        var bestFps = 60f
-
-        val raw = daemonStatus.modesRaw
-        if (raw.isNotBlank()) {
-            val items = raw.split(";").mapNotNull { entry ->
-                val kv = entry.split(":")
-                if (kv.size != 2) return@mapNotNull null
-                val id = kv[0].toIntOrNull() ?: return@mapNotNull null
-                val rf = kv[1].split("@")
-                if (rf.size != 2) return@mapNotNull null
-                val wh = rf[0].split("x")
-                if (wh.size != 2) return@mapNotNull null
-                val pw = wh[0].toIntOrNull() ?: return@mapNotNull null
-                val ph = wh[1].toIntOrNull() ?: return@mapNotNull null
-                val pf = rf[1].toFloatOrNull() ?: 60f
-                if (maxOf(pw, ph) < 640 || minOf(pw, ph) < 480) return@mapNotNull null
-                Triple(id, pw to ph, pf)
-            }
-            val has50Plus = items.any { it.third >= 49.5f }
-            var bestArea = -1L
-            var bestFpsScore = -1f
-            for ((id, wh, pf) in items) {
-                if (has50Plus && pf < 49.5f) continue
-                val area = wh.first.toLong() * wh.second.toLong()
-                val fpsScore = pf.coerceAtMost(120f)
-                if (area > bestArea || (area == bestArea && fpsScore > bestFpsScore + 0.2f)) {
-                    bestArea = area
-                    bestFpsScore = fpsScore
-                    bestModeId = id
-                    bestW = wh.first
-                    bestH = wh.second
-                    bestFps = pf
-                }
-            }
-        }
-
-        if (bestW <= 0 || bestH <= 0) {
-            if (lastPhysW >= 640 && lastPhysH >= 480) {
-                bestW = lastPhysW
-                bestH = lastPhysH
-                bestFps = lastPhysFps
-            } else {
-                bestW = 2560
-                bestH = 1440
-                bestFps = 60f
-            }
-        }
-
-        val minEdge = minOf(bestW, bestH)
-        val recDpi = when {
-            minEdge >= 2000 -> 320
-            minEdge >= 1360 -> 240
-            minEdge >= 1000 -> 200
-            else -> 160
-        }
-
-        selW = bestW
-        selH = bestH
-        selDpi = recDpi
-        selFps = bestFps
-        selRot = 0
-        selPhysModeId = bestModeId
+        val rec=deps.monitor.recommend(daemonStatus.modesRaw,lastPhysW,lastPhysH,lastPhysFps)
+        selW=rec.width;selH=rec.height;selDpi=rec.dpi;selFps=rec.fps;selRot=rec.rotation;selPhysModeId=rec.modeId
         applyChosenDexConfig()
     }
 
@@ -2000,10 +1956,10 @@ class MainActivity : ComponentActivity() {
         hostEdited = false
         pairPortEdited = false
         connPortEdited = false
-        pairHost = AdbBootstrap.getLocalIpv4()
-        hasSuHint = AdbBootstrap.hasSuBinaryHint()
-        autoShizukuEnabled = AdbBootstrap.isAutoShizukuEnabled(this)
-        autoRootEnabled = AdbBootstrap.isAutoRootEnabled(this)
+        pairHost = activation.getLocalIpv4()
+        hasSuHint = activation.hasSuBinaryHint()
+        autoShizukuEnabled = activation.isAutoShizukuEnabled(this)
+        autoRootEnabled = activation.isAutoRootEnabled(this)
         refreshShizukuUiState()
         activationInitTab = when {
             shizukuAlive || autoShizukuEnabled -> 1
@@ -2026,7 +1982,7 @@ class MainActivity : ComponentActivity() {
             actStatusText = "未检测到运行中的 Shizuku 服务，请先启动 Shizuku。"
             return
         }
-        if (ShizukuBootstrap.isPreV11()) {
+        if (shizuku.preV11()) {
             actStatusColor = HyperRed
             actStatusText = "当前 Shizuku 版本过低（需 v11 及以上）。"
             return
@@ -2037,7 +1993,7 @@ class MainActivity : ComponentActivity() {
             pendingShizukuAutoRun = true
             actStatusColor = HyperBlue
             actStatusText = "请在弹出的 Shizuku 窗口中点击「允许」…"
-            if (!ShizukuBootstrap.requestPermissionIfPossible()) {
+            if (!shizuku.requestPermissionIfPossible()) {
                 pendingShizukuAutoRun = false
                 refreshShizukuUiState()
                 actStatusColor = HyperRed
@@ -2051,7 +2007,7 @@ class MainActivity : ComponentActivity() {
         actWorking = true
         actStatusColor = HyperBlue
         actStatusText = "正在通过 Shizuku 释放并启动 ExtBridge 守护进程…"
-        AdbBootstrap.shizukuBootstrapAsync(this, true, object : AdbBootstrap.ProgressListener {
+        activation.shizukuBootstrapAsync(this, true, object : ActivationFacadeService.ProgressListener {
             override fun onStep(message: String?) {
                 actStatusColor = HyperBlue
                 actStatusText = message ?: ""
@@ -2071,7 +2027,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun startMdnsDiscovery() {
-        AdbBootstrap.startDiscovery(this) { ds ->
+        activation.startDiscovery(this) { ds ->
             if (ds == null) return@startDiscovery
             val pStr = if (ds.pairingPort > 0) "${ds.pairingHost}:${ds.pairingPort}" else "待开启配对窗"
             val cStr = if (ds.connectPort > 0) "${ds.connectHost}:${ds.connectPort}" else "待检测"
@@ -2094,7 +2050,7 @@ class MainActivity : ComponentActivity() {
         actWorking = true
         actStatusColor = HyperBlue
         actStatusText = "正在请求 Root 权限并注册启动服务…"
-        AdbBootstrap.rootBootstrapAsync(this, true, object : AdbBootstrap.ProgressListener {
+        activation.rootBootstrapAsync(this, true, object : ActivationFacadeService.ProgressListener {
             override fun onStep(message: String?) {
                 actStatusColor = HyperBlue
                 actStatusText = message ?: ""
@@ -2121,7 +2077,7 @@ class MainActivity : ComponentActivity() {
         actWorking = true
         actStatusColor = HyperBlue
         actStatusText = "正在执行无线调试配对并启动守护进程…"
-        AdbBootstrap.pairAndBootstrapAsync(this, host, pPort, code, host, cPort, object : AdbBootstrap.ProgressListener {
+        activation.pairAndBootstrapAsync(this, host, pPort, code, host, cPort, object : ActivationFacadeService.ProgressListener {
             override fun onStep(message: String?) {
                 actStatusColor = HyperBlue
                 actStatusText = message ?: ""
@@ -2143,7 +2099,7 @@ class MainActivity : ComponentActivity() {
         actWorking = true
         actStatusColor = HyperBlue
         actStatusText = "正在直连无线调试并启动守护进程…"
-        AdbBootstrap.connectAndBootstrapAsync(this, host, cPort, object : AdbBootstrap.ProgressListener {
+        activation.connectAndBootstrapAsync(this, host, cPort, object : ActivationFacadeService.ProgressListener {
             override fun onStep(message: String?) {
                 actStatusColor = HyperBlue
                 actStatusText = message ?: ""
@@ -2167,27 +2123,10 @@ class MainActivity : ComponentActivity() {
         if (widgetCandidates.isEmpty() && !widgetLoading) {
             widgetLoading = true
             Thread {
-                BridgeClient.ensureAppWidgetPermission()
-                val awm = AppWidgetManager.getInstance(this)
-                val providers = awm.installedProviders ?: emptyList()
-                val pm = packageManager
-                val list = providers.map { info ->
-                    val title = info.loadLabel(pm) ?: info.provider.shortClassName
-                    val appLbl = runCatching {
-                        pm.getApplicationLabel(pm.getApplicationInfo(info.provider.packageName, 0)).toString()
-                    }.getOrDefault(info.provider.packageName)
-                    val ic = runCatching {
-                        info.loadIcon(this, DisplayMetrics.DENSITY_HIGH)
-                            ?: pm.getApplicationIcon(info.provider.packageName)
-                    }.getOrNull()
-                    WidgetCandidateItem(
-                        info = info,
-                        title = title,
-                        subtitle = "$appLbl · ${info.minWidth}×${info.minHeight}dp",
-                        iconBitmap = drawableToImageBitmap(ic, 96),
-                    )
-                }.sortedBy { it.title.lowercase(Locale.ROOT) }
-
+                client.ensureAppWidgetPermission()
+                val list=widgets.list(this).map { item ->
+                    WidgetCandidateItem(info=item.info,title=item.title,subtitle=item.subtitle,iconBitmap=drawableToImageBitmap(item.icon,96))
+                }
                 runOnUiThread {
                     widgetCandidates.clear()
                     widgetCandidates.addAll(list)
@@ -2198,15 +2137,14 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun bindChosenMirrorWidget(slot: Int, info: AppWidgetProviderInfo) {
-        val host = AppWidgetHost(applicationContext, BridgeService.MIRROR_WIDGET_HOST_ID)
-        val awm = AppWidgetManager.getInstance(this)
-        val id = host.allocateAppWidgetId()
-        val bound = runCatching { awm.bindAppWidgetIdIfAllowed(id, info.provider) }.getOrDefault(false)
+        val allocation=widgets.allocate(this,info)
+        val host=allocation.host
+        val id=allocation.id
+        val bound=allocation.bound
         if (bound) {
             finalizeOrConfigureWidget(slot, id, info, host)
         } else {
-            pendingWidgetSlot = slot
-            pendingWidgetId = id
+            widgetPending.record(slot,id)
             try {
                 val intent = Intent(AppWidgetManager.ACTION_APPWIDGET_BIND).apply {
                     putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, id)
@@ -2215,28 +2153,23 @@ class MainActivity : ComponentActivity() {
                 @Suppress("DEPRECATION")
                 startActivityForResult(intent, REQ_BIND_APPWIDGET)
             } catch (_: Throwable) {
-                runCatching { host.deleteAppWidgetId(id) }
+                widgets.delete(host,id)
                 Toast.makeText(this, "系统小组件绑定失败（请先激活守护进程）", Toast.LENGTH_SHORT).show()
             }
         }
     }
 
     private fun finalizeOrConfigureWidget(slot: Int, widgetId: Int, info: AppWidgetProviderInfo?, host: AppWidgetHost) {
-        var needConf = info?.configure != null
-        if (needConf && Build.VERSION.SDK_INT >= 28 && info != null) {
-            if ((info.widgetFeatures and AppWidgetProviderInfo.WIDGET_FEATURE_CONFIGURATION_OPTIONAL) != 0) {
-                needConf = false
-            }
-        }
+        val optional=Build.VERSION.SDK_INT>=28&&info!=null&&((info.widgetFeatures and AppWidgetProviderInfo.WIDGET_FEATURE_CONFIGURATION_OPTIONAL)!=0)
+        val needConf=widgets.needsConfigure(info?.configure!=null,optional)
         if (needConf) {
-            pendingWidgetSlot = slot
-            pendingWidgetId = widgetId
+            widgetPending.record(slot,widgetId)
             try {
                 host.startAppWidgetConfigureActivityForResult(this, widgetId, 0, REQ_CONF_APPWIDGET, null)
                 return
             } catch (_: Throwable) {}
         }
-        BridgeService.setMirrorWidgetId(this, slot, widgetId)
+        mirror.setMirrorWidgetId(this, slot, widgetId)
         syncLocalPrefsToState()
         Toast.makeText(this, "已绑定至边栏槽位 ${slot + 1}", Toast.LENGTH_SHORT).show()
     }
@@ -2245,28 +2178,26 @@ class MainActivity : ComponentActivity() {
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         @Suppress("DEPRECATION")
         super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode == REQ_BIND_APPWIDGET && pendingWidgetSlot >= 0) {
-            val wid = pendingWidgetId
-            val slot = pendingWidgetSlot
-            pendingWidgetSlot = -1
-            pendingWidgetId = -1
-            val host = AppWidgetHost(applicationContext, BridgeService.MIRROR_WIDGET_HOST_ID)
+        if (requestCode == REQ_BIND_APPWIDGET && widgetPending.active()) {
+            val pending=widgetPending.take()
+            val wid=pending.id
+            val slot=pending.slot
+            val host = widgets.host(this)
             if (resultCode == RESULT_OK && wid > 0) {
-                val info = AppWidgetManager.getInstance(this).getAppWidgetInfo(wid)
+                val info = widgets.info(this,wid)
                 finalizeOrConfigureWidget(slot, wid, info, host)
             } else if (wid > 0) {
-                runCatching { host.deleteAppWidgetId(wid) }
+                widgets.delete(host,wid)
             }
-        } else if (requestCode == REQ_CONF_APPWIDGET && pendingWidgetSlot >= 0) {
-            val wid = pendingWidgetId
-            val slot = pendingWidgetSlot
-            pendingWidgetSlot = -1
-            pendingWidgetId = -1
+        } else if (requestCode == REQ_CONF_APPWIDGET && widgetPending.active()) {
+            val pending=widgetPending.take()
+            val wid=pending.id
+            val slot=pending.slot
             if (resultCode == RESULT_OK && wid > 0) {
-                BridgeService.setMirrorWidgetId(this, slot, wid)
+                mirror.setMirrorWidgetId(this, slot, wid)
                 syncLocalPrefsToState()
             } else if (wid > 0) {
-                runCatching { AppWidgetHost(applicationContext, BridgeService.MIRROR_WIDGET_HOST_ID).deleteAppWidgetId(wid) }
+                widgets.delete(widgets.host(this),wid)
             }
         }
     }
@@ -2274,31 +2205,11 @@ class MainActivity : ComponentActivity() {
     // --- Per-App Display Rules Loader ---
 
     private fun loadAppRulesAsync() {
-        appRulesLoading = true
+        appRulesLoading=true
         Thread {
-            val modes = BridgeClient.getAllAppModes()
-            val pm = packageManager
-            val q = Intent(Intent.ACTION_MAIN, null).addCategory(Intent.CATEGORY_LAUNCHER)
-            val ris = pm.queryIntentActivities(q, 0)
-            val dedup = LinkedHashMap<String, AppRuleEntry>()
-            for (ri in ris) {
-                val ai = ri.activityInfo ?: continue
-                val pkg = ai.packageName
-                if (pkg == packageName || dedup.containsKey(pkg)) continue
-                val label = ri.loadLabel(pm).toString().ifBlank { pkg }
-                val iconBmp = runCatching { drawableToImageBitmap(ri.loadIcon(pm), 88) }.getOrNull()
-                val m = modes[pkg] ?: 0
-                dedup[pkg] = AppRuleEntry(pkg = pkg, label = label, icon = iconBmp, mode = m)
-            }
-            val sorted = dedup.values.sortedWith(
-                compareBy<AppRuleEntry> { if (it.mode > 0) 0 else 1 }
-                    .thenBy(String.CASE_INSENSITIVE_ORDER) { it.label },
-            )
+            val sorted=deps.rules.list(this).map { AppRuleEntry(pkg=it.pkg,label=it.label,icon=drawableToImageBitmap(it.icon,88),mode=it.mode) }
             runOnUiThread {
-                appRuleItems.clear()
-                appRuleItems.addAll(sorted)
-                appRulesLoading = false
-                appRulesLoadedOnce = true
+                appRuleItems.clear();appRuleItems.addAll(sorted);appRulesLoading=false;appRulesLoadedOnce=true
             }
         }.start()
     }
@@ -2318,39 +2229,13 @@ class MainActivity : ComponentActivity() {
 
     // --- Permissions & Developer Options Gate ---
 
-    private fun onboardingPrefs(): SharedPreferences =
-        getSharedPreferences(PREF_ONBOARDING, MODE_PRIVATE)
-
-    private fun checkNotifPerm(): Boolean {
-        if (Build.VERSION.SDK_INT >= 33 &&
-            checkSelfPermission("android.permission.POST_NOTIFICATIONS") != PackageManager.PERMISSION_GRANTED
-        ) {
-            return false
-        }
-        val nm = getSystemService(NOTIFICATION_SERVICE) as? NotificationManager
-        return Build.VERSION.SDK_INT < 24 || nm == null || nm.areNotificationsEnabled()
-    }
-
-    private fun checkA11yPerm(): Boolean {
-        if (NavAssistService.isRunning()) return true
-        return try {
-            val enabled = Settings.Secure.getInt(contentResolver, Settings.Secure.ACCESSIBILITY_ENABLED, 0)
-            if (enabled != 1) return false
-            val svcs = Settings.Secure.getString(contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES)
-                ?: return false
-            svcs.contains("$packageName/.NavAssistService") ||
-                svcs.contains("$packageName/${NavAssistService::class.java.name}")
-        } catch (_: Throwable) {
-            false
-        }
-    }
-
-    private fun hasAllCorePerms(): Boolean =
-        checkNotifPerm() && Settings.canDrawOverlays(this) && checkA11yPerm()
+    private fun checkNotifPerm(): Boolean = onboarding.notif(this)
+    private fun checkA11yPerm(): Boolean = onboarding.a11y(this)
+    private fun hasAllCorePerms(): Boolean = onboarding.all(this)
 
     private fun openPermDialog(isDevGate: Boolean) {
         notifGranted = checkNotifPerm()
-        overlayGranted = Settings.canDrawOverlays(this)
+        overlayGranted = onboarding.overlay(this)
         a11yGranted = checkA11yPerm()
         pendingPermMode = if (isDevGate) PERM_MODE_DEV_GATE else PERM_MODE_STARTUP
         permDialogIsDevGate = isDevGate
@@ -2359,10 +2244,7 @@ class MainActivity : ComponentActivity() {
 
     private fun startFirstLaunchPermissions() {
         if (isFinishing) return
-        if (Build.VERSION.SDK_INT >= 33 &&
-            checkSelfPermission("android.permission.POST_NOTIFICATIONS") != PackageManager.PERMISSION_GRANTED &&
-            !onboardingPrefs().getBoolean(KEY_NOTIF_ASKED, false)
-        ) {
+        if(onboarding.firstNotifPrompt(this)){
             requestNotifOrOpenSettings(REQ_NOTIF_STARTUP)
             return
         }
@@ -2381,10 +2263,10 @@ class MainActivity : ComponentActivity() {
     private fun completeStartupPerms(allGranted: Boolean) {
         startupPermInProgress = false
         pendingPermMode = PERM_MODE_NONE
-        onboardingPrefs().edit().putBoolean(KEY_STARTUP_PERMS_DONE, true).apply()
+        onboarding.completeStartup(this)
         showPermDialog = false
         if (allGranted) {
-            BridgeService.refreshFromReceiver(this)
+            runtime.refresh(this)
             Toast.makeText(this, "所需运行权限已全部就绪", Toast.LENGTH_SHORT).show()
         }
         refreshAllState(false)
@@ -2397,7 +2279,7 @@ class MainActivity : ComponentActivity() {
             requestNotifOrOpenSettings(REQ_NOTIF_DEV_GATE)
             return false
         }
-        AdbBootstrap.showPairingNotification(this, null)
+        activation.showPairingNotification(this, null)
         return true
     }
 
@@ -2408,17 +2290,9 @@ class MainActivity : ComponentActivity() {
 
     private fun requestNotifOrOpenSettings(reqCode: Int) {
         pendingPermMode = if (reqCode == REQ_NOTIF_DEV_GATE) PERM_MODE_DEV_GATE else PERM_MODE_STARTUP
-        if (Build.VERSION.SDK_INT >= 33 &&
-            checkSelfPermission("android.permission.POST_NOTIFICATIONS") != PackageManager.PERMISSION_GRANTED
-        ) {
-            val sp = onboardingPrefs()
-            val asked = sp.getBoolean(KEY_NOTIF_ASKED, false)
-            val canPopup = !asked || shouldShowRequestPermissionRationale("android.permission.POST_NOTIFICATIONS")
-            sp.edit().putBoolean(KEY_NOTIF_ASKED, true).apply()
-            if (canPopup) {
-                requestPermissions(arrayOf("android.permission.POST_NOTIFICATIONS"), reqCode)
-                return
-            }
+        if(onboarding.requestNotifPopup(this)){
+            requestPermissions(arrayOf("android.permission.POST_NOTIFICATIONS"),reqCode)
+            return
         }
         waitingSettingsReturn = true
         Toast.makeText(this, "请在系统设置中开启通知权限后返回", Toast.LENGTH_LONG).show()
@@ -2440,7 +2314,7 @@ class MainActivity : ComponentActivity() {
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<String>, grantResults: IntArray) {
         @Suppress("DEPRECATION")
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        BridgeService.refreshFromReceiver(this)
+        runtime.refresh(this)
         refreshAllState(false)
         if (requestCode == REQ_NOTIF_STARTUP) {
             finishOrPromptStartupPerms()
@@ -2508,9 +2382,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun showDevGuideOrLaunchNow(forceDirect: Boolean) {
-        val sp = onboardingPrefs()
-        if (!forceDirect && !sp.getBoolean(KEY_DEV_GUIDE_DONE, false)) {
-            sp.edit().putBoolean(KEY_DEV_GUIDE_DONE, true).apply()
+        if(onboarding.showDevGuide(this,forceDirect)) {
             showDevGuideDialog = true
             return
         }
@@ -2518,7 +2390,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun launchDeveloperOptionsNow() {
-        AdbBootstrap.showPairingNotification(this, null)
+        activation.showPairingNotification(this, null)
         runCatching {
             startSystemSettingsOnDisplay0(Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS))
         }.onFailure {

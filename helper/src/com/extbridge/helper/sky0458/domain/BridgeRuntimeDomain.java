@@ -45,6 +45,8 @@ public final class BridgeRuntimeDomain<C>{
         BridgeRuntimeHooks s=runningHooks();
         if(s==null||!s.assignSplit(slot,taskId,pkg,cls))repo.fallbackAssign(slot,pkg,cls,s==null?null:s::refresh);
     }
+    public void refreshPreferences(){BridgeRuntimeHooks s=runningHooks();if(s!=null)s.refresh();}
+    public boolean deleteHostedWidget(int id){BridgeRuntimeHooks s=runningHooks();return s!=null&&s.deleteHostedWidget(id);}
     public void noteCapturedPointer(){BridgeRuntimeHooks current=runningHooks();if(current!=null)current.noteCapturedPointer();}
     public void edgeCapture(boolean entered){
         BridgeRuntimeHooks current=runningHooks();

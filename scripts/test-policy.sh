@@ -85,6 +85,10 @@ javac --release 11 -encoding UTF-8 -cp "$out" -d "$out" "$helper/model/TouchpadT
 java -cp "$out" TouchpadPolicyTest
 javac --release 11 -encoding UTF-8 -cp "$out" -d "$out" "$helper/model/LauncherApp.java" "$helper/model/LauncherLayout.java" "$helper/model/LauncherHostState.java" "$helper/repo/LauncherRepository.java" "$helper/domain/LauncherDomain.java" "$helper/domain/LauncherHostDomain.java" "$helper/service/LauncherService.java" "$helper/service/LauncherHostService.java" tests/LauncherPolicyTest.java
 java -cp "$out" LauncherPolicyTest
+javac --release 11 -encoding UTF-8 -cp "$out" -d "$out" "$helper/model/MonitorRecommendation.java" "$helper/model/OnboardingFlag.java" "$helper/protocol/ManifestComponents.java" "$helper/model/AppRuleFact.java" "$helper/model/WidgetCatalogItem.java" "$helper/model/WidgetAllocation.java" "$helper/model/WidgetPending.java" "$helper/repo/OnboardingPreferencesRepository.java" "$helper/repo/CorePermissionsRepository.java" "$helper/repo/MirrorWidgetEffectsRepository.java" "$helper/repo/AppRulesRepository.java" "$helper/repo/WidgetCatalogRepository.java" "$helper/domain/MonitorRecommendationDomain.java" "$helper/domain/OnboardingDomain.java" "$helper/domain/MirrorWidgetEffectsDomain.java" "$helper/domain/AppRulesDomain.java" "$helper/domain/WidgetCatalogDomain.java" "$helper/domain/WidgetPendingDomain.java" "$helper/service/MonitorRecommendationService.java" "$helper/service/OnboardingService.java" "$helper/service/MirrorSettingsService.java" "$helper/service/AppRulesService.java" "$helper/service/WidgetCatalogService.java" "$helper/service/WidgetPendingService.java" tests/MainConsolePolicyTest.java
+java -cp "$out" MainConsolePolicyTest
+javac --release 11 -encoding UTF-8 -cp "$out" -d "$out" "$helper/repo/ActivationUtilityRepository.java" "$helper/repo/ActivationUiRepository.java" "$helper/domain/ActivationUtilityDomain.java" "$helper/domain/ActivationUiDomain.java" "$helper/service/ActivationUtilityService.java" "$helper/service/ActivationFacadeService.java" tests/ActivationFacadeTest.java
+java -cp "$out" ActivationFacadeTest
 python3 scripts/check-manifest-entrypoints.py
 python3 scripts/check-architecture.py
 python3 scripts/audit-full-architecture.py
@@ -103,3 +107,4 @@ python3 scripts/check-control-entry.py
 python3 scripts/check-mirror-side.py
 python3 scripts/check-touchpad.py
 python3 scripts/check-launcher-entry.py
+python3 scripts/check-main-console.py

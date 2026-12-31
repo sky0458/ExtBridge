@@ -1,6 +1,5 @@
 package com.extbridge.helper.sky0458;
 
-import com.extbridge.helper.sky0458.controller.AdbBootstrap;
 
 import com.extbridge.helper.sky0458.controller.components.DisplayUiText;
 
@@ -254,7 +253,7 @@ public class BridgeService extends Service {
     private boolean mBattCharging = false;
 
     // Mirror-mode Left & Right Telemetry + AppWidget Sidebars
-    public static final int MIRROR_WIDGET_HOST_ID = 0xEB01;
+    public static final int MIRROR_WIDGET_HOST_ID = com.extbridge.helper.sky0458.model.MirrorOptions.WIDGET_HOST_ID;
     private static final String PREF_MIRROR_WIDGET_LEFT = "mirror_widget_left_id";
     private static final String PREF_MIRROR_WIDGET_RIGHT = "mirror_widget_right_id";
     private static final String PREF_MIRROR_PRESETS = "mirror_preset_slots";
@@ -536,6 +535,9 @@ public class BridgeService extends Service {
         sInstance = this;
         com.extbridge.helper.sky0458.controller.BridgeRuntimeEntry.publish(this,new com.extbridge.helper.sky0458.model.BridgeRuntimeHooks(){
             public boolean destroyed(){return mDestroyed;}
+            public boolean deleteHostedWidget(int id){
+                if(mAppWidgetHost==null)return false;mAppWidgetHost.deleteAppWidgetId(id);return true;
+            }
             public void dockHidden(boolean hidden){
                 if(Looper.myLooper()==Looper.getMainLooper())applyDockHidden(hidden);
                 else if(mHandler!=null)mHandler.post(()->applyDockHidden(hidden));
@@ -4218,39 +4220,25 @@ public class BridgeService extends Service {
         return com.extbridge.helper.sky0458.app.MirrorPreferencesGraph.create(ctx);
     }
 
-    private static void refreshMirrorPrefs() {
-        BridgeService svc=sInstance;
-        if(svc!=null&&svc.mHandler!=null)svc.mHandler.post(svc::pollRemoteStateAsync);
-    }
 
-    public static List<String> getMirrorPresetSlots(Context ctx){return mirrorPrefs(ctx).presets();}
-    public static String getMirrorPresetSlotsRaw(Context ctx){return mirrorPrefs(ctx).rawPresets();}
-    public static void setMirrorPresetSlots(Context ctx,List<String> slots){if(ctx!=null){mirrorPrefs(ctx).presets(slots);refreshMirrorPrefs();}}
-    public static String getMirrorMemoText(Context ctx){return mirrorPrefs(ctx).memo();}
-    public static void setMirrorMemoText(Context ctx,String txt){if(ctx!=null){mirrorPrefs(ctx).memo(txt);refreshMirrorPrefs();}}
-    public static int getMirrorWidgetId(Context ctx,int slot){return mirrorPrefs(ctx).widget(slot);}
-    public static void setMirrorWidgetId(Context ctx,int slot,int widgetId){
-        if(ctx==null)return;
-        int prevId=mirrorPrefs(ctx).widget(slot);
-        if(prevId>0&&prevId!=widgetId){
-            try{
-                BridgeService svc=sInstance;
-                AppWidgetHost host=(svc!=null&&svc.mAppWidgetHost!=null)?svc.mAppWidgetHost:new AppWidgetHost(ctx.getApplicationContext(),MIRROR_WIDGET_HOST_ID);
-                host.deleteAppWidgetId(prevId);
-            }catch(Throwable ignored){}
-        }
-        mirrorPrefs(ctx).widget(slot,widgetId);refreshMirrorPrefs();
-    }
-    public static String getMirrorThemeId(Context ctx){return mirrorPrefs(ctx).theme();}
-    public static void setMirrorThemeId(Context ctx,String id){if(ctx!=null){mirrorPrefs(ctx).theme(id);refreshMirrorPrefs();}}
-    public static int getMirrorCustomBg(Context ctx){return mirrorPrefs(ctx).customBg();}
-    public static void setMirrorCustomBg(Context ctx,int color){if(ctx!=null){mirrorPrefs(ctx).customBg(color);refreshMirrorPrefs();}}
+
+    public static List<String> getMirrorPresetSlots(Context ctx){return com.extbridge.helper.sky0458.controller.MirrorSettingsEntry.getMirrorPresetSlots(ctx);}
+    public static String getMirrorPresetSlotsRaw(Context ctx){return com.extbridge.helper.sky0458.controller.MirrorSettingsEntry.getMirrorPresetSlotsRaw(ctx);}
+    public static void setMirrorPresetSlots(Context ctx,List<String> slots){com.extbridge.helper.sky0458.controller.MirrorSettingsEntry.setMirrorPresetSlots(ctx,slots);}
+    public static String getMirrorMemoText(Context ctx){return com.extbridge.helper.sky0458.controller.MirrorSettingsEntry.getMirrorMemoText(ctx);}
+    public static void setMirrorMemoText(Context ctx,String txt){com.extbridge.helper.sky0458.controller.MirrorSettingsEntry.setMirrorMemoText(ctx,txt);}
+    public static int getMirrorWidgetId(Context ctx,int slot){return com.extbridge.helper.sky0458.controller.MirrorSettingsEntry.getMirrorWidgetId(ctx,slot);}
+    public static void setMirrorWidgetId(Context ctx,int slot,int widgetId){com.extbridge.helper.sky0458.controller.MirrorSettingsEntry.setMirrorWidgetId(ctx,slot,widgetId);}
+    public static String getMirrorThemeId(Context ctx){return com.extbridge.helper.sky0458.controller.MirrorSettingsEntry.getMirrorThemeId(ctx);}
+    public static void setMirrorThemeId(Context ctx,String id){com.extbridge.helper.sky0458.controller.MirrorSettingsEntry.setMirrorThemeId(ctx,id);}
+    public static int getMirrorCustomBg(Context ctx){return com.extbridge.helper.sky0458.controller.MirrorSettingsEntry.getMirrorCustomBg(ctx);}
+    public static void setMirrorCustomBg(Context ctx,int color){com.extbridge.helper.sky0458.controller.MirrorSettingsEntry.setMirrorCustomBg(ctx,color);}
+    public static int getMirrorCursorSpeedIdx(Context ctx){return com.extbridge.helper.sky0458.controller.MirrorSettingsEntry.getMirrorCursorSpeedIdx(ctx);}
+    public static void setMirrorCursorSpeedIdx(Context ctx,int idx){com.extbridge.helper.sky0458.controller.MirrorSettingsEntry.setMirrorCursorSpeedIdx(ctx,idx);}
+    public static int getMirrorWidgetRatio(Context ctx,int slot){return com.extbridge.helper.sky0458.controller.MirrorSettingsEntry.getMirrorWidgetRatio(ctx,slot);}
+    public static void setMirrorWidgetRatio(Context ctx,int slot,int mode){com.extbridge.helper.sky0458.controller.MirrorSettingsEntry.setMirrorWidgetRatio(ctx,slot,mode);}
     public static DisplayUiText.MirrorTheme getActiveMirrorTheme(Context ctx){return DisplayUiText.resolveMirrorTheme(getMirrorThemeId(ctx),getMirrorCustomBg(ctx));}
-    public static int getMirrorCursorSpeedIdx(Context ctx){return mirrorPrefs(ctx).speed();}
     public static float getMirrorCursorSpeedMult(Context ctx){return DisplayUiText.MIRROR_SPEED_MULTS[getMirrorCursorSpeedIdx(ctx)];}
-    public static void setMirrorCursorSpeedIdx(Context ctx,int idx){if(ctx!=null)mirrorPrefs(ctx).speed(idx);}
-    public static int getMirrorWidgetRatio(Context ctx,int slot){return mirrorPrefs(ctx).ratio(slot);}
-    public static void setMirrorWidgetRatio(Context ctx,int slot,int mode){if(ctx!=null){mirrorPrefs(ctx).ratio(slot,mode);refreshMirrorPrefs();}}
 
     private void ensureWidgetHost() {
         if (mAppWidgetMgr == null) {
