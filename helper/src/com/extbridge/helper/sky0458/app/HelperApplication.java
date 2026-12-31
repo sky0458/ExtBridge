@@ -20,8 +20,32 @@ public final class HelperApplication extends Application {
             new LegacyClientService<>(new LegacyClientDomain<>(new AndroidLegacyClientRepository()));
         BridgeClient.install(client);
         BridgeRuntimeService<Context> runtime=new BridgeRuntimeService<>(new com.extbridge.helper.sky0458.domain.BridgeRuntimeDomain<>(
-            new com.extbridge.helper.sky0458.repo.manager.AndroidBridgeRuntimeRepository()));
+            new com.extbridge.helper.sky0458.repo.manager.AndroidBridgeRuntimeRepository(()->client.execSysAction(6,-1,null))));
         com.extbridge.helper.sky0458.controller.BridgeRuntimeEntry.install(runtime);
+        com.extbridge.helper.sky0458.controller.TouchpadEntry.install(new TouchpadService<>(
+            new com.extbridge.helper.sky0458.domain.TouchpadDomain<>(new com.extbridge.helper.sky0458.repo.manager.AndroidTouchpadRepository(
+                new com.extbridge.helper.sky0458.repo.TouchpadRepository.Backend<Context>(){
+                    public int theme(Context ctx){return UiThemeGraph.create(ctx).get();}
+                    public void start(Context ctx){runtime.ensureStarted(ctx);}
+                    public void refresh(Context ctx){runtime.refresh(ctx);}
+                    public boolean binderConnected(){return client.getService()!=null;}
+                    public void requestBinder(Context ctx){client.requestBinder(ctx);}
+                    public void onBinder(Runnable r){client.setOnBinderReady(r);}
+                    public void removeBinder(Runnable r){client.removeOnBinderReady(r);}
+                    public com.extbridge.helper.sky0458.model.LegacyStatusRecord status(){return client.readStatus(new com.extbridge.helper.sky0458.model.LegacyStatusRecord());}
+                    public int[] mouse(int t,float a,float b){return client.sendMouse(t,a,b);}
+                    public void key(int c,int m){client.sendKey(c,m);}
+                    public void ascii(String t){client.sendAscii(t);}
+                    public void paste(boolean ctrl){client.sendPaste(ctrl);}
+                    public int toggleInput(){return client.toggleInput();}
+                    public void back(){client.sendBack();}
+                    public void home(){client.relaunchLauncher();}
+                    public void moveCursor(float x,float y,boolean p){runtime.moveCursor(x,y,p);}
+                    public int rightClick(int x,int y){return runtime.rightClickTarget(x,y);}
+                    public boolean blackoutActive(){return runtime.blackoutActive();}
+                    public void toggleBlackout(Context ctx){runtime.toggleBlackout(ctx);}
+                }))));
+
         com.extbridge.helper.sky0458.controller.CapturedPointerEntry.install(CapturedInputGraph.create(runtime::captureSettings),runtime::noteCapturedPointer);
         SideCaptureService<Context> side=new SideCaptureService<>(new com.extbridge.helper.sky0458.domain.SideCaptureDomain<>(
             new com.extbridge.helper.sky0458.repo.manager.AndroidSideCaptureRepository(()->client.sendCapturedMirrorMouse(5,0f,0f,0f))));

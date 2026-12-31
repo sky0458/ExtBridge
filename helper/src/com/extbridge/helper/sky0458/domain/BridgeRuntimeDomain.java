@@ -30,6 +30,14 @@ public final class BridgeRuntimeDomain<C>{
         BridgeRuntimeHooks current=runningHooks();
         return current==null?new CapturedMotionSettings(MirrorOptions.SPEED_MULTS[2],0,0):current.captureSettings();
     }
+    public void moveCursor(float x,float y,boolean pressing){BridgeRuntimeHooks s=runningHooks();if(s!=null)s.moveCursor(x,y,pressing);}
+    public int rightClickTarget(int x,int y){BridgeRuntimeHooks s=runningHooks();return s==null?0:s.rightClickTarget(x,y);}
+    public boolean blackoutActive(){BridgeRuntimeHooks s=runningHooks();return s!=null&&s.blackoutActive();}
+    public void toggleBlackout(C ctx){
+        if(ctx!=null)ensureStarted(ctx);
+        BridgeRuntimeHooks s=runningHooks();
+        if(s==null||!s.toggleBlackout())repo.toggleRemoteBlackout();
+    }
     public void noteCapturedPointer(){BridgeRuntimeHooks current=runningHooks();if(current!=null)current.noteCapturedPointer();}
     public void edgeCapture(boolean entered){
         BridgeRuntimeHooks current=runningHooks();

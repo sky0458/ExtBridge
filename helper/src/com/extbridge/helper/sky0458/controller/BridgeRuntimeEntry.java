@@ -13,5 +13,8 @@ public final class BridgeRuntimeEntry{
     public static void publish(Context context,BridgeRuntimeHooks hooks){service.publish(context,hooks);}
     public static void ensureStarted(Context ctx){service.ensureStarted(ctx);}
     public static void refresh(Context ctx){service.refresh(ctx);}
+    public static void moveCursor(float x,float y,boolean pressing){service.moveCursor(x,y,pressing);}
+    public static boolean blackoutActive(){return service.blackoutActive();}
+    public static void toggleBlackout(Context ctx){service.toggleBlackout(ctx);}
     public static void edgeCapture(boolean enter){service.edgeCapture(enter);}
 }

@@ -94,8 +94,8 @@ def manifest_aliases():
             entry=entries.get(fqcn+"$"+nested)
             if entry is None or entry.get(ns+"exported")!="false":continue
         assert layer_of(target.rsplit(".",1)[0])=="controller",f"alias target not controller: {fqcn}"
-        target_path=ROOT/"helper/src"/Path(*target.split(".")).with_suffix(".java")
-        assert target_path.exists() and owner_of(target),f"alias target absent/unowned: {target}"
+        target_path=ROOT/"helper/src"/Path(*target.split("."))
+        assert any(target_path.with_suffix(ext).exists() for ext in (".java",".kt")) and owner_of(target),f"alias target absent/unowned: {target}"
         aliases[fqcn]=target
         if nested:aliases[fqcn+"$"+nested]=fqcn
     return aliases

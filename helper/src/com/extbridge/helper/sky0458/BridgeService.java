@@ -108,28 +108,9 @@ public class BridgeService extends Service {
         return sInstance != null;
     }
 
-    public static boolean isBlackoutActive() {
-        BridgeService inst = sInstance;
-        return inst != null && inst.mBlackoutActive;
-    }
+    public static boolean isBlackoutActive() { return com.extbridge.helper.sky0458.controller.BridgeRuntimeEntry.blackoutActive(); }
 
-    public static void toggleBlackoutFromUi(Context ctx) {
-        if (ctx != null) ensureStarted(ctx);
-        BridgeService inst = sInstance;
-        if (inst != null && inst.mHandler != null) {
-            inst.mHandler.post(() -> {
-                BridgeClient.Status st = inst.mLastStatus;
-                if (st != null && st.connected && st.mirrorMode == BridgeClient.MIRROR_MODE_MIRROR) {
-                    if (inst.mBlackoutActive) inst.setDexBlackout(false);
-                    inst.execSysAndRefresh(BridgeClient.SYS_SCREEN_DIM, -1, null);
-                } else {
-                    inst.toggleDexBlackout();
-                }
-            });
-        } else {
-            new Thread(() -> BridgeClient.execSysAction(BridgeClient.SYS_SCREEN_DIM, -1, null)).start();
-        }
-    }
+    public static void toggleBlackoutFromUi(Context ctx) { com.extbridge.helper.sky0458.controller.BridgeRuntimeEntry.toggleBlackout(ctx); }
 
     public static void performAssignSplitFromUi(int slot, int taskId, String pkg, String cls) {
         BridgeService inst = sInstance;
@@ -551,15 +532,7 @@ public class BridgeService extends Service {
 
     public static void stopAllAndExit(Context ctx) { com.extbridge.helper.sky0458.controller.BridgeExitEntry.exit(ctx); }
 
-    public static void moveCursor(float x, float y, boolean pressing) {
-        BridgeService svc = sInstance;
-        if (svc == null) return;
-        if (Looper.myLooper() == svc.mHandler.getLooper()) {
-            svc.updateCursorOnExt(x, y, pressing);
-        } else {
-            svc.mHandler.post(() -> svc.updateCursorOnExt(x, y, pressing));
-        }
-    }
+    public static void moveCursor(float x, float y, boolean pressing) { com.extbridge.helper.sky0458.controller.BridgeRuntimeEntry.moveCursor(x,y,pressing); }
 
     private void enterForegroundNow(BridgeClient.Status st) {
         try {
@@ -578,6 +551,24 @@ public class BridgeService extends Service {
         sInstance = this;
         com.extbridge.helper.sky0458.controller.BridgeRuntimeEntry.publish(this,new com.extbridge.helper.sky0458.model.BridgeRuntimeHooks(){
             public boolean destroyed(){return mDestroyed;}
+            public void moveCursor(float x,float y,boolean pressing){
+                if(Looper.myLooper()==mHandler.getLooper())updateCursorOnExt(x,y,pressing);
+                else mHandler.post(()->updateCursorOnExt(x,y,pressing));
+            }
+            public int rightClickTarget(int x,int y){return classifyRightClickTarget(x,y);}
+            public boolean blackoutActive(){return mBlackoutActive;}
+            public boolean toggleBlackout(){
+                if(mHandler==null)return false;
+                mHandler.post(()->{
+                    BridgeClient.Status st=mLastStatus;
+                    if(st!=null&&st.connected&&st.mirrorMode==BridgeClient.MIRROR_MODE_MIRROR){
+                        if(mBlackoutActive)setDexBlackout(false);
+                        execSysAndRefresh(BridgeClient.SYS_SCREEN_DIM,-1,null);
+                    }else toggleDexBlackout();
+                });
+                return true;
+            }
+
             public boolean prepareExit(){
                 if(mHandler==null)return false;
                 mHandler.removeCallbacksAndMessages(null);
@@ -854,35 +845,6 @@ public class BridgeService extends Service {
     private final com.extbridge.helper.sky0458.service.LegacyOverlayService<BridgeClient.Status,BridgeClient.TaskEntry,BridgeClient.SysStatus,BridgeClient.MirrorTelemetry> legacyOverlay =
             com.extbridge.helper.sky0458.app.LegacyOverlayGraph.create(new com.extbridge.helper.sky0458.repo.LegacyOverlayRepository<BridgeClient.Status,BridgeClient.TaskEntry,BridgeClient.SysStatus,BridgeClient.MirrorTelemetry>(){
                 public boolean destroyed(){return mDestroyed;}
-            public boolean prepareExit(){
-                if(mHandler==null)return false;
-                mHandler.removeCallbacksAndMessages(null);
-                mHandler.post(()->{
-                    try{detachExtOverlays(false);}catch(Throwable ignored){}
-                    try{detachMirrorSidebars();}catch(Throwable ignored){}
-                    try{if(mNm!=null)mNm.cancel(NOTIF_ID);}catch(Throwable ignored){}
-                    try{if(Build.VERSION.SDK_INT>=24)stopForeground(STOP_FOREGROUND_REMOVE);else stopForeground(true);}catch(Throwable ignored){}
-                });
-                return true;
-            }
-            public void stopSelf(){BridgeService.this.stopSelf();}
-            public boolean dockAutoHide(){return mDockAutoHide;}
-            public void setDockAutoHide(boolean enabled){
-                Runnable r=()->{
-                    mDockAutoHide=enabled;
-                    updateDockAutoHideUi();
-                    if(!enabled){mHandler.removeCallbacks(mAutoHideDockTask);applyDockHiddenAnimated(false);}
-                    else evaluateDockAutoHide(false);
-                };
-                if(Looper.myLooper()==Looper.getMainLooper())r.run();
-                else if(mHandler!=null)mHandler.post(r);
-            }
-            public com.extbridge.helper.sky0458.model.CapturedMotionSettings captureSettings(){
-                return new com.extbridge.helper.sky0458.model.CapturedMotionSettings(getMirrorCursorSpeedMult(BridgeService.this),mSidePhysW,mSidePhysH);
-            }
-            public void noteCapturedPointer(){
-                if(Build.VERSION.SDK_INT>=26&&mEdgeSensorView!=null&&mEdgeSensorView.hasPointerCapture())mEdgePointerCaptured=true;
-            }
                 public void cache(BridgeClient.Status st,BridgeClient.SysStatus sys,BridgeClient.MirrorTelemetry mt){
                     mLastStatus=st;
                     if(sys!=null&&sys.valid)mLastSys=sys;

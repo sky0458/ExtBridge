@@ -10,6 +10,11 @@ public interface BridgeRuntimeHooks{
     default void stopSelf(){}
     default boolean dockAutoHide(){return true;}
     default void setDockAutoHide(boolean enabled){}
+    default void moveCursor(float x,float y,boolean pressing){}
+    default int rightClickTarget(int x,int y){return 0;}
+    default boolean blackoutActive(){return false;}
+    default boolean toggleBlackout(){return false;}
+
 
 
 }

@@ -13,6 +13,10 @@ public final class BridgeRuntimeService<C>{
     public void ensureStarted(C ctx){domain.ensureStarted(ctx);}
     public void refresh(C ctx){domain.refresh(ctx);}
     public com.extbridge.helper.sky0458.model.CapturedMotionSettings captureSettings(){return domain.captureSettings();}
+    public void moveCursor(float x,float y,boolean pressing){domain.moveCursor(x,y,pressing);}
+    public int rightClickTarget(int x,int y){return domain.rightClickTarget(x,y);}
+    public boolean blackoutActive(){return domain.blackoutActive();}
+    public void toggleBlackout(C ctx){domain.toggleBlackout(ctx);}
     public void noteCapturedPointer(){domain.noteCapturedPointer();}
     public void edgeCapture(boolean enter){domain.edgeCapture(enter);}
 }

@@ -5,6 +5,9 @@ import android.os.Build;
 import com.extbridge.helper.sky0458.repo.BridgeRuntimeRepository;
 import com.extbridge.helper.sky0458.protocol.ManifestComponents;
 public final class AndroidBridgeRuntimeRepository implements BridgeRuntimeRepository<Context>{
+    private final Runnable remoteBlackout;
+    public AndroidBridgeRuntimeRepository(Runnable remoteBlackout){this.remoteBlackout=remoteBlackout;}
+    public void toggleRemoteBlackout(){new Thread(remoteBlackout).start();}
     public void start(Context ctx){
         try{
             Intent i=new Intent().setClassName(ctx,ManifestComponents.BRIDGE_SERVICE);

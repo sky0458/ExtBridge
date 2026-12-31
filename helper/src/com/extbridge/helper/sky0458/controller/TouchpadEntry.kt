@@ -1,12 +1,12 @@
-package com.extbridge.helper.sky0458
+package com.extbridge.helper.sky0458.controller
 
 import com.extbridge.helper.sky0458.controller.components.DisplayUiText
 
-import com.extbridge.helper.sky0458.controller.BridgeClient
+import com.extbridge.helper.sky0458.protocol.ManifestComponents
+import com.extbridge.helper.sky0458.service.TouchpadService
+import com.extbridge.helper.sky0458.model.TouchpadTextKind
 
 import android.app.ActivityOptions
-import android.content.ClipData
-import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
@@ -70,7 +70,6 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.view.WindowCompat
 import com.extbridge.helper.sky0458.controller.ui.ExtHyperTheme
-import com.extbridge.helper.sky0458.controller.ui.ExtThemePrefs
 import com.extbridge.helper.sky0458.controller.ui.ExtVectorIcons
 import com.extbridge.helper.sky0458.controller.ui.HyperAmber
 import com.extbridge.helper.sky0458.controller.ui.HyperBlue
@@ -87,26 +86,24 @@ import top.yukonga.miuix.kmp.basic.TextField
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.utils.PressFeedbackType
 import java.util.concurrent.Executors
-import kotlin.math.abs
-import kotlin.math.hypot
 
-class TouchpadActivity : ComponentActivity() {
+open class TouchpadEntry : ComponentActivity() {
 
     companion object {
+        private lateinit var service: TouchpadService<Context>
+        @JvmStatic fun install(value: TouchpadService<Context>) { service = value }
         private val SPEEDS = floatArrayOf(1.0f, 1.6f, 2.3f, 3.2f)
     }
 
     private val handler = Handler(Looper.getMainLooper())
     private val ioExec = Executors.newSingleThreadExecutor()
-    private val moveLock = Any()
-
-    private var pendingDx = 0f
-    private var pendingDy = 0f
-    private var moveInFlight = false
     @Volatile
     private var tpDestroyed = false
-    @Volatile
-    private var remotePrimaryHeld = false
+    private val inputSession by lazy {
+        service.inputSession(ioExec, { tpDestroyed }) { type, xy ->
+            handler.post { applyMouseResultOnUi(type, xy) }
+        }
+    }
     private var trackpadViewRef: NativeTrackpadView? = null
     private var injectWarnToasted = false
 
@@ -137,8 +134,8 @@ class TouchpadActivity : ComponentActivity() {
         if (ensureOnDisplay0()) return
         window.decorView.filterTouchesWhenObscured = true
         enableEdgeToEdge()
-        themeModeIdx = com.extbridge.helper.sky0458.app.UiThemeGraph.create(this).get()
-        BridgeService.ensureStarted(this)
+        themeModeIdx = service.theme(this)
+        service.start(this)
         refreshStatus()
 
         setContent {
@@ -157,37 +154,23 @@ class TouchpadActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
-        themeModeIdx = com.extbridge.helper.sky0458.app.UiThemeGraph.create(this).get()
-        BridgeClient.setOnBinderReady(binderReadyCb)
-        if (BridgeClient.getService() == null) BridgeClient.requestBinder(this)
+        themeModeIdx = service.theme(this)
+        service.onBinder(binderReadyCb)
+        if (!service.binderConnected()) service.requestBinder(this)
         refreshStatus()
     }
 
     private fun releaseHeldMouseIfNeeded() {
         trackpadViewRef?.resetTouchGestureState()
-        val wasHeld = remotePrimaryHeld || dragLocked
-        remotePrimaryHeld = false
+        val wasLocked = dragLocked
         if (dragLocked) dragLocked = false
-        if (wasHeld) {
-            synchronized(moveLock) {
-                pendingDx = 0f
-                pendingDy = 0f
-            }
-            BridgeService.moveCursor(curX.toFloat(), curY.toFloat(), false)
-            // Enqueue onto the exact same single-threaded FIFO ioExec as LEFT_DOWN (3) so LEFT_UP (4)
-            // can never arrive before a pending LEFT_DOWN, and do not skip when tpDestroyed becomes true.
-            runCatching {
-                ioExec.execute {
-                    runCatching { BridgeClient.sendMouse(4, 0f, 0f) }
-                }
-            }
-        }
+        inputSession.releaseHeld(wasLocked) { service.moveCursor(curX.toFloat(), curY.toFloat(), false) }
     }
 
     override fun onPause() {
         releaseHeldMouseIfNeeded()
         super.onPause()
-        BridgeClient.removeOnBinderReady(binderReadyCb)
+        service.removeBinder(binderReadyCb)
     }
 
     override fun onStop() {
@@ -199,7 +182,7 @@ class TouchpadActivity : ComponentActivity() {
         releaseHeldMouseIfNeeded()
         tpDestroyed = true
         trackpadViewRef = null
-        BridgeClient.removeOnBinderReady(binderReadyCb)
+        service.removeBinder(binderReadyCb)
         handler.removeCallbacksAndMessages(null)
         ioExec.shutdown()
         super.onDestroy()
@@ -213,7 +196,7 @@ class TouchpadActivity : ComponentActivity() {
         return try {
             val d = display
             if (d != null && d.displayId != 0) {
-                val i = Intent(this, TouchpadActivity::class.java)
+                val i = Intent().setClassName(this, ManifestComponents.TOUCHPAD)
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_MULTIPLE_TASK)
                 val opts = ActivityOptions.makeBasic().setLaunchDisplayId(0)
                 startActivity(i, opts.toBundle())
@@ -229,7 +212,7 @@ class TouchpadActivity : ComponentActivity() {
 
     private fun refreshStatus() {
         Thread {
-            val st = BridgeClient.getStatus()
+            val st = service.status()
             if (st.connected) {
                 runOnUiThread {
                     if (tpDestroyed) return@runOnUiThread
@@ -264,7 +247,7 @@ class TouchpadActivity : ComponentActivity() {
     }
 
     private fun performRightClickOrBack() {
-        when (BridgeService.classifyRightClickTarget(curX, curY)) {
+        when (service.rightClick(curX, curY)) {
             1 -> return
             2 -> sendMouseSync(2, 1f, 0f)
             else -> sendMouseSync(2, 0f, 0f)
@@ -273,20 +256,17 @@ class TouchpadActivity : ComponentActivity() {
 
     private fun commitImeText() {
         val txt = imeField.text
-        if (txt.isEmpty()) {
-            Thread { BridgeClient.sendKey(KeyEvent.KEYCODE_ENTER, 0) }.start()
-            return
-        }
-        val asciiOnly = txt.all { it.code in 0x20..0x7E }
-        if (asciiOnly) {
-            Thread { BridgeClient.sendAscii(txt) }.start()
-        } else {
-            val cm = getSystemService(CLIPBOARD_SERVICE) as? ClipboardManager
-            cm?.setPrimaryClip(ClipData.newPlainText("extbridge", txt))
-            val ctrlV = useCtrlV
-            handler.postDelayed({
-                Thread { BridgeClient.sendPaste(ctrlV) }.start()
-            }, 35L)
+        when (service.textKind(txt)) {
+            TouchpadTextKind.ENTER -> {
+                Thread { service.key(KeyEvent.KEYCODE_ENTER, 0) }.start()
+                return
+            }
+            TouchpadTextKind.ASCII -> Thread { service.ascii(txt) }.start()
+            TouchpadTextKind.CLIPBOARD -> {
+                service.copyText(this, txt)
+                val ctrlV = useCtrlV
+                handler.postDelayed({ Thread { service.paste(ctrlV) }.start() }, 35L)
+            }
         }
         imeField = TextFieldValue("")
     }
@@ -295,72 +275,11 @@ class TouchpadActivity : ComponentActivity() {
         if (tpDestroyed || xy == null || xy.size < 2) return
         curX = xy[0]
         curY = xy[1]
-        BridgeService.moveCursor(curX.toFloat(), curY.toFloat(), dragLocked || type == 3)
+        service.moveCursor(curX.toFloat(), curY.toFloat(), dragLocked || type == 3)
         if (xy.size >= 3) updateInjectState(xy[2])
     }
 
-    private fun sendMouseSync(type: Int, a1: Float, a2: Float) {
-        if (tpDestroyed || ioExec.isShutdown) return
-        if (type == 3) {
-            remotePrimaryHeld = true
-        } else if (type == 4 || type == 1) {
-            remotePrimaryHeld = false
-        }
-        if (type == 0) {
-            var launch = false
-            synchronized(moveLock) {
-                pendingDx += a1
-                pendingDy += a2
-                if (!moveInFlight) {
-                    moveInFlight = true
-                    launch = true
-                }
-            }
-            if (!launch) return
-            try {
-                ioExec.execute {
-                    try {
-                        while (!tpDestroyed && !ioExec.isShutdown) {
-                            var dx: Float
-                            var dy: Float
-                            synchronized(moveLock) {
-                                dx = pendingDx
-                                dy = pendingDy
-                                pendingDx = 0f
-                                pendingDy = 0f
-                                if (abs(dx) < 0.01f && abs(dy) < 0.01f) {
-                                    moveInFlight = false
-                                    return@execute
-                                }
-                            }
-                            val xy = BridgeClient.sendMouse(0, dx, dy)
-                            if (xy != null && xy.size >= 2) {
-                                handler.post { applyMouseResultOnUi(0, xy) }
-                            }
-                        }
-                    } finally {
-                        synchronized(moveLock) { moveInFlight = false }
-                    }
-                }
-            } catch (_: Throwable) {
-                synchronized(moveLock) {
-                    pendingDx = 0f
-                    pendingDy = 0f
-                    moveInFlight = false
-                }
-            }
-            return
-        }
-        runCatching {
-            ioExec.execute {
-                if (tpDestroyed) return@execute
-                val xy = BridgeClient.sendMouse(type, a1, a2)
-                if (xy != null && xy.size >= 2) {
-                    handler.post { applyMouseResultOnUi(type, xy) }
-                }
-            }
-        }
-    }
+    private fun sendMouseSync(type: Int, a1: Float, a2: Float) { inputSession.send(type, a1, a2) }
 
     @Composable
     private fun TouchpadScreen(dark: Boolean) {
@@ -421,10 +340,10 @@ class TouchpadActivity : ComponentActivity() {
                             active = inputToExt,
                             onClick = {
                                 Thread {
-                                    val m = BridgeClient.toggleInput()
+                                    val m = service.toggleInput()
                                     runOnUiThread {
                                         if (m >= 0) inputToExt = (m == 1)
-                                        BridgeService.refreshFromReceiver(this@TouchpadActivity)
+                                        service.refresh(this@TouchpadEntry)
                                     }
                                 }.start()
                             },
@@ -568,13 +487,13 @@ class TouchpadActivity : ComponentActivity() {
                         label = "返回",
                         icon = ExtVectorIcons.ArrowBack,
                         active = false,
-                        onClick = { Thread { BridgeClient.sendBack() }.start() },
+                        onClick = { Thread { service.back() }.start() },
                     )
                     ActionPill(
                         label = "扩展桌面",
                         icon = ExtVectorIcons.MonitorDex,
                         active = false,
-                        onClick = { Thread { BridgeClient.relaunchLauncher() }.start() },
+                        onClick = { Thread { service.home() }.start() },
                     )
                     ActionPill(
                         label = "${SPEEDS[speedIdx]}x 速度",
@@ -593,8 +512,8 @@ class TouchpadActivity : ComponentActivity() {
                     ActionPill(
                         label = "一键黑屏",
                         icon = ExtVectorIcons.MoonDim,
-                        active = BridgeService.isBlackoutActive(),
-                        onClick = { BridgeService.toggleBlackoutFromUi(this@TouchpadActivity) },
+                        active = service.blackoutActive(),
+                        onClick = { service.toggleBlackout(this@TouchpadEntry) },
                     )
                     ActionPill(
                         label = "副屏直控",
@@ -602,7 +521,7 @@ class TouchpadActivity : ComponentActivity() {
                         active = false,
                         onClick = {
                             startActivity(
-                                Intent(this@TouchpadActivity, SideControlActivity::class.java)
+                                Intent().setClassName(this@TouchpadEntry, ManifestComponents.SIDE_CONTROL)
                                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP),
                             )
                         },
@@ -644,7 +563,7 @@ class TouchpadActivity : ComponentActivity() {
                                             .clip(RoundedCornerShape(9.dp))
                                             .background(MiuixTheme.colorScheme.secondaryContainer)
                                             .clickable {
-                                                Thread { BridgeClient.sendKey(kc, meta) }.start()
+                                                Thread { service.key(kc, meta) }.start()
                                             }
                                             .padding(horizontal = 10.dp, vertical = 6.dp),
                                     ) {
@@ -775,20 +694,7 @@ class TouchpadActivity : ComponentActivity() {
         private val railTickPaint = Paint(Paint.ANTI_ALIAS_FLAG)
         private val bgDrawable = GradientDrawable()
 
-        private var mode = 0 // 0=idle, 1=1finger, 2=2finger, 3=drag1finger, 4=rightEdgeScroll
-        private var downTime = 0L
-        private var twoFingerDownTime = 0L
-        private var twoFingerScrolled = false
-        private var lastTapUpTime = 0L
-        private var downX = 0f
-        private var downY = 0f
-        private var lastX = 0f
-        private var lastY = 0f
-        private var last2X = 0f
-        private var last2Y = 0f
-        private var totalMove = 0f
-        private var scrollAccumV = 0f
-        private var scrollAccumH = 0f
+        private val gesture = service.gestureSession()
         private var touchVisX = -1f
         private var touchVisY = -1f
 
@@ -814,7 +720,7 @@ class TouchpadActivity : ComponentActivity() {
         }
 
         fun resetTouchGestureState() {
-            mode = 0
+            gesture.reset()
             touchVisX = -1f
             touchVisY = -1f
             invalidate()
@@ -856,144 +762,24 @@ class TouchpadActivity : ComponentActivity() {
 
         override fun onTouchEvent(ev: MotionEvent): Boolean {
             val action = ev.actionMasked
-            val cnt = ev.pointerCount
-            val now = ev.eventTime
-            val density = resources.displayMetrics.density.coerceAtLeast(1f)
-            val tapSlop = dpPx(8f)
-            val twoFingerTapSlop = dpPx(20f)
-            val scrollStepV = dpPx(16f)
-            val scrollStepH = dpPx(20f)
-            val accelCap = dpPx(18f)
-            val distFloor = dpPx(0.2f)
-            val railW = dpPx(26f)
-
-            when (action) {
-                MotionEvent.ACTION_DOWN -> {
-                    parent?.requestDisallowInterceptTouchEvent(true)
-                    downTime = now
-                    downX = ev.x
-                    downY = ev.y
-                    lastX = downX
-                    lastY = downY
-                    totalMove = 0f
-                    scrollAccumV = 0f
-                    scrollAccumH = 0f
-                    touchVisX = downX
-                    touchVisY = downY
-                    mode = when {
-                        !dragLocked && (now - lastTapUpTime) < 240L -> {
-                            sendMouseSync(3, 0f, 0f)
-                            3
-                        }
-                        downX >= width - railW && width > railW * 3f -> 4
-                        else -> 1
-                    }
-                    invalidate()
-                    return true
-                }
-
-                MotionEvent.ACTION_POINTER_DOWN -> {
-                    if (cnt == 2) {
-                        if (mode == 3) sendMouseSync(4, 0f, 0f)
-                        mode = 2
-                        twoFingerDownTime = now
-                        twoFingerScrolled = false
-                        last2X = (ev.getX(0) + ev.getX(1)) * 0.5f
-                        last2Y = (ev.getY(0) + ev.getY(1)) * 0.5f
-                        scrollAccumV = 0f
-                        scrollAccumH = 0f
-                        totalMove = 0f
-                    }
-                    return true
-                }
-
-                MotionEvent.ACTION_MOVE -> {
-                    touchVisX = ev.getX(0)
-                    touchVisY = ev.getY(0)
-                    invalidate()
-                    if (mode == 1 || mode == 3) {
-                        val dx = ev.getX(0) - lastX
-                        val dy = ev.getY(0) - lastY
-                        lastX = ev.getX(0)
-                        lastY = ev.getY(0)
-                        val dist = hypot(dx, dy)
-                        totalMove += dist
-                        if (dist > distFloor) {
-                            val padW = (width - railW).coerceAtLeast(320f)
-                            val portraitGain = ((virtW / padW) * 0.65f).coerceIn(1.0f, 2.1f)
-                            val dpiNorm = 2.0f / density
-                            val accel = SPEEDS[speedIdx] * dpiNorm * portraitGain *
-                                (1.0f + dist.coerceAtMost(accelCap) * (0.045f / density))
-                            sendMouseSync(0, dx * accel, dy * accel)
-                        }
-                    } else if (mode == 4) {
-                        val dx = ev.getX(0) - lastX
-                        val dy = ev.getY(0) - lastY
-                        lastX = ev.getX(0)
-                        lastY = ev.getY(0)
-                        totalMove += hypot(dx, dy)
-                        scrollAccumV += dy / scrollStepV
-                        if (abs(scrollAccumV) >= 0.25f) {
-                            sendMouseSync(5, 0f, scrollAccumV)
-                            scrollAccumV = 0f
-                        }
-                    } else if (mode == 2 && cnt >= 2) {
-                        val cx = (ev.getX(0) + ev.getX(1)) * 0.5f
-                        val cy = (ev.getY(0) + ev.getY(1)) * 0.5f
-                        val dx = cx - last2X
-                        val dy = cy - last2Y
-                        last2X = cx
-                        last2Y = cy
-                        totalMove += hypot(dx, dy)
-                        scrollAccumV += dy / scrollStepV
-                        scrollAccumH += dx / scrollStepH
-                        if (abs(scrollAccumV) >= 0.30f || abs(scrollAccumH) >= 0.30f) {
-                            twoFingerScrolled = true
-                            sendMouseSync(5, -scrollAccumH, scrollAccumV)
-                            scrollAccumV = 0f
-                            scrollAccumH = 0f
-                        }
-                    }
-                    return true
-                }
-
-                MotionEvent.ACTION_POINTER_UP -> {
-                    if (mode == 2 && !twoFingerScrolled && (now - twoFingerDownTime) < 360L && totalMove < twoFingerTapSlop) {
-                        performRightClickOrBack()
-                        mode = 0
-                    }
-                    return true
-                }
-
-                MotionEvent.ACTION_UP -> {
-                    touchVisX = -1f
-                    touchVisY = -1f
-                    invalidate()
-                    if (mode == 3) {
-                        sendMouseSync(4, 0f, 0f)
-                    } else if ((mode == 1 || mode == 4) && (now - downTime) < 270L && totalMove < tapSlop) {
-                        if (dragLocked) {
-                            dragLocked = false
-                            sendMouseSync(4, 0f, 0f)
-                        } else {
-                            sendMouseSync(1, 0f, 0f)
-                            lastTapUpTime = now
-                        }
-                    }
-                    mode = 0
-                    return true
-                }
-
-                MotionEvent.ACTION_CANCEL -> {
-                    touchVisX = -1f
-                    touchVisY = -1f
-                    if (mode == 3) sendMouseSync(4, 0f, 0f)
-                    mode = 0
-                    invalidate()
-                    return true
-                }
+            if (action == MotionEvent.ACTION_DOWN) parent?.requestDisallowInterceptTouchEvent(true)
+            val count = ev.pointerCount
+            val result = gesture.event(
+                action, count, ev.eventTime,
+                if (count > 0) ev.getX(0) else 0f, if (count > 0) ev.getY(0) else 0f,
+                if (count > 1) ev.getX(1) else 0f, if (count > 1) ev.getY(1) else 0f,
+                width, resources.displayMetrics.density, virtW, SPEEDS[speedIdx], dragLocked,
+            )
+            if (!result.handled) return super.onTouchEvent(ev)
+            if (result.visualUpdate) {
+                touchVisX = result.x
+                touchVisY = result.y
+                invalidate()
             }
-            return super.onTouchEvent(ev)
+            if (result.clearDragLock) dragLocked = false
+            for (command in result.commands) sendMouseSync(command.type, command.a, command.b)
+            if (result.rightClick) performRightClickOrBack()
+            return true
         }
     }
 }

@@ -81,6 +81,8 @@ javac --release 11 -encoding UTF-8 -cp "$out" -d "$out" "$helper/repo/BridgeExit
 java -cp "$out" ControlExitTest
 javac --release 11 -encoding UTF-8 -cp "$out" -d "$out" "$helper/model/MirrorWingState.java" "$helper/model/MirrorWingSource.java" "$helper/model/MirrorSideTheme.java" "$helper/repo/MirrorSideRepository.java" "$helper/domain/MirrorSideDomain.java" "$helper/service/MirrorSideService.java" tests/MirrorSideTest.java
 java -cp "$out" MirrorSideTest
+javac --release 11 -encoding UTF-8 -cp "$out" -d "$out" "$helper/model/TouchpadTextKind.java" "$helper/model/TouchpadGestureResult.java" "$helper/repo/TouchpadRepository.java" "$helper/domain/TouchpadDomain.java" "$helper/domain/TouchpadQueueDomain.java" "$helper/domain/TouchpadGestureDomain.java" "$helper/service/TouchpadService.java" "$helper/service/TouchpadInputSession.java" "$helper/service/TouchpadGestureService.java" tests/TouchpadPolicyTest.java
+java -cp "$out" TouchpadPolicyTest
 python3 scripts/check-manifest-entrypoints.py
 python3 scripts/check-architecture.py
 python3 scripts/audit-full-architecture.py
@@ -97,3 +99,4 @@ python3 scripts/check-task-authority.py
 python3 scripts/check-side-capture.py
 python3 scripts/check-control-entry.py
 python3 scripts/check-mirror-side.py
+python3 scripts/check-touchpad.py
