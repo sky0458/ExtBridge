@@ -89,6 +89,8 @@ javac --release 11 -encoding UTF-8 -cp "$out" -d "$out" "$helper/model/MonitorRe
 java -cp "$out" MainConsolePolicyTest
 javac --release 11 -encoding UTF-8 -cp "$out" -d "$out" "$helper/repo/ActivationUtilityRepository.java" "$helper/repo/ActivationUiRepository.java" "$helper/domain/ActivationUtilityDomain.java" "$helper/domain/ActivationUiDomain.java" "$helper/service/ActivationUtilityService.java" "$helper/service/ActivationFacadeService.java" tests/ActivationFacadeTest.java
 java -cp "$out" ActivationFacadeTest
+javac --release 11 -encoding UTF-8 -cp "$out" -d "$out" "$helper/model/RightClickDecision.java" "$helper/model/DockAutoHideAction.java" "$helper/repo/LocalAudioRepository.java" "$helper/repo/PackagePresentationRepository.java" "$helper/domain/LocalAudioDomain.java" "$helper/domain/PomodoroDomain.java" "$helper/domain/PackagePresentationDomain.java" "$helper/domain/RightClickDomain.java" "$helper/service/LocalAudioService.java" "$helper/service/PomodoroService.java" "$helper/service/PackagePresentationService.java" "$helper/service/RightClickService.java" "$helper/service/DockAutoHideService.java" tests/OverlayComponentPolicyTest.java
+java -cp "$out" OverlayComponentPolicyTest
 python3 scripts/check-manifest-entrypoints.py
 python3 scripts/check-architecture.py
 python3 scripts/audit-full-architecture.py
@@ -108,3 +110,4 @@ python3 scripts/check-mirror-side.py
 python3 scripts/check-touchpad.py
 python3 scripts/check-launcher-entry.py
 python3 scripts/check-main-console.py
+python3 scripts/check-sidebar-owner.py

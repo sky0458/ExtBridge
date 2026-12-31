@@ -44,16 +44,5 @@ jobs:
         run: |
           bash scripts/build-unsigned.sh
           bash scripts/build-presentation-fixture.sh
-      - name: Actual compiled dependency inventory
-        run: python3 scripts/audit-compiled-architecture.py
-      - name: Verify APK identity and paired daemon
-        run: |
-          apk=$(find helper/build/outputs/apk/release -name '*-unsigned.apk' -print -quit)
-          test -n "$apk"
-          "${ANDROID_HOME}/build-tools/37.0.0/aapt2" dump badging "$apk" | grep -F "package: name='com.extbridge.helper.sky0458'"
-          unzip -p "$apk" assets/extbridge.jar | sha256sum
-          sha256sum helper/assets/extbridge.jar
-          cmp <(unzip -p "$apk" assets/extbridge.jar) helper/assets/extbridge.jar
-          if "${ANDROID_HOME}/build-tools/37.0.0/apksigner" verify "$apk"; then
-            echo 'Unexpected signed APK'; exit 1
-          fi
+      - name: Exact APK fixture JAR identity and actual strict architecture evidence
+        run: bash scripts/emit-build-evidence.sh

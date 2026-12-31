@@ -5,7 +5,7 @@ import android.content.pm.PackageManager;
 import android.graphics.drawable.Drawable;
 import android.util.LruCache;
 /** Existing 48-icon/64-label cache and Drawable clone ownership. */
-public final class AndroidPackagePresentationRepository {
+public final class AndroidPackagePresentationRepository implements com.extbridge.helper.sky0458.repo.PackagePresentationRepository<PackageManager,Drawable> {
     private final Context context;
     public AndroidPackagePresentationRepository(Context context){this.context=context;}
     private final LruCache<String, Drawable> mIconCache = new LruCache<>(48);

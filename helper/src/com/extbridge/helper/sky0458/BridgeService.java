@@ -4,6 +4,7 @@ package com.extbridge.helper.sky0458;
 import com.extbridge.helper.sky0458.controller.components.DisplayUiText;
 
 import com.extbridge.helper.sky0458.controller.BridgeClient;
+import com.extbridge.helper.sky0458.model.*;
 
 import com.extbridge.helper.sky0458.controller.components.StageTransitionView;
 
@@ -33,6 +34,7 @@ import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
 import android.content.pm.ServiceInfo;
 import android.graphics.Canvas;
+import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.graphics.Paint;
 import android.graphics.Path;
@@ -113,17 +115,18 @@ public class BridgeService extends Service {
 
     public static void performAssignSplitFromUi(int slot, int taskId, String pkg, String cls) { com.extbridge.helper.sky0458.controller.BridgeRuntimeEntry.assignSplit(slot,taskId,pkg,cls); }
 
+    private final com.extbridge.helper.sky0458.service.RightClickService rightClick=new com.extbridge.helper.sky0458.service.RightClickService();
     private Handler mHandler;
     private final ExecutorService mBg = Executors.newSingleThreadExecutor();
     private final ExecutorService mInputBg = Executors.newSingleThreadExecutor();
     private volatile boolean mDestroyed = false;
     private final AtomicLong mPollSeq = new AtomicLong(0);
-    private final com.extbridge.helper.sky0458.service.LegacyPollService<BridgeClient.Status,BridgeClient.TaskEntry,BridgeClient.SysStatus,BridgeClient.MirrorTelemetry> legacyPoll =
-            com.extbridge.helper.sky0458.app.LegacyPollGraph.create(BridgeClient.Status::new,BridgeClient.TaskEntry::new,BridgeClient.SysStatus::new,BridgeClient.MirrorTelemetry::new);
+    private final com.extbridge.helper.sky0458.service.LegacyPollService<LegacyStatusRecord,LegacyTaskRecord,LegacySystemRecord,LegacyTelemetryRecord> legacyPoll =
+            com.extbridge.helper.sky0458.app.LegacyPollGraph.create(LegacyStatusRecord::new,LegacyTaskRecord::new,LegacySystemRecord::new,LegacyTelemetryRecord::new);
     private String mLastNotifSig = "";
     private NotificationManager mNm;
     private DisplayManager mDm;
-    private AudioManager mAm;
+    private com.extbridge.helper.sky0458.service.LocalAudioService localAudio;
 
     private int mAttachedVdId = -1;
     private int mOverlayW = 0;
@@ -194,7 +197,7 @@ public class BridgeService extends Service {
     private TextView mBubbleSplit0Btn;
     private TextView mBubbleSplit1Btn;
     private TextView mBubbleCloseBtn;
-    private BridgeClient.TaskEntry mBubbleTask;
+    private LegacyTaskRecord mBubbleTask;
     private String mBubbleLabel = "";
     private int mBubbleAnchorCenterX = 0;
 
@@ -246,9 +249,9 @@ public class BridgeService extends Service {
     private boolean mCursorVisible = false;
 
     private String mLastTaskSig = "";
-    private volatile BridgeClient.Status mLastStatus = new BridgeClient.Status();
-    private volatile BridgeClient.SysStatus mLastSys = new BridgeClient.SysStatus();
-    private volatile BridgeClient.MirrorTelemetry mLastMirTel = new BridgeClient.MirrorTelemetry();
+    private volatile LegacyStatusRecord mLastStatus = new LegacyStatusRecord();
+    private volatile LegacySystemRecord mLastSys = new LegacySystemRecord();
+    private volatile LegacyTelemetryRecord mLastMirTel = new LegacyTelemetryRecord();
     private int mBattPct = 100;
     private boolean mBattCharging = false;
 
@@ -263,9 +266,7 @@ public class BridgeService extends Service {
     private static final String PREF_MIRROR_CURSOR_SPEED = "mirror_cursor_speed_idx";
     private static final String PREF_MIRROR_WIDGET_RATIO_L = "mirror_widget_ratio_l";
     private static final String PREF_MIRROR_WIDGET_RATIO_R = "mirror_widget_ratio_r";
-    private AppWidgetManager mAppWidgetMgr;
-    private AppWidgetHost mAppWidgetHost;
-    private boolean mWidgetHostListening = false;
+    private final com.extbridge.helper.sky0458.controller.components.MirrorWidgetHostOwner widgetHost=new com.extbridge.helper.sky0458.controller.components.MirrorWidgetHostOwner(this);
     private int mSideAttachedVdId = -1;
     private volatile int mSidePhysW = 0;
     private volatile int mSidePhysH = 0;
@@ -360,42 +361,31 @@ public class BridgeService extends Service {
             }
         }
     };
-    private MiniBatteryView mMirBattIcon;
-    private TextView mMirBattMain;
-    private TextView mMirBattSub;
-    private MiniIconView mMirWifiIcon;
-    private TextView mMirWifiMain;
-    private TextView mMirWifiSub;
-    private MiniIconView mMirBtIcon;
-    private TextView mMirBtMain;
-    private TextView mMirBtSub;
-    private MiniIconView mMirAudioIcon;
-    private TextView mMirAudioRoute;
-    private TextView mMirAudioSub;
-    private ProgressBar mMirVolProg;
-    private TextView mMirMediaBadge;
-    private TextView mMirMediaTitle;
-    private TextView mMirMediaSub;
-    private TextView mMirCalBody;
-    private TextView mMirPerfMain;
-    private TextView mMirPerfSub;
-    private ProgressBar mMirPerfProg;
-    private TextView mMirNetMain;
-    private TextView mMirNetSub;
-    private TextView mMirStorageMain;
-    private TextView mMirStorageSub;
-    private ProgressBar mMirStorageProg;
-    private TextView mMirPomoTime;
-    private TextView mMirPomoToggleBtn;
-    private boolean mPomoRunning = false;
-    private long mPomoRemainSec = 25 * 60;
-    private long mPomoLastTickMs = 0L;
-    private TextView mMirMemoBody;
-    private TextView mMirDimMain;
-    private TextView mMirDimBtn;
-    private TextView mMirQuickDimBtn;
-    private FrameLayout mMirLeftWidgetBox;
-    private FrameLayout mMirRightWidgetBox;
+
+    private final com.extbridge.helper.sky0458.controller.components.MirrorSidebarViews sidebar=
+        new com.extbridge.helper.sky0458.controller.components.MirrorSidebarViews(new com.extbridge.helper.sky0458.controller.components.MirrorSidebarViews.Host(){
+            public boolean destroyed(){return mDestroyed;}
+            public Handler handler(){return mHandler;}
+            public ExecutorService bg(){return mBg;}
+            public DisplayUiText.MirrorTheme theme(){return mSideTheme;}
+            public LegacyStatusRecord status(){return mLastStatus;}
+            public LegacySystemRecord sys(){return mLastSys;}
+            public LegacyTelemetryRecord telemetry(){return mLastMirTel;}
+            public LocalMetricsSnapshot metrics(){return mLocalMetrics;}
+            public int battPct(){return mBattPct;}
+            public boolean battCharging(){return mBattCharging;}
+            public com.extbridge.helper.sky0458.service.LocalAudioService audio(){return localAudio;}
+            public com.extbridge.helper.sky0458.controller.components.MirrorWidgetHostOwner widgets(){return widgetHost;}
+            public String memo(){return getMirrorMemoText(BridgeService.this);}
+            public int widgetRatio(int slot){return getMirrorWidgetRatio(BridgeService.this,slot);}
+            public String packageLabel(String pkg){return packagePresentation.resolvePkgLabel(pkg);}
+            public void cacheSys(LegacySystemRecord sys){mLastSys=sys;}
+            public void poll(){pollRemoteStateAsync();}
+            public void setMirrorMode(int mode){BridgeClient.setMirrorMode(mode);}
+            public void setMirrorSideMode(int mode){BridgeClient.setMirrorSideMode(mode);}
+            public void toggleInput(){BridgeClient.toggleInput();}
+            public LegacySystemRecord toggleDimAndRead(){BridgeClient.execSysAction(BridgeClient.SYS_SCREEN_DIM,-1,null);return BridgeClient.getSysStatus();}
+        });
 
     private final DisplayManager.DisplayListener mDisplayListener = new DisplayManager.DisplayListener() {
         @Override
@@ -406,7 +396,7 @@ public class BridgeService extends Service {
         @Override
         public void onDisplayRemoved(int displayId) {
             safePost(() -> {
-                BridgeClient.Status st = mLastStatus;
+                LegacyStatusRecord st = mLastStatus;
                 boolean singleLeft = (mDm != null && mDm.getDisplays().length <= 1);
                 if (displayId == mAttachedVdId
                         || (st != null && (displayId == st.extId || displayId == st.vdId))
@@ -456,19 +446,6 @@ public class BridgeService extends Service {
         }
     };
 
-    private final Runnable mPomoTickTask = new Runnable() {
-        @Override
-        public void run() {
-            if (mDestroyed || !mPomoRunning || mHandler == null) return;
-            if (mMirPomoTime != null) {
-                refreshMirrorSideViews(mLastStatus);
-            }
-            if (mPomoRunning && !mDestroyed) {
-                mHandler.postDelayed(this, 1000L);
-            }
-        }
-    };
-
     private void safeBgExecute(Runnable r) {
         if (mDestroyed || r == null || mBg.isShutdown()) return;
         try {
@@ -500,7 +477,7 @@ public class BridgeService extends Service {
         public void run() {
             if (mDestroyed || mHandler == null) return;
             pollRemoteStateAsync();
-            BridgeClient.Status st = mLastStatus;
+            LegacyStatusRecord st = mLastStatus;
             long delay = (st != null && st.connected && (st.vdId > 0 || st.mirrorMode == 1)) ? 2200L : 6000L;
             mHandler.postDelayed(this, delay);
         }
@@ -518,9 +495,9 @@ public class BridgeService extends Service {
 
     public static void moveCursor(float x, float y, boolean pressing) { com.extbridge.helper.sky0458.controller.BridgeRuntimeEntry.moveCursor(x,y,pressing); }
 
-    private void enterForegroundNow(BridgeClient.Status st) {
+    private void enterForegroundNow(LegacyStatusRecord st) {
         try {
-            Notification n = buildNotification(st != null ? st : new BridgeClient.Status());
+            Notification n = buildNotification(st != null ? st : new LegacyStatusRecord());
             if (Build.VERSION.SDK_INT >= 34) {
                 startForeground(NOTIF_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
             } else {
@@ -536,7 +513,7 @@ public class BridgeService extends Service {
         com.extbridge.helper.sky0458.controller.BridgeRuntimeEntry.publish(this,new com.extbridge.helper.sky0458.model.BridgeRuntimeHooks(){
             public boolean destroyed(){return mDestroyed;}
             public boolean deleteHostedWidget(int id){
-                if(mAppWidgetHost==null)return false;mAppWidgetHost.deleteAppWidgetId(id);return true;
+                return widgetHost.deleteExisting(id);
             }
             public void dockHidden(boolean hidden){
                 if(Looper.myLooper()==Looper.getMainLooper())applyDockHidden(hidden);
@@ -563,7 +540,7 @@ public class BridgeService extends Service {
             public boolean toggleBlackout(){
                 if(mHandler==null)return false;
                 mHandler.post(()->{
-                    BridgeClient.Status st=mLastStatus;
+                    LegacyStatusRecord st=mLastStatus;
                     if(st!=null&&st.connected&&st.mirrorMode==BridgeClient.MIRROR_MODE_MIRROR){
                         if(mBlackoutActive)setDexBlackout(false);
                         execSysAndRefresh(BridgeClient.SYS_SCREEN_DIM,-1,null);
@@ -621,7 +598,7 @@ public class BridgeService extends Service {
         mHandler = new Handler(Looper.getMainLooper());
         mNm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
         mDm = (DisplayManager) getSystemService(DISPLAY_SERVICE);
-        mAm = (AudioManager) getSystemService(AUDIO_SERVICE);
+        localAudio=com.extbridge.helper.sky0458.app.LocalAudioGraph.create(this);
 
         createNotificationChannel();
         enterForegroundNow(mLastStatus);
@@ -724,7 +701,7 @@ public class BridgeService extends Service {
         }
     }
 
-    private Notification buildNotification(BridgeClient.Status st) {
+    private Notification buildNotification(LegacyStatusRecord st) {
         ActivityOptions opts0 = ActivityOptions.makeBasic();
         opts0.setLaunchDisplayId(0);
         Bundle optBundle0 = opts0.toBundle();
@@ -813,7 +790,7 @@ public class BridgeService extends Service {
         return nb.build();
     }
 
-    private void notifyIfChanged(BridgeClient.Status st) {
+    private void notifyIfChanged(LegacyStatusRecord st) {
         if (mNm == null || st == null) return;
         String sig = (st.connected ? 1 : 0) + ":" + st.mirrorMode + ":" + st.extId + ":" + st.vdId
                 + ":" + st.virtW + "x" + st.virtH + "@" + st.virtDpi + ":" + Math.round(st.virtFps)
@@ -825,7 +802,7 @@ public class BridgeService extends Service {
     }
 
     private volatile com.extbridge.helper.sky0458.model.LocalMetricsSnapshot mLocalMetrics =
-            com.extbridge.helper.sky0458.domain.LocalMetricsDomain.initial();
+            com.extbridge.helper.sky0458.service.LocalMetricsService.initial();
     private final com.extbridge.helper.sky0458.service.LocalMetricsService localMetricsService =
             com.extbridge.helper.sky0458.app.LocalMetricsGraph.create(this);
     private void sampleMirrorLocalMetrics(){mLocalMetrics=localMetricsService.sample();}
@@ -834,7 +811,7 @@ public class BridgeService extends Service {
         if (mDestroyed) return;
         final long seq = mPollSeq.incrementAndGet();
         safeBgExecute(() -> {
-            com.extbridge.helper.sky0458.model.LegacyPollTypes.Poll<BridgeClient.Status,BridgeClient.TaskEntry,BridgeClient.SysStatus,BridgeClient.MirrorTelemetry> state =
+            com.extbridge.helper.sky0458.model.LegacyPollTypes.Poll<LegacyStatusRecord,LegacyTaskRecord,LegacySystemRecord,LegacyTelemetryRecord> state =
                     legacyPoll.read(mLastSys,mLastMirTel);
             if (state.inMirrorSide) sampleMirrorLocalMetrics();
             safePost(() -> {
@@ -845,21 +822,21 @@ public class BridgeService extends Service {
         });
     }
 
-    private final com.extbridge.helper.sky0458.service.LegacyOverlayService<BridgeClient.Status,BridgeClient.TaskEntry,BridgeClient.SysStatus,BridgeClient.MirrorTelemetry> legacyOverlay =
-            com.extbridge.helper.sky0458.app.LegacyOverlayGraph.create(new com.extbridge.helper.sky0458.repo.LegacyOverlayRepository<BridgeClient.Status,BridgeClient.TaskEntry,BridgeClient.SysStatus,BridgeClient.MirrorTelemetry>(){
+    private final com.extbridge.helper.sky0458.service.LegacyOverlayService<LegacyStatusRecord,LegacyTaskRecord,LegacySystemRecord,LegacyTelemetryRecord> legacyOverlay =
+            com.extbridge.helper.sky0458.app.LegacyOverlayGraph.create(new com.extbridge.helper.sky0458.repo.LegacyOverlayRepository<LegacyStatusRecord,LegacyTaskRecord,LegacySystemRecord,LegacyTelemetryRecord>(){
                 public boolean destroyed(){return mDestroyed;}
-                public void cache(BridgeClient.Status st,BridgeClient.SysStatus sys,BridgeClient.MirrorTelemetry mt){
+                public void cache(LegacyStatusRecord st,LegacySystemRecord sys,LegacyTelemetryRecord mt){
                     mLastStatus=st;
                     if(sys!=null&&sys.valid)mLastSys=sys;
                     if(mt!=null&&mt.valid)mLastMirTel=mt;
                 }
-                public void notifyStatus(BridgeClient.Status st){notifyIfChanged(st);}
+                public void notifyStatus(LegacyStatusRecord st){notifyIfChanged(st);}
                 public boolean accessibilityRunning(){return NavAssistService.isRunning();}
                 public boolean canDrawOverlays(){return Settings.canDrawOverlays(BridgeService.this);}
                 public boolean blackoutActive(){return mBlackoutActive;}
                 public void disableBlackout(){setDexBlackout(false);}
                 public void detachDesktop(){detachExtOverlays(false);}
-                public com.extbridge.helper.sky0458.model.MirrorSideConfig requestedMirror(BridgeClient.Status st,boolean a11y){
+                public com.extbridge.helper.sky0458.model.MirrorSideConfig requestedMirror(LegacyStatusRecord st,boolean a11y){
                     Context ctx=BridgeService.this;
                     int lw=getMirrorWidgetId(ctx,0),rw=getMirrorWidgetId(ctx,1);
                     String presetSig=getMirrorPresetSlotsRaw(ctx);
@@ -872,9 +849,9 @@ public class BridgeService extends Service {
                     if(mMirLeftRoot==null&&mMirRightRoot==null)return null;
                     return new com.extbridge.helper.sky0458.model.MirrorSideConfig(mSideAttachedVdId,mSidePhysW,mSidePhysH,mSideMirX,mSideMirY,mSideMirW,mSideMirH,mSideModeAttached,mLastObservedA11y,mSideAttachedLeftWidgetId,mSideAttachedRightWidgetId,mSidePresetSigAttached,mSideMemoAttached,mSideThemeSigAttached,mSideWidgetRatioSigAttached);
                 }
-                public void attachMirror(BridgeClient.Status st,com.extbridge.helper.sky0458.model.MirrorSideConfig cfg){attachMirrorSidebars(st,cfg.leftWidget,cfg.rightWidget);}
-                public void refreshMirror(BridgeClient.Status st){refreshMirrorSideViews(st);}
-                public void syncMirrorEdge(BridgeClient.Status st){syncMirrorEdgeSensor(st);}
+                public void attachMirror(LegacyStatusRecord st,com.extbridge.helper.sky0458.model.MirrorSideConfig cfg){attachMirrorSidebars(st,cfg.leftWidget,cfg.rightWidget);}
+                public void refreshMirror(LegacyStatusRecord st){sidebar.refreshMirrorSideViews(st);}
+                public void syncMirrorEdge(LegacyStatusRecord st){syncMirrorEdgeSensor(st);}
                 public void detachMirrorEdge(){detachMirrorEdgeSensor();}
                 public void detachMirror(){detachMirrorSidebars();}
                 public int attachedDesktopId(){return mAttachedVdId;}
@@ -882,8 +859,8 @@ public class BridgeService extends Service {
                 public int overlayDpi(){return mOverlayDpi;}
                 public int overlayWidth(){return mOverlayW;}
                 public int overlayHeight(){return mOverlayH;}
-                public void attachDesktop(BridgeClient.Status st){attachExtOverlays(st);}
-                public void resizeDesktop(BridgeClient.Status st){
+                public void attachDesktop(LegacyStatusRecord st){attachExtOverlays(st);}
+                public void resizeDesktop(LegacyStatusRecord st){
                     mOverlayW = st.virtW;
                     mOverlayH = st.virtH;
                     mLastTaskSig = "";
@@ -899,7 +876,7 @@ public class BridgeService extends Service {
                 }
                 public boolean inLauncherHost(){return mInLauncherHost;}
                 public void setLauncherHome(boolean value){mIsOnLauncherHome=value;}
-                public void refreshDesktopControls(BridgeClient.Status st,List<BridgeClient.TaskEntry> tasks){
+                public void refreshDesktopControls(LegacyStatusRecord st,List<LegacyTaskRecord> tasks){
                     updateInputToggleUi(st.inputToExt);
                     if (tasks != null) updateTaskStrip(tasks);
                     refreshLocalHardwareViews();
@@ -925,12 +902,12 @@ public class BridgeService extends Service {
                     evaluateDockAutoHide(false);
                 }
             });
-    private void applyStateOnUi(BridgeClient.Status st,List<BridgeClient.TaskEntry> tasks,
-                                BridgeClient.SysStatus sys,BridgeClient.MirrorTelemetry mt){
+    private void applyStateOnUi(LegacyStatusRecord st,List<LegacyTaskRecord> tasks,
+                                LegacySystemRecord sys,LegacyTelemetryRecord mt){
         legacyOverlay.apply(st,tasks,sys,mt);
     }
 
-    private void attachExtOverlays(BridgeClient.Status st) {
+    private void attachExtOverlays(LegacyStatusRecord st) {
         detachExtOverlays(true);
         Display target = null;
         for (Display d : mDm.getDisplays()) {
@@ -966,11 +943,11 @@ public class BridgeService extends Service {
         }
     }
 
-    private static int computeOverlayDpi(BridgeClient.Status st) {
-        return com.extbridge.helper.sky0458.domain.LegacyOverlayDomain.computeOverlayDpi(st);
+    private static int computeOverlayDpi(LegacyStatusRecord st) {
+        return com.extbridge.helper.sky0458.service.LegacyOverlayService.computeOverlayDpi(st);
     }
 
-    private void attachWithContext(Context dispCtx, int winType, boolean isA11y, BridgeClient.Status st) {
+    private void attachWithContext(Context dispCtx, int winType, boolean isA11y, LegacyStatusRecord st) {
         int overlayDpi = computeOverlayDpi(st);
         Context uiCtx = dispCtx;
         try {
@@ -1009,7 +986,7 @@ public class BridgeService extends Service {
         syncOverlayHostSurface(true);
     }
 
-    private void buildStageAnimOverlay(Context ctx, BridgeClient.Status st) {
+    private void buildStageAnimOverlay(Context ctx, LegacyStatusRecord st) {
         mStageAnimView = new StageTransitionView(ctx);
         mStageAnimLp = new WindowManager.LayoutParams(
                 Math.max(600, st.virtW),
@@ -1249,40 +1226,32 @@ public class BridgeService extends Service {
      *   0 = navigate Back on external display
      */
     public static int classifyRightClickTarget(int curX, int curY) {
-        BridgeService svc = sInstance;
-        if (svc == null) return 0;
-        if (svc.mPanelOpen || svc.mSplitMenuOpen || svc.mTaskBubbleOpen) {
-            Runnable closeTask = () -> {
-                svc.setPanelOpen(false);
-                svc.setSplitMenuOpen(false);
-                svc.setTaskBubbleOpen(false);
-            };
-            if (Looper.myLooper() == Looper.getMainLooper()) closeTask.run();
-            else if (svc.mHandler != null) svc.mHandler.post(closeTask);
+        BridgeService svc=sInstance;
+        if(svc==null)return 0;
+        LegacyStatusRecord st=svc.mLastStatus;
+        boolean dex=st!=null&&st.connected&&st.mirrorMode==BridgeClient.MIRROR_MODE_DEX;
+        com.extbridge.helper.sky0458.model.RightClickDecision decision=svc.rightClick.classify(
+            svc.mPanelOpen||svc.mSplitMenuOpen||svc.mTaskBubbleOpen,dex,
+            !svc.mDockHidden&&svc.mDockRoot!=null&&svc.mDockRoot.getVisibility()==View.VISIBLE,
+            ()->svc.mTaskStrip!=null&&isPointInViewOnScreen(svc.mTaskStrip,curX,curY),
+            ()->svc.mBtnDockSplit!=null&&isPointInViewOnScreen(svc.mBtnDockSplit,curX,curY),
+            svc.mIsOnLauncherHome||(st!=null&&st.splitActive==1),
+            ()->LauncherActivity.shouldConsumeRightClickAt(curX,curY));
+        if(decision==com.extbridge.helper.sky0458.model.RightClickDecision.CONTEXT_CLICK)return 2;
+        if(decision==com.extbridge.helper.sky0458.model.RightClickDecision.DISMISS_POPOVERS){
+            Runnable action=()->{svc.setPanelOpen(false);svc.setSplitMenuOpen(false);svc.setTaskBubbleOpen(false);};
+            if(Looper.myLooper()==Looper.getMainLooper())action.run();else if(svc.mHandler!=null)svc.mHandler.post(action);
             return 1;
         }
-        BridgeClient.Status st = svc.mLastStatus;
-        if (st != null && st.connected && st.mirrorMode == BridgeClient.MIRROR_MODE_DEX) {
-            if (!svc.mDockHidden && svc.mDockRoot != null && svc.mDockRoot.getVisibility() == View.VISIBLE) {
-                if (svc.mTaskStrip != null && isPointInViewOnScreen(svc.mTaskStrip, curX, curY)) {
-                    return 2;
-                }
-                if (svc.mBtnDockSplit != null && isPointInViewOnScreen(svc.mBtnDockSplit, curX, curY)) {
-                    Runnable toggleSplitMenu = () -> svc.setSplitMenuOpen(!svc.mSplitMenuOpen);
-                    if (Looper.myLooper() == Looper.getMainLooper()) toggleSplitMenu.run();
-                    else if (svc.mHandler != null) svc.mHandler.post(toggleSplitMenu);
-                    return 1;
-                }
-            }
-            if ((svc.mIsOnLauncherHome || st.splitActive == 1)
-                    && LauncherActivity.shouldConsumeRightClickAt(curX, curY)) {
-                return 2;
-            }
+        if(decision==com.extbridge.helper.sky0458.model.RightClickDecision.TOGGLE_SPLIT){
+            Runnable action=()->svc.setSplitMenuOpen(!svc.mSplitMenuOpen);
+            if(Looper.myLooper()==Looper.getMainLooper())action.run();else if(svc.mHandler!=null)svc.mHandler.post(action);
+            return 1;
         }
         return 0;
     }
 
-    private void buildDockOverlay(Context ctx, BridgeClient.Status st) {
+    private void buildDockOverlay(Context ctx, LegacyStatusRecord st) {
         mDockRoot = new LinearLayout(ctx);
         mDockRoot.setOrientation(LinearLayout.HORIZONTAL);
         mDockRoot.setGravity(Gravity.CENTER_VERTICAL);
@@ -1477,7 +1446,7 @@ public class BridgeService extends Service {
         });
     }
 
-    private void buildWin11PanelOverlay(Context ctx, BridgeClient.Status st) {
+    private void buildWin11PanelOverlay(Context ctx, LegacyStatusRecord st) {
         mPanelRoot = new FrameLayout(ctx);
         mPanelRoot.setClipToPadding(false);
         mPanelRoot.setClipChildren(false);
@@ -1549,9 +1518,9 @@ public class BridgeService extends Service {
         mVolSpeakerIcon = new MiniIconView(ctx, MiniIconView.KIND_VOLUME, Color.WHITE);
         mVolSpeakerIcon.setPadding(dp(ctx, 6), dp(ctx, 6), dp(ctx, 6), dp(ctx, 6));
         mVolSpeakerIcon.setOnClickListener(v -> {
-            if (mAm != null) {
+            if (localAudio!=null&&localAudio.available()) {
                 try {
-                    mAm.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_TOGGLE_MUTE, 0);
+                    localAudio.adjust(AudioManager.ADJUST_TOGGLE_MUTE);
                 } catch (Throwable ignored) {}
                 refreshLocalHardwareViews();
             }
@@ -1566,15 +1535,15 @@ public class BridgeService extends Service {
         if (mVolSeekBar.getThumb() != null) {
             mVolSeekBar.getThumb().setColorFilter(new PorterDuffColorFilter(Color.WHITE, PorterDuff.Mode.SRC_IN));
         }
-        if (mAm != null) {
-            mVolSeekBar.setMax(Math.max(1, mAm.getStreamMaxVolume(AudioManager.STREAM_MUSIC)));
+        if (localAudio!=null&&localAudio.available()) {
+            mVolSeekBar.setMax(localAudio.maximum());
         }
         mVolSeekBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             @Override
             public void onProgressChanged(SeekBar sb, int progress, boolean fromUser) {
-                if (fromUser && mAm != null) {
+                if (fromUser && localAudio!=null&&localAudio.available()) {
                     try {
-                        mAm.setStreamVolume(AudioManager.STREAM_MUSIC, progress, 0);
+                        localAudio.setVolume(progress);
                     } catch (Throwable ignored) {}
                     refreshTrayIconsOnly();
                 }
@@ -1863,7 +1832,7 @@ public class BridgeService extends Service {
         attachExtImeInsetsWatcher(mDockEdgeTrigger);
     }
 
-    private void buildSplitOverlays(Context ctx, BridgeClient.Status st) {
+    private void buildSplitOverlays(Context ctx, LegacyStatusRecord st) {
         mSplitDividerPortrait = (mOverlayH > mOverlayW);
         mSplitDividerRoot = new FrameLayout(ctx);
         mSplitDividerRoot.setVisibility(View.GONE);
@@ -2113,10 +2082,10 @@ public class BridgeService extends Service {
     }
 
     private void evaluateDockAutoHide(boolean forceDelay) {
-        com.extbridge.helper.sky0458.domain.DockAutoHideDomain.Action action =
-                com.extbridge.helper.sky0458.domain.DockAutoHideDomain.decide(mDockAutoHide,mExtImeVisible,mIsOnLauncherHome,
+        com.extbridge.helper.sky0458.model.DockAutoHideAction action =
+                com.extbridge.helper.sky0458.service.DockAutoHideService.decide(mDockAutoHide,mExtImeVisible,mIsOnLauncherHome,
                     mPanelOpen,mSplitMenuOpen,mTaskBubbleOpen,mDockHovered,mTrayPressed,mDockHidden,mAutoHideScheduled,forceDelay);
-        if(action==com.extbridge.helper.sky0458.domain.DockAutoHideDomain.Action.LEAVE)return;
+        if(action==com.extbridge.helper.sky0458.model.DockAutoHideAction.LEAVE)return;
         mHandler.removeCallbacks(mAutoHideDockTask);
         mAutoHideScheduled=false;
         switch(action){
@@ -2223,7 +2192,7 @@ public class BridgeService extends Service {
         bringCursorToFront();
     }
 
-    private void updateSplitUi(BridgeClient.Status st) {
+    private void updateSplitUi(LegacyStatusRecord st) {
         boolean active = st != null && st.connected && st.vdId > 0 && st.mirrorMode != 1 && st.splitActive == 1;
         syncOverlayHostSurface(false);
         if (mBtnDockSplit != null) {
@@ -2390,7 +2359,7 @@ public class BridgeService extends Service {
         } catch (Throwable ignored) {}
     }
 
-    private void buildCursorOverlay(Context ctx, BridgeClient.Status st) {
+    private void buildCursorOverlay(Context ctx, LegacyStatusRecord st) {
         mCursorView = new CursorView(ctx);
         mCursorView.setElevation(dp(ctx, 48));
         mCursorView.setTranslationZ(dp(ctx, 48));
@@ -2557,7 +2526,7 @@ public class BridgeService extends Service {
         HyperUi.setStartIcon(mBubbleFreeformBtn, HyperUi.ICON_WINDOW, 0xFFE2E8F0, 13f, 5f);
         mBubbleFreeformBtn.setVisibility(View.GONE);
         mBubbleFreeformBtn.setOnClickListener(v -> {
-            BridgeClient.TaskEntry target = mBubbleTask;
+            LegacyTaskRecord target = mBubbleTask;
             String targetLbl = mBubbleLabel;
             setTaskBubbleOpen(false);
             if (target == null || !target.isFreeform()) return;
@@ -2585,7 +2554,7 @@ public class BridgeService extends Service {
         mBubbleSplit0Btn.setPadding(dp(ctx, 8), dp(ctx, 6), dp(ctx, 8), dp(ctx, 6));
         HyperUi.setStartIcon(mBubbleSplit0Btn, HyperUi.ICON_SPLIT, 0xFFBAE6FD, 12.5f, 4f);
         mBubbleSplit0Btn.setOnClickListener(v -> {
-            BridgeClient.TaskEntry target = mBubbleTask;
+            LegacyTaskRecord target = mBubbleTask;
             setTaskBubbleOpen(false);
             if (target == null) return;
             performEnterOrAssignSplitAnimated(BridgeClient.SPLIT_ASSIGN_LEFT_TOP, 0, target.taskId, target.pkg, null);
@@ -2599,7 +2568,7 @@ public class BridgeService extends Service {
         mBubbleSplit1Btn.setPadding(dp(ctx, 8), dp(ctx, 6), dp(ctx, 8), dp(ctx, 6));
         HyperUi.setStartIcon(mBubbleSplit1Btn, HyperUi.ICON_SPLIT, 0xFFBAE6FD, 12.5f, 4f);
         mBubbleSplit1Btn.setOnClickListener(v -> {
-            BridgeClient.TaskEntry target = mBubbleTask;
+            LegacyTaskRecord target = mBubbleTask;
             setTaskBubbleOpen(false);
             if (target == null) return;
             performEnterOrAssignSplitAnimated(BridgeClient.SPLIT_ASSIGN_RIGHT_BOTTOM, 1, target.taskId, target.pkg, null);
@@ -2614,7 +2583,7 @@ public class BridgeService extends Service {
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
         clLp.topMargin = dp(ctx, 4);
         mBubbleCloseBtn.setOnClickListener(v -> {
-            BridgeClient.TaskEntry target = mBubbleTask;
+            LegacyTaskRecord target = mBubbleTask;
             String targetLbl = mBubbleLabel;
             setTaskBubbleOpen(false);
             if (target == null) return;
@@ -2701,7 +2670,7 @@ public class BridgeService extends Service {
         return tv;
     }
 
-    private void showTaskBubble(View anchor, BridgeClient.TaskEntry t, String label, Drawable icon) {
+    private void showTaskBubble(View anchor, LegacyTaskRecord t, String label, Drawable icon) {
         if (mTaskBubbleRoot == null || mExtCtx == null || t == null) return;
         mLastBubbleOpenMs = SystemClock.uptimeMillis();
         mBubbleTask = t;
@@ -2950,7 +2919,7 @@ public class BridgeService extends Service {
         }
     }
 
-    private void updateTaskStrip(List<BridgeClient.TaskEntry> tasks) {
+    private void updateTaskStrip(List<LegacyTaskRecord> tasks) {
         if (mTaskStrip == null || mExtCtx == null) return;
         int surfW = mOverlayW;
         if (mInLauncherHost && com.extbridge.helper.sky0458.controller.LauncherHostEntry.host() != null && com.extbridge.helper.sky0458.controller.LauncherHostEntry.host().getWidth() > 0) {
@@ -2964,7 +2933,7 @@ public class BridgeService extends Service {
 
         StringBuilder sig = new StringBuilder();
         for (int i = 0; i < limit; i++) {
-            BridgeClient.TaskEntry t = tasks.get(i);
+            LegacyTaskRecord t = tasks.get(i);
             sig.append(t.taskId).append(':').append(t.pkg).append(':').append(t.flags).append(';');
         }
         String s = sig.toString();
@@ -2978,7 +2947,7 @@ public class BridgeService extends Service {
 
         PackageManager pm = getPackageManager();
         for (int i = 0; i < limit; i++) {
-            BridgeClient.TaskEntry t = tasks.get(i);
+            LegacyTaskRecord t = tasks.get(i);
             Drawable icon = getCachedIcon(pm, t.pkg);
             String label = getCachedLabel(pm, t.pkg);
 
@@ -3207,7 +3176,7 @@ public class BridgeService extends Service {
 
     private StageTransitionView.CardSpec buildCardSpec(
             String pkg,
-            BridgeClient.TaskSnapshotData snap,
+            LegacySnapshotRecord<Bitmap,Rect> snap,
             Rect startR,
             Rect endR) {
         StageTransitionView.CardSpec spec = new StageTransitionView.CardSpec();
@@ -3233,7 +3202,7 @@ public class BridgeService extends Service {
         if (c != null) c.snapshot = null;
     }
 
-    private void performMinimizeTaskAnimated(View slotView, BridgeClient.TaskEntry t, String label, Drawable icon) {
+    private void performMinimizeTaskAnimated(View slotView, LegacyTaskRecord t, String label, Drawable icon) {
         if (mStageAnimView == null || mExtCtx == null || t == null) {
             safeBgExecute(() -> {
                 BridgeClient.minimizeToExtHome(t != null ? t.taskId : -1, t != null ? t.pkg : null);
@@ -3247,7 +3216,7 @@ public class BridgeService extends Service {
         final String animLabel = (label != null && !label.isEmpty()) ? label : getCachedLabel(getPackageManager(), t.pkg);
 
         safeBgExecute(() -> {
-            BridgeClient.TaskSnapshotData snap = BridgeClient.captureTaskSnapshot(t.taskId, t.pkg, true);
+            LegacySnapshotRecord<Bitmap,Rect> snap = BridgeClient.captureTaskSnapshot(t.taskId, t.pkg, true);
             Rect startBounds = (snap != null && snap.bounds != null && snap.bounds.width() > 60)
                     ? snap.bounds : fullRect;
 
@@ -3287,7 +3256,7 @@ public class BridgeService extends Service {
     }
 
     private void performHomeButtonAnimated(View homeBtn) {
-        BridgeClient.Status st = mLastStatus;
+        LegacyStatusRecord st = mLastStatus;
         boolean canAnimMinimize = mStageAnimView != null && mExtCtx != null
                 && !mIsOnLauncherHome
                 && st != null && st.connected && st.mirrorMode == BridgeClient.MIRROR_MODE_DEX;
@@ -3313,10 +3282,10 @@ public class BridgeService extends Service {
         }
 
         safeBgExecute(() -> {
-            List<BridgeClient.TaskEntry> tasks = BridgeClient.getTasks();
-            BridgeClient.TaskEntry topExt = null;
+            List<LegacyTaskRecord> tasks = new ArrayList<>(BridgeClient.getTasks());
+            LegacyTaskRecord topExt = null;
             if (tasks != null) {
-                for (BridgeClient.TaskEntry te : tasks) {
+                for (LegacyTaskRecord te : tasks) {
                     if (te != null && te.isTopExt() && !"com.extbridge.helper.sky0458".equals(te.pkg)) {
                         topExt = te;
                         break;
@@ -3328,7 +3297,7 @@ public class BridgeService extends Service {
                 safePost(this::pollRemoteStateAsync);
                 return;
             }
-            final BridgeClient.TaskEntry target = topExt;
+            final LegacyTaskRecord target = topExt;
             PackageManager pm = getPackageManager();
             final Drawable icon = getCachedIcon(pm, target.pkg);
             final String label = getCachedLabel(pm, target.pkg);
@@ -3355,9 +3324,9 @@ public class BridgeService extends Service {
         final float ratio = mDisplayedSplitRatio;
 
         safeBgExecute(() -> {
-            BridgeClient.TaskSnapshotData s0 = !TextUtils.isEmpty(p0)
+            LegacySnapshotRecord<Bitmap,Rect> s0 = !TextUtils.isEmpty(p0)
                     ? BridgeClient.captureTaskSnapshot(-1, p0, true) : null;
-            BridgeClient.TaskSnapshotData s1 = !TextUtils.isEmpty(p1)
+            LegacySnapshotRecord<Bitmap,Rect> s1 = !TextUtils.isEmpty(p1)
                     ? BridgeClient.captureTaskSnapshot(-1, p1, true) : null;
             Rect r0 = (s0 != null && s0.bounds != null) ? s0.bounds : computeLocalSplitRect(0, ratio);
             Rect r1 = (s1 != null && s1.bounds != null) ? s1.bounds : computeLocalSplitRect(1, ratio);
@@ -3405,7 +3374,7 @@ public class BridgeService extends Service {
         });
     }
 
-    private void performRestoreTaskAnimated(View slotView, BridgeClient.TaskEntry t, String label, Drawable icon) {
+    private void performRestoreTaskAnimated(View slotView, LegacyTaskRecord t, String label, Drawable icon) {
         if (mStageAnimView == null || mExtCtx == null || t == null) {
             safeBgExecute(() -> {
                 BridgeClient.switchToTask(t != null ? t.taskId : -1, t != null ? t.pkg : null);
@@ -3415,7 +3384,7 @@ public class BridgeService extends Service {
         }
         bounceDockSlot(t.pkg, slotView, false);
         final RectF dockIconRect = resolveDockIconRectOnScreen(slotView, t.pkg);
-        BridgeClient.Status st = mLastStatus;
+        LegacyStatusRecord st = mLastStatus;
         int splitTargetSlot = -1;
         if (st != null && st.splitActive == 1 && t.pkg != null && !"com.extbridge.helper.sky0458".equals(t.pkg)) {
             if (t.pkg.equals(st.splitSlot0Pkg)) splitTargetSlot = 0;
@@ -3431,7 +3400,7 @@ public class BridgeService extends Service {
         final String animLabel = (label != null && !label.isEmpty()) ? label : getCachedLabel(getPackageManager(), t.pkg);
 
         safeBgExecute(() -> {
-            BridgeClient.TaskSnapshotData snap = BridgeClient.captureTaskSnapshot(t.taskId, t.pkg, false);
+            LegacySnapshotRecord<Bitmap,Rect> snap = BridgeClient.captureTaskSnapshot(t.taskId, t.pkg, false);
             StageTransitionView.CardSpec card = new StageTransitionView.CardSpec();
             if (snap != null && snap.bitmap != null) {
                 card.snapshot = snap.bitmap;
@@ -3491,7 +3460,7 @@ public class BridgeService extends Service {
         Context extCtx = mExtCtx;
         if (mStageAnimView == null || extCtx == null) {
             safeBgExecute(() -> {
-                BridgeClient.SplitResult sr = BridgeClient.splitActionDetailed(action, taskId, pkg, cls);
+                LegacySplitRecord sr = BridgeClient.splitActionDetailed(action, taskId, pkg, cls);
                 safePost(() -> {
                     if (action == BridgeClient.SPLIT_TOGGLE_QUICK && !sr.ok) {
                         Toast.makeText(BridgeService.this,
@@ -3508,7 +3477,7 @@ public class BridgeService extends Service {
         final int dp8 = dp(extCtx, 8);
         final boolean portrait = mOverlayH > mOverlayW;
         final Rect fullRect = getFullStageRect();
-        final BridgeClient.Status preSt = mLastStatus;
+        final LegacyStatusRecord preSt = mLastStatus;
         final boolean wasSplit = (preSt != null && preSt.splitActive == 1);
         final float curRatio = (preSt != null && preSt.splitRatioPct > 0) ? (preSt.splitRatioPct / 100f) : 0.50f;
         final String preSlot0 = (preSt != null && preSt.splitSlot0Pkg != null) ? preSt.splitSlot0Pkg : "";
@@ -3520,9 +3489,9 @@ public class BridgeService extends Service {
             int topVisibleTid = -1;
             String secondCandPkg = "";
             int secondCandTid = -1;
-            List<BridgeClient.TaskEntry> preTasks = BridgeClient.getTasks();
+            List<LegacyTaskRecord> preTasks = new ArrayList<>(BridgeClient.getTasks());
             if (preTasks != null) {
-                for (BridgeClient.TaskEntry te : preTasks) {
+                for (LegacyTaskRecord te : preTasks) {
                     if (te == null || "com.extbridge.helper.sky0458".equals(te.pkg) || "android".equals(te.pkg)) continue;
                     if (TextUtils.isEmpty(topVisiblePkg) && te.isTopExt()) {
                         topVisiblePkg = te.pkg;
@@ -3533,7 +3502,7 @@ public class BridgeService extends Service {
                     }
                 }
                 if (TextUtils.isEmpty(topVisiblePkg)) {
-                    for (BridgeClient.TaskEntry te : preTasks) {
+                    for (LegacyTaskRecord te : preTasks) {
                         if (te == null || "com.extbridge.helper.sky0458".equals(te.pkg) || "android".equals(te.pkg)) continue;
                         topVisiblePkg = te.pkg;
                         topVisibleTid = te.taskId;
@@ -3562,12 +3531,12 @@ public class BridgeService extends Service {
                 pred0 = (wasSplit && !pred1.equals(preSlot0)) ? preSlot0 : "";
             }
 
-            BridgeClient.TaskSnapshotData snap0 = null;
+            LegacySnapshotRecord<Bitmap,Rect> snap0 = null;
             if (!TextUtils.isEmpty(pred0)) {
                 boolean isLive0 = pred0.equals(topVisiblePkg) || (wasSplit && pred0.equals(preSlot0));
                 snap0 = BridgeClient.captureTaskSnapshot(pred0.equals(topVisiblePkg) ? topVisibleTid : -1, pred0, isLive0);
             }
-            BridgeClient.TaskSnapshotData snap1 = null;
+            LegacySnapshotRecord<Bitmap,Rect> snap1 = null;
             if (!TextUtils.isEmpty(pred1)) {
                 boolean isLive1 = pred1.equals(topVisiblePkg) || (wasSplit && pred1.equals(preSlot1));
                 snap1 = BridgeClient.captureTaskSnapshot(pred1.equals(topVisiblePkg) ? topVisibleTid : secondCandTid, pred1, isLive1);
@@ -3613,7 +3582,7 @@ public class BridgeService extends Service {
             try { frame0Latch.await(45L, TimeUnit.MILLISECONDS); } catch (InterruptedException ignored) {}
 
             // 2. Now resize tasks underneath our active StageTransitionView (zero black resize flash!)
-            BridgeClient.SplitResult sr = BridgeClient.splitActionDetailed(action, taskId, pkg, cls);
+            LegacySplitRecord sr = BridgeClient.splitActionDetailed(action, taskId, pkg, cls);
             final int expectedToken = tokenBox[0];
             safePost(() -> {
                 if (sr.ok && action == BridgeClient.SPLIT_TOGGLE_QUICK) {
@@ -3683,9 +3652,9 @@ public class BridgeService extends Service {
         final Rect new1 = computeLocalSplitRect(1, newRatio);
 
         safeBgExecute(() -> {
-            BridgeClient.TaskSnapshotData s0 = !TextUtils.isEmpty(p0)
+            LegacySnapshotRecord<Bitmap,Rect> s0 = !TextUtils.isEmpty(p0)
                     ? BridgeClient.captureTaskSnapshot(-1, p0, true) : null;
-            BridgeClient.TaskSnapshotData s1 = !TextUtils.isEmpty(p1)
+            LegacySnapshotRecord<Bitmap,Rect> s1 = !TextUtils.isEmpty(p1)
                     ? BridgeClient.captureTaskSnapshot(-1, p1, true) : null;
 
             StageTransitionView.CardSpec c0 = buildCardSpec(p0, s0, old0, new0);
@@ -3754,9 +3723,9 @@ public class BridgeService extends Service {
         }
 
         safeBgExecute(() -> {
-            BridgeClient.TaskSnapshotData s0 = !TextUtils.isEmpty(p0)
+            LegacySnapshotRecord<Bitmap,Rect> s0 = !TextUtils.isEmpty(p0)
                     ? BridgeClient.captureTaskSnapshot(-1, p0, true) : null;
-            BridgeClient.TaskSnapshotData s1 = !TextUtils.isEmpty(p1)
+            LegacySnapshotRecord<Bitmap,Rect> s1 = !TextUtils.isEmpty(p1)
                     ? BridgeClient.captureTaskSnapshot(-1, p1, true) : null;
 
             StageTransitionView.CardSpec cOver = buildCardSpec(p0, s0, r0, r1);
@@ -3830,9 +3799,9 @@ public class BridgeService extends Service {
         }
 
         safeBgExecute(() -> {
-            BridgeClient.TaskSnapshotData s0 = !TextUtils.isEmpty(p0)
+            LegacySnapshotRecord<Bitmap,Rect> s0 = !TextUtils.isEmpty(p0)
                     ? BridgeClient.captureTaskSnapshot(-1, p0, true) : null;
-            BridgeClient.TaskSnapshotData s1 = !TextUtils.isEmpty(p1)
+            LegacySnapshotRecord<Bitmap,Rect> s1 = !TextUtils.isEmpty(p1)
                     ? BridgeClient.captureTaskSnapshot(-1, p1, true) : null;
 
             StageTransitionView.CardSpec expCard;
@@ -3876,9 +3845,9 @@ public class BridgeService extends Service {
 
     private void refreshLocalHardwareViews() {
         refreshTrayIconsOnly();
-        if (mAm != null && mVolSeekBar != null && !mSeekingVol) {
-            int max = Math.max(1, mAm.getStreamMaxVolume(AudioManager.STREAM_MUSIC));
-            int cur = mAm.getStreamVolume(AudioManager.STREAM_MUSIC);
+        if (localAudio!=null&&localAudio.available() && mVolSeekBar != null && !mSeekingVol) {
+            int max = localAudio.maximum();
+            int cur = localAudio.volume();
             if (mVolSeekBar.getMax() != max) mVolSeekBar.setMax(max);
             mVolSeekBar.setProgress(cur);
         }
@@ -3893,10 +3862,10 @@ public class BridgeService extends Service {
     private void refreshTrayIconsOnly() {
         boolean muted = false;
         int volPct = 50;
-        if (mAm != null) {
-            int max = Math.max(1, mAm.getStreamMaxVolume(AudioManager.STREAM_MUSIC));
-            int cur = mAm.getStreamVolume(AudioManager.STREAM_MUSIC);
-            try { muted = mAm.isStreamMute(AudioManager.STREAM_MUSIC) || cur == 0; } catch (Throwable ignored) {}
+        if (localAudio!=null&&localAudio.available()) {
+            int max = localAudio.maximum();
+            int cur = localAudio.volume();
+            try { muted = localAudio.muted() || cur == 0; } catch (Throwable ignored) {}
             volPct = Math.round(cur * 100f / max);
         }
         if (mTrayVolIcon != null) mTrayVolIcon.setVolumeLevel(muted ? 0 : (volPct > 50 ? 2 : 1));
@@ -3932,11 +3901,11 @@ public class BridgeService extends Service {
         safeBgExecute(() -> {
             BridgeClient.execSysAction(act, arg, str);
             safePost(() -> mHandler.postDelayed(() -> safeBgExecute(() -> {
-                BridgeClient.SysStatus sys = BridgeClient.getSysStatus();
+                LegacySystemRecord sys = BridgeClient.getSysStatus();
                 safePost(() -> {
                     if (sys != null && sys.valid) mLastSys = sys;
                     refreshSysViews();
-                    refreshMirrorSideViews(mLastStatus);
+                    sidebar.refreshMirrorSideViews(mLastStatus);
                 });
             }), 220L));
         });
@@ -3976,8 +3945,8 @@ public class BridgeService extends Service {
         } catch (Throwable ignored) {}
     }
 
-    private final com.extbridge.helper.sky0458.repo.manager.AndroidPackagePresentationRepository packagePresentation =
-            new com.extbridge.helper.sky0458.repo.manager.AndroidPackagePresentationRepository(this);
+    private final com.extbridge.helper.sky0458.service.PackagePresentationService<PackageManager,Drawable> packagePresentation =
+            com.extbridge.helper.sky0458.app.PackagePresentationGraph.create(this);
     private Drawable cloneDrawable(Drawable d){return packagePresentation.cloneDrawable(d);}
 
     private Drawable getCachedIcon(PackageManager pm, String pkg){return packagePresentation.getCachedIcon(pm, pkg);}
@@ -4036,7 +4005,7 @@ public class BridgeService extends Service {
             com.extbridge.helper.sky0458.app.BlackoutGraph.create(new com.extbridge.helper.sky0458.repo.BlackoutRepository(){
                 public boolean active(){return mBlackoutActive;}
                 public boolean viewPresent(){return blackoutWindow.present();}
-                public BridgeClient.Status status(){return mLastStatus;}
+                public LegacyStatusRecord status(){return mLastStatus;}
                 public boolean attachView(){return attachBlackoutOverlay();}
                 public void setActive(boolean active){mBlackoutActive=active;}
                 public void removeView(){removeBlackoutOverlay();}
@@ -4240,16 +4209,9 @@ public class BridgeService extends Service {
     public static DisplayUiText.MirrorTheme getActiveMirrorTheme(Context ctx){return DisplayUiText.resolveMirrorTheme(getMirrorThemeId(ctx),getMirrorCustomBg(ctx));}
     public static float getMirrorCursorSpeedMult(Context ctx){return DisplayUiText.MIRROR_SPEED_MULTS[getMirrorCursorSpeedIdx(ctx)];}
 
-    private void ensureWidgetHost() {
-        if (mAppWidgetMgr == null) {
-            mAppWidgetMgr = AppWidgetManager.getInstance(this);
-        }
-        if (mAppWidgetHost == null) {
-            mAppWidgetHost = new AppWidgetHost(getApplicationContext(), MIRROR_WIDGET_HOST_ID);
-        }
-    }
+    private void ensureWidgetHost() { widgetHost.ensure(); }
 
-    private void attachMirrorSidebars(BridgeClient.Status st, int leftWidgetId, int rightWidgetId) {
+    private void attachMirrorSidebars(LegacyStatusRecord st, int leftWidgetId, int rightWidgetId) {
         if (!attachMirrorSidebarsInternal(st, leftWidgetId, rightWidgetId, true)
                 && Settings.canDrawOverlays(this)) {
             attachMirrorSidebarsInternal(st, leftWidgetId, rightWidgetId, false);
@@ -4257,7 +4219,7 @@ public class BridgeService extends Service {
     }
 
     private boolean attachMirrorSidebarsInternal(
-            BridgeClient.Status st, int leftWidgetId, int rightWidgetId, boolean preferA11y) {
+            LegacyStatusRecord st, int leftWidgetId, int rightWidgetId, boolean preferA11y) {
         Display target = null;
         for (Display d : mDm.getDisplays()) {
             if (d != null && d.getDisplayId() == st.sideVdId) {
@@ -4347,17 +4309,12 @@ public class BridgeService extends Service {
         final LinearLayout oldLeftRoot = mMirLeftRoot;
         final LinearLayout oldRightRoot = mMirRightRoot;
         final WindowManager oldWm = mSideWm;
-        if (mHandler != null) mHandler.removeCallbacks(mPomoTickTask);
-        resetMirrorSideChildRefs();
+        sidebar.stopTimer();
+        sidebar.resetMirrorSideChildRefs();
 
         WindowManager newWm = (WindowManager) dispCtx.getSystemService(WINDOW_SERVICE);
         ensureWidgetHost();
-        if ((leftWidgetId > 0 || rightWidgetId > 0) && mAppWidgetHost != null && !mWidgetHostListening) {
-            try {
-                mAppWidgetHost.startListening();
-                mWidgetHostListening = true;
-            } catch (Throwable ignored) {}
-        }
+        widgetHost.startIfNeeded(leftWidgetId,rightWidgetId);
 
         int baseFlags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
                 | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
@@ -4376,7 +4333,7 @@ public class BridgeService extends Service {
                 int sy = hasVert ? ((topH < minWing) ? (st.mirY + st.mirH) : 0) : 0;
                 int sw = hasHoriz ? ((leftW < minWing) ? rightW : leftW) : st.physW;
                 int sh = hasVert ? ((topH < minWing) ? bottomH : topH) : st.physH;
-                newLeftRoot = buildMirrorUnifiedSidebar(uiCtx, sw, sh, leftWidgetId, rightWidgetId, presetKeys);
+                newLeftRoot = sidebar.buildMirrorUnifiedSidebar(uiCtx, sw, sh, leftWidgetId, rightWidgetId, presetKeys);
                 nLx = sx; nLy = sy; nLw = sw; nLh = sh;
                 WindowManager.LayoutParams lpU = new WindowManager.LayoutParams(
                         sw, sh, winType, baseFlags, PixelFormat.OPAQUE);
@@ -4391,7 +4348,7 @@ public class BridgeService extends Service {
                 List<String> secondHalf = new ArrayList<>(presetKeys.subList(Math.min(mid, presetKeys.size()), presetKeys.size()));
                 if (hasHoriz) {
                     if (leftW >= minWing) {
-                        newLeftRoot = buildMirrorDualWing(uiCtx, leftW, st.physH, leftWidgetId, true, firstHalf);
+                        newLeftRoot = sidebar.buildMirrorDualWing(uiCtx, leftW, st.physH, leftWidgetId, true, firstHalf);
                         nLx = 0; nLy = 0; nLw = leftW; nLh = st.physH;
                         WindowManager.LayoutParams lpL = new WindowManager.LayoutParams(
                                 leftW, st.physH, winType, baseFlags, PixelFormat.OPAQUE);
@@ -4402,7 +4359,7 @@ public class BridgeService extends Service {
                         newWm.addView(newLeftRoot, lpL);
                     }
                     if (rightW >= minWing) {
-                        newRightRoot = buildMirrorDualWing(uiCtx, rightW, st.physH, rightWidgetId, false, secondHalf);
+                        newRightRoot = sidebar.buildMirrorDualWing(uiCtx, rightW, st.physH, rightWidgetId, false, secondHalf);
                         nRx = st.mirX + st.mirW; nRy = 0; nRw = rightW; nRh = st.physH;
                         WindowManager.LayoutParams lpR = new WindowManager.LayoutParams(
                                 rightW, st.physH, winType, baseFlags, PixelFormat.OPAQUE);
@@ -4414,7 +4371,7 @@ public class BridgeService extends Service {
                     }
                 } else {
                     if (topH >= minWing) {
-                        newLeftRoot = buildMirrorDualWing(uiCtx, st.physW, topH, leftWidgetId, true, firstHalf);
+                        newLeftRoot = sidebar.buildMirrorDualWing(uiCtx, st.physW, topH, leftWidgetId, true, firstHalf);
                         nLx = 0; nLy = 0; nLw = st.physW; nLh = topH;
                         WindowManager.LayoutParams lpT = new WindowManager.LayoutParams(
                                 st.physW, topH, winType, baseFlags, PixelFormat.OPAQUE);
@@ -4425,7 +4382,7 @@ public class BridgeService extends Service {
                         newWm.addView(newLeftRoot, lpT);
                     }
                     if (bottomH >= minWing) {
-                        newRightRoot = buildMirrorDualWing(uiCtx, st.physW, bottomH, rightWidgetId, false, secondHalf);
+                        newRightRoot = sidebar.buildMirrorDualWing(uiCtx, st.physW, bottomH, rightWidgetId, false, secondHalf);
                         nRx = 0; nRy = st.mirY + st.mirH; nRw = st.physW; nRh = bottomH;
                         WindowManager.LayoutParams lpB = new WindowManager.LayoutParams(
                                 st.physW, bottomH, winType, baseFlags, PixelFormat.OPAQUE);
@@ -4483,1039 +4440,15 @@ public class BridgeService extends Service {
         }
     }
 
-    private LinearLayout makeMirrorCard(Context ctx, boolean compact) {
-        LinearLayout card = new LinearLayout(ctx);
-        card.setOrientation(LinearLayout.VERTICAL);
-        GradientDrawable bg = new GradientDrawable();
-        bg.setColor(mSideTheme.cardBgColor);
-        bg.setCornerRadius(dp(ctx, compact ? 11 : 14));
-        bg.setStroke(1, mSideTheme.cardStrokeColor);
-        card.setBackground(bg);
-        int ph = dp(ctx, compact ? 9 : 13);
-        int pv = dp(ctx, compact ? 8 : 11);
-        card.setPadding(ph, pv, ph, pv);
-        return card;
-    }
-
-    private TextView makeMirPillBtn(Context ctx, String text, int bgColor, int fgColor, boolean compact) {
-        TextView btn = new TextView(ctx);
-        btn.setText(text);
-        btn.setTextColor(fgColor);
-        btn.setTextSize(TypedValue.COMPLEX_UNIT_SP, compact ? 11.5f : 12.5f);
-        btn.getPaint().setFakeBoldText(true);
-        btn.setGravity(Gravity.CENTER);
-        btn.setSingleLine(true);
-        GradientDrawable bg = new GradientDrawable();
-        bg.setColor(bgColor);
-        bg.setCornerRadius(dp(ctx, 8));
-        bg.setStroke(1, mSideTheme.cardStrokeColor);
-        btn.setBackground(bg);
-        btn.setPadding(dp(ctx, compact ? 7 : 10), dp(ctx, compact ? 4 : 6), dp(ctx, compact ? 7 : 10), dp(ctx, compact ? 4 : 6));
-        return btn;
-    }
-
-    private void setMirPillBg(TextView btn, int bgColor) {
-        if (btn == null) return;
-        android.graphics.drawable.Drawable d = btn.getBackground();
-        if (d instanceof GradientDrawable) {
-            ((GradientDrawable) d).setColor(bgColor);
-        }
-    }
-
-    private TextView makeMirLabel(Context ctx, String text, float sp, int color, boolean bold) {
-        TextView tv = new TextView(ctx);
-        tv.setText(text);
-        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, sp);
-        tv.setTextColor(color);
-        if (bold) tv.getPaint().setFakeBoldText(true);
-        return tv;
-    }
-
-    private LinearLayout buildMirPresetCard(Context ctx, String key, boolean compact) {
-        if ("battery".equals(key)) return buildMirBattCard(ctx, compact);
-        if ("wifi".equals(key)) return buildMirWifiCard(ctx, compact);
-        if ("bt".equals(key)) return buildMirBtCard(ctx, compact);
-        if ("audio".equals(key)) return buildMirAudioCard(ctx, compact);
-        if ("media".equals(key)) return buildMirMediaCard(ctx, compact);
-        if ("calendar".equals(key)) return buildMirCalCard(ctx, compact);
-        if ("perf".equals(key)) return buildMirPerfCard(ctx, compact);
-        if ("netspeed".equals(key)) return buildMirNetCard(ctx, compact);
-        if ("storage".equals(key)) return buildMirStorageCard(ctx, compact);
-        if ("pomodoro".equals(key)) return buildMirPomodoroCard(ctx, compact);
-        if ("memo".equals(key)) return buildMirMemoCard(ctx, compact);
-        if ("quickctrl".equals(key)) return buildMirQuickCtrlCard(ctx, compact);
-        if ("screendim".equals(key)) return buildMirScreenDimCard(ctx, compact);
-        return buildMirClockCard(ctx, compact);
-    }
-
-    private LinearLayout buildMirClockCard(Context ctx, boolean compact) {
-        LinearLayout clockCard = makeMirrorCard(ctx, compact);
-        TextClock clk = new TextClock(ctx);
-        clk.setFormat24Hour("HH:mm");
-        clk.setFormat12Hour("HH:mm");
-        clk.setTextColor(mSideTheme.titleColor);
-        clk.setTextSize(TypedValue.COMPLEX_UNIT_SP, compact ? 30f : 36f);
-        clk.getPaint().setFakeBoldText(true);
-        clk.setGravity(compact ? Gravity.CENTER : Gravity.LEFT);
-        clockCard.addView(clk, new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
-
-        TextClock dateClk = new TextClock(ctx);
-        dateClk.setFormat24Hour("M/d EEEE");
-        dateClk.setFormat12Hour("M/d EEEE");
-        dateClk.setTextColor(mSideTheme.subColor);
-        dateClk.setTextSize(TypedValue.COMPLEX_UNIT_SP, compact ? 12.5f : 14.5f);
-        dateClk.setGravity(compact ? Gravity.CENTER : Gravity.LEFT);
-        clockCard.addView(dateClk, new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
-        return clockCard;
-    }
-
-    private LinearLayout buildMirBattCard(Context ctx, boolean compact) {
-        LinearLayout battCard = makeMirrorCard(ctx, compact);
-        LinearLayout battRow = new LinearLayout(ctx);
-        battRow.setOrientation(LinearLayout.HORIZONTAL);
-        battRow.setGravity(Gravity.CENTER_VERTICAL);
-        mMirBattIcon = new MiniBatteryView(ctx);
-        battRow.addView(mMirBattIcon, new LinearLayout.LayoutParams(dp(ctx, compact ? 24 : 28), dp(ctx, compact ? 14 : 16)));
-        mMirBattMain = makeMirLabel(ctx, "100%", compact ? 15.5f : 17.5f, mSideTheme.lightMode ? 0xFF16A34A : 0xFF4ADE80, true);
-        LinearLayout.LayoutParams bmLp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        bmLp.leftMargin = dp(ctx, 7);
-        battRow.addView(mMirBattMain, bmLp);
-        battCard.addView(battRow);
-
-        mMirBattSub = makeMirLabel(ctx, "电池状态读取中", compact ? 11.5f : 13f, mSideTheme.subColor, false);
-        mMirBattSub.setMaxLines(2);
-        mMirBattSub.setPadding(0, dp(ctx, 3), 0, 0);
-        battCard.addView(mMirBattSub);
-        return battCard;
-    }
-
-    private LinearLayout buildMirWifiCard(Context ctx, boolean compact) {
-        LinearLayout wifiCard = makeMirrorCard(ctx, compact);
-        LinearLayout wifiRow = new LinearLayout(ctx);
-        wifiRow.setOrientation(LinearLayout.HORIZONTAL);
-        wifiRow.setGravity(Gravity.CENTER_VERTICAL);
-        mMirWifiIcon = new MiniIconView(ctx, 1, mSideTheme.accentColor);
-        wifiRow.addView(mMirWifiIcon, new LinearLayout.LayoutParams(dp(ctx, compact ? 18 : 20), dp(ctx, compact ? 18 : 20)));
-        mMirWifiMain = makeMirLabel(ctx, "Wi-Fi", compact ? 14f : 15.5f, mSideTheme.titleColor, true);
-        mMirWifiMain.setSingleLine(true);
-        mMirWifiMain.setEllipsize(TextUtils.TruncateAt.END);
-        LinearLayout.LayoutParams wmLp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
-        wmLp.leftMargin = dp(ctx, 7);
-        wifiRow.addView(mMirWifiMain, wmLp);
-        wifiCard.addView(wifiRow);
-
-        mMirWifiSub = makeMirLabel(ctx, "检测中", compact ? 11.5f : 13f, mSideTheme.subColor, false);
-        mMirWifiSub.setMaxLines(2);
-        mMirWifiSub.setEllipsize(TextUtils.TruncateAt.END);
-        mMirWifiSub.setPadding(0, dp(ctx, 3), 0, 0);
-        wifiCard.addView(mMirWifiSub);
-        return wifiCard;
-    }
-
-    private LinearLayout buildMirBtCard(Context ctx, boolean compact) {
-        LinearLayout btCard = makeMirrorCard(ctx, compact);
-        LinearLayout btRow = new LinearLayout(ctx);
-        btRow.setOrientation(LinearLayout.HORIZONTAL);
-        btRow.setGravity(Gravity.CENTER_VERTICAL);
-        mMirBtIcon = new MiniIconView(ctx, 2, mSideTheme.lightMode ? 0xFF4F46E5 : 0xFF818CF8);
-        btRow.addView(mMirBtIcon, new LinearLayout.LayoutParams(dp(ctx, compact ? 18 : 20), dp(ctx, compact ? 18 : 20)));
-        mMirBtMain = makeMirLabel(ctx, "蓝牙", compact ? 14f : 15.5f, mSideTheme.titleColor, true);
-        mMirBtMain.setSingleLine(true);
-        mMirBtMain.setEllipsize(TextUtils.TruncateAt.END);
-        LinearLayout.LayoutParams btmLp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
-        btmLp.leftMargin = dp(ctx, 7);
-        btRow.addView(mMirBtMain, btmLp);
-        btCard.addView(btRow);
-
-        mMirBtSub = makeMirLabel(ctx, "无已连设备", compact ? 11.5f : 13f, mSideTheme.subColor, false);
-        mMirBtSub.setMaxLines(2);
-        mMirBtSub.setEllipsize(TextUtils.TruncateAt.END);
-        mMirBtSub.setPadding(0, dp(ctx, 3), 0, 0);
-        btCard.addView(mMirBtSub);
-        return btCard;
-    }
-
-    private LinearLayout buildMirAudioCard(Context ctx, boolean compact) {
-        LinearLayout audCard = makeMirrorCard(ctx, compact);
-        LinearLayout audRow = new LinearLayout(ctx);
-        audRow.setOrientation(LinearLayout.HORIZONTAL);
-        audRow.setGravity(Gravity.CENTER_VERTICAL);
-        mMirAudioIcon = new MiniIconView(ctx, MiniIconView.KIND_VOLUME, mSideTheme.accentColor);
-        audRow.addView(mMirAudioIcon, new LinearLayout.LayoutParams(dp(ctx, compact ? 18 : 20), dp(ctx, compact ? 18 : 20)));
-        mMirAudioRoute = makeMirLabel(ctx, "音频通道", compact ? 13.5f : 15f, mSideTheme.titleColor, true);
-        mMirAudioRoute.setMaxLines(2);
-        mMirAudioRoute.setEllipsize(TextUtils.TruncateAt.END);
-        LinearLayout.LayoutParams arLp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
-        arLp.leftMargin = dp(ctx, 7);
-        audRow.addView(mMirAudioRoute, arLp);
-        audCard.addView(audRow);
-
-        mMirAudioSub = makeMirLabel(ctx, "媒体音量", compact ? 11.5f : 12.5f, mSideTheme.subColor, false);
-        mMirAudioSub.setPadding(0, dp(ctx, 4), 0, dp(ctx, 4));
-        audCard.addView(mMirAudioSub);
-
-        mMirVolProg = new ProgressBar(ctx, null, android.R.attr.progressBarStyleHorizontal);
-        mMirVolProg.setMax(100);
-        mMirVolProg.setProgress(50);
-        try {
-            mMirVolProg.getProgressDrawable().setColorFilter(mSideTheme.accentColor, PorterDuff.Mode.SRC_IN);
-        } catch (Throwable ignored) {}
-        audCard.addView(mMirVolProg, new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, dp(ctx, 6)));
-
-        LinearLayout ctrlRow = new LinearLayout(ctx);
-        ctrlRow.setOrientation(LinearLayout.HORIZONTAL);
-        ctrlRow.setPadding(0, dp(ctx, 6), 0, 0);
-        TextView btnVolDown = makeMirPillBtn(ctx, "音量 -", mSideTheme.pillBgColor, mSideTheme.titleColor, compact);
-        btnVolDown.setOnClickListener(v -> adjustMirVolume(AudioManager.ADJUST_LOWER));
-        TextView btnMute = makeMirPillBtn(ctx, "静音", mSideTheme.pillBgColor, mSideTheme.titleColor, compact);
-        btnMute.setOnClickListener(v -> adjustMirVolume(AudioManager.ADJUST_TOGGLE_MUTE));
-        TextView btnVolUp = makeMirPillBtn(ctx, "音量 +", mSideTheme.pillBgColor, mSideTheme.titleColor, compact);
-        btnVolUp.setOnClickListener(v -> adjustMirVolume(AudioManager.ADJUST_RAISE));
-        LinearLayout.LayoutParams bLp1 = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
-        bLp1.rightMargin = dp(ctx, 4);
-        LinearLayout.LayoutParams bLp2 = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
-        bLp2.rightMargin = dp(ctx, 4);
-        ctrlRow.addView(btnVolDown, bLp1);
-        ctrlRow.addView(btnMute, bLp2);
-        ctrlRow.addView(btnVolUp, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-        audCard.addView(ctrlRow);
-        return audCard;
-    }
-
-    private void adjustMirVolume(int dir) {
-        try {
-            if (mAm != null) {
-                mAm.adjustStreamVolume(AudioManager.STREAM_MUSIC, dir, 0);
-                refreshMirrorSideViews(mLastStatus);
-            }
-        } catch (Throwable ignored) {}
-    }
-
-    private LinearLayout buildMirMediaCard(Context ctx, boolean compact) {
-        LinearLayout mediaCard = makeMirrorCard(ctx, compact);
-        mMirMediaBadge = makeMirLabel(ctx, "媒体播放", compact ? 12f : 13.5f,
-                mSideTheme.lightMode ? 0xFF7C3AED : 0xFFA78BFA, true);
-        HyperUi.setStartIcon(mMirMediaBadge, HyperUi.ICON_MEDIA,
-                mSideTheme.lightMode ? 0xFF7C3AED : 0xFFA78BFA, 13f, 5f);
-        mediaCard.addView(mMirMediaBadge);
-
-        mMirMediaTitle = makeMirLabel(ctx, "当前暂无播放媒体", compact ? 13.5f : 15f, mSideTheme.titleColor, true);
-        mMirMediaTitle.setMaxLines(2);
-        mMirMediaTitle.setEllipsize(TextUtils.TruncateAt.END);
-        mMirMediaTitle.setPadding(0, dp(ctx, 3), 0, 0);
-        mediaCard.addView(mMirMediaTitle);
-
-        mMirMediaSub = makeMirLabel(ctx, "", compact ? 11.5f : 12.5f, mSideTheme.subColor, false);
-        mMirMediaSub.setMaxLines(2);
-        mMirMediaSub.setEllipsize(TextUtils.TruncateAt.END);
-        mMirMediaSub.setPadding(0, dp(ctx, 2), 0, 0);
-        mediaCard.addView(mMirMediaSub);
-
-        LinearLayout mediaBtns = new LinearLayout(ctx);
-        mediaBtns.setOrientation(LinearLayout.HORIZONTAL);
-        mediaBtns.setPadding(0, dp(ctx, 6), 0, 0);
-        TextView btnPrev = makeMirPillBtn(ctx, "上一曲", mSideTheme.pillBgColor, mSideTheme.titleColor, compact);
-        btnPrev.setOnClickListener(v -> sendMirMediaKey(KeyEvent.KEYCODE_MEDIA_PREVIOUS));
-        TextView btnPlay = makeMirPillBtn(ctx, "播放/暂停", HyperUi.HYPER_BLUE, 0xFFF8FAFC, compact);
-        btnPlay.setOnClickListener(v -> sendMirMediaKey(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE));
-        TextView btnNext = makeMirPillBtn(ctx, "下一曲", mSideTheme.pillBgColor, mSideTheme.titleColor, compact);
-        btnNext.setOnClickListener(v -> sendMirMediaKey(KeyEvent.KEYCODE_MEDIA_NEXT));
-        LinearLayout.LayoutParams p1 = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
-        p1.rightMargin = dp(ctx, 4);
-        LinearLayout.LayoutParams p2 = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.25f);
-        p2.rightMargin = dp(ctx, 4);
-        mediaBtns.addView(btnPrev, p1);
-        mediaBtns.addView(btnPlay, p2);
-        mediaBtns.addView(btnNext, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-        mediaCard.addView(mediaBtns);
-        return mediaCard;
-    }
-
-    private void sendMirMediaKey(int keyCode) {
-        try {
-            if (mAm != null) {
-                mAm.dispatchMediaKeyEvent(new KeyEvent(KeyEvent.ACTION_DOWN, keyCode));
-                mAm.dispatchMediaKeyEvent(new KeyEvent(KeyEvent.ACTION_UP, keyCode));
-                if (mHandler != null) mHandler.postDelayed(this::pollRemoteStateAsync, 350);
-            }
-        } catch (Throwable ignored) {}
-    }
-
-    private LinearLayout buildMirCalCard(Context ctx, boolean compact) {
-        LinearLayout calCard = makeMirrorCard(ctx, compact);
-        int calCol = mSideTheme.lightMode ? 0xFF059669 : 0xFF34D399;
-        TextView calHdr = makeMirLabel(ctx, "日程日历", compact ? 12.5f : 14f, calCol, true);
-        HyperUi.setStartIcon(calHdr, HyperUi.ICON_CALENDAR, calCol, 13f, 5f);
-        calCard.addView(calHdr);
-        mMirCalBody = makeMirLabel(ctx, "近两日暂无日程", compact ? 12f : 13f, mSideTheme.subColor, false);
-        mMirCalBody.setMaxLines(compact ? 3 : 4);
-        mMirCalBody.setEllipsize(TextUtils.TruncateAt.END);
-        mMirCalBody.setPadding(0, dp(ctx, 3), 0, 0);
-        calCard.addView(mMirCalBody);
-        return calCard;
-    }
-
-    private LinearLayout buildMirPerfCard(Context ctx, boolean compact) {
-        LinearLayout card = makeMirrorCard(ctx, compact);
-        TextView hdr = makeMirLabel(ctx, "内存与系统负载", compact ? 12f : 13.5f, mSideTheme.accentColor, true);
-        HyperUi.setStartIcon(hdr, HyperUi.ICON_CPU, mSideTheme.accentColor, 13f, 5f);
-        card.addView(hdr);
-        mMirPerfMain = makeMirLabel(ctx, "RAM 检测中…", compact ? 14f : 15.5f, mSideTheme.titleColor, true);
-        mMirPerfMain.setPadding(0, dp(ctx, 3), 0, 0);
-        card.addView(mMirPerfMain);
-        mMirPerfSub = makeMirLabel(ctx, "CPU 核心状态", compact ? 11.5f : 12.5f, mSideTheme.subColor, false);
-        mMirPerfSub.setPadding(0, dp(ctx, 2), 0, dp(ctx, 4));
-        card.addView(mMirPerfSub);
-        mMirPerfProg = new ProgressBar(ctx, null, android.R.attr.progressBarStyleHorizontal);
-        mMirPerfProg.setMax(100);
-        mMirPerfProg.setProgress(50);
-        try { mMirPerfProg.getProgressDrawable().setColorFilter(mSideTheme.lightMode ? 0xFF16A34A : 0xFF22C55E, PorterDuff.Mode.SRC_IN); } catch (Throwable ignored) {}
-        card.addView(mMirPerfProg, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(ctx, 6)));
-        return card;
-    }
-
-    private LinearLayout buildMirNetCard(Context ctx, boolean compact) {
-        LinearLayout card = makeMirrorCard(ctx, compact);
-        TextView hdr = makeMirLabel(ctx, "实时网速监控", compact ? 12f : 13.5f, mSideTheme.accentColor, true);
-        HyperUi.setStartIcon(hdr, HyperUi.ICON_NET, mSideTheme.accentColor, 13f, 5f);
-        card.addView(hdr);
-        mMirNetMain = makeMirLabel(ctx, "↓ 0 KB/s · ↑ 0 KB/s", compact ? 13.5f : 15f, mSideTheme.titleColor, true);
-        mMirNetMain.setPadding(0, dp(ctx, 3), 0, 0);
-        card.addView(mMirNetMain);
-        mMirNetSub = makeMirLabel(ctx, "实时流量统计中", compact ? 11.5f : 12.5f, mSideTheme.subColor, false);
-        mMirNetSub.setPadding(0, dp(ctx, 2), 0, 0);
-        card.addView(mMirNetSub);
-        return card;
-    }
-
-    private LinearLayout buildMirStorageCard(Context ctx, boolean compact) {
-        LinearLayout card = makeMirrorCard(ctx, compact);
-        int stCol = mSideTheme.lightMode ? 0xFFD97706 : 0xFFFBBF24;
-        TextView hdr = makeMirLabel(ctx, "存储与屏幕亮度", compact ? 12f : 13.5f, stCol, true);
-        HyperUi.setStartIcon(hdr, HyperUi.ICON_STORAGE, stCol, 13f, 5f);
-        card.addView(hdr);
-        mMirStorageMain = makeMirLabel(ctx, "存储计算中…", compact ? 14f : 15.5f, mSideTheme.titleColor, true);
-        mMirStorageMain.setPadding(0, dp(ctx, 3), 0, 0);
-        card.addView(mMirStorageMain);
-        mMirStorageSub = makeMirLabel(ctx, "亮度读取中", compact ? 11.5f : 12.5f, mSideTheme.subColor, false);
-        mMirStorageSub.setPadding(0, dp(ctx, 2), 0, dp(ctx, 4));
-        card.addView(mMirStorageSub);
-        mMirStorageProg = new ProgressBar(ctx, null, android.R.attr.progressBarStyleHorizontal);
-        mMirStorageProg.setMax(100);
-        mMirStorageProg.setProgress(40);
-        try { mMirStorageProg.getProgressDrawable().setColorFilter(stCol, PorterDuff.Mode.SRC_IN); } catch (Throwable ignored) {}
-        card.addView(mMirStorageProg, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(ctx, 6)));
-        return card;
-    }
-
-    private LinearLayout buildMirPomodoroCard(Context ctx, boolean compact) {
-        LinearLayout card = makeMirrorCard(ctx, compact);
-        int pmCol = mSideTheme.lightMode ? 0xFFDB2777 : 0xFFF472B6;
-        TextView hdr = makeMirLabel(ctx, "专注番茄钟", compact ? 12f : 13.5f, pmCol, true);
-        HyperUi.setStartIcon(hdr, HyperUi.ICON_TIMER, pmCol, 13f, 5f);
-        card.addView(hdr);
-        mMirPomoTime = makeMirLabel(ctx, formatCountdown(mPomoRemainSec), compact ? 24f : 28f, mSideTheme.titleColor, true);
-        mMirPomoTime.setPadding(0, dp(ctx, 2), 0, dp(ctx, 4));
-        card.addView(mMirPomoTime);
-
-        LinearLayout row = new LinearLayout(ctx);
-        row.setOrientation(LinearLayout.HORIZONTAL);
-        mMirPomoToggleBtn = makeMirPillBtn(ctx, mPomoRunning ? "暂停" : "开始专注", HyperUi.HYPER_BLUE, Color.WHITE, compact);
-        mMirPomoToggleBtn.setOnClickListener(v -> {
-            mPomoRunning = !mPomoRunning;
-            mPomoLastTickMs = SystemClock.elapsedRealtime();
-            if (mHandler != null) {
-                mHandler.removeCallbacks(mPomoTickTask);
-                if (mPomoRunning) mHandler.postDelayed(mPomoTickTask, 1000L);
-            }
-            refreshMirrorSideViews(mLastStatus);
-        });
-        TextView btnReset = makeMirPillBtn(ctx, "重置 25m", mSideTheme.pillBgColor, mSideTheme.titleColor, compact);
-        btnReset.setOnClickListener(v -> {
-            mPomoRunning = false;
-            mPomoRemainSec = 25 * 60;
-            mPomoLastTickMs = SystemClock.elapsedRealtime();
-            if (mHandler != null) mHandler.removeCallbacks(mPomoTickTask);
-            refreshMirrorSideViews(mLastStatus);
-        });
-        if (mPomoRunning && mHandler != null) {
-            mHandler.removeCallbacks(mPomoTickTask);
-            mHandler.postDelayed(mPomoTickTask, 1000L);
-        }
-        LinearLayout.LayoutParams lp1 = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.2f);
-        lp1.rightMargin = dp(ctx, 5);
-        row.addView(mMirPomoToggleBtn, lp1);
-        row.addView(btnReset, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-        card.addView(row);
-        return card;
-    }
-
-    private LinearLayout buildMirMemoCard(Context ctx, boolean compact) {
-        LinearLayout card = makeMirrorCard(ctx, compact);
-        int mmCol = mSideTheme.lightMode ? 0xFF0D9488 : 0xFF2DD4BF;
-        TextView hdr = makeMirLabel(ctx, "快捷桌面便签", compact ? 12f : 13.5f, mmCol, true);
-        HyperUi.setStartIcon(hdr, HyperUi.ICON_MEMO, mmCol, 13f, 5f);
-        card.addView(hdr);
-        mMirMemoBody = makeMirLabel(ctx, getMirrorMemoText(this), compact ? 12f : 13f, mSideTheme.subColor, false);
-        mMirMemoBody.setMaxLines(4);
-        mMirMemoBody.setEllipsize(TextUtils.TruncateAt.END);
-        mMirMemoBody.setPadding(0, dp(ctx, 4), 0, 0);
-        card.addView(mMirMemoBody);
-        return card;
-    }
-
-    private void toggleMirrorMainScreenDim() {
-        mBg.execute(() -> {
-            BridgeClient.execSysAction(BridgeClient.SYS_SCREEN_DIM, -1, null);
-            BridgeClient.SysStatus sys = BridgeClient.getSysStatus();
-            if (mHandler != null) mHandler.post(() -> {
-                if (sys != null && sys.valid) mLastSys = sys;
-                refreshMirrorSideViews(mLastStatus);
-                pollRemoteStateAsync();
-            });
-        });
-    }
-
-    private LinearLayout buildMirScreenDimCard(Context ctx, boolean compact) {
-        LinearLayout card = makeMirrorCard(ctx, compact);
-        boolean dimmed = mLastSys.valid && mLastSys.screenDimmed;
-        int dmCol = mSideTheme.lightMode ? 0xFFB45309 : 0xFFFBBF24;
-        TextView hdr = makeMirLabel(ctx, "主屏最低亮度", compact ? 12f : 13.5f, dmCol, true);
-        HyperUi.setStartIcon(hdr, HyperUi.ICON_MOON, dmCol, 13f, 5f);
-        card.addView(hdr);
-
-        LinearLayout row = new LinearLayout(ctx);
-        row.setOrientation(LinearLayout.HORIZONTAL);
-        row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setPadding(0, dp(ctx, 4), 0, 0);
-
-        mMirDimMain = makeMirLabel(ctx,
-                dimmed ? "主屏状态：最低亮度" : "主屏状态：正常亮度",
-                compact ? 11.5f : 12.5f,
-                dimmed ? 0xFFFDE047 : mSideTheme.subColor, false);
-        row.addView(mMirDimMain, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-
-        mMirDimBtn = makeMirPillBtn(ctx, dimmed ? "恢复亮度" : "最低亮度",
-                dimmed ? HyperUi.HYPER_BLUE : 0xFF334155, Color.WHITE, compact);
-        mMirDimBtn.setOnClickListener(v -> toggleMirrorMainScreenDim());
-        LinearLayout.LayoutParams bLp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        bLp.leftMargin = dp(ctx, 6);
-        row.addView(mMirDimBtn, bLp);
-
-        card.addView(row);
-        return card;
-    }
-
-    private LinearLayout buildMirQuickCtrlCard(Context ctx, boolean compact) {
-        LinearLayout card = makeMirrorCard(ctx, compact);
-        TextView hdr = makeMirLabel(ctx, "镜像快捷控制", compact ? 12f : 13.5f, mSideTheme.accentColor, true);
-        HyperUi.setStartIcon(hdr, HyperUi.ICON_SLIDERS, mSideTheme.accentColor, 13f, 5f);
-        card.addView(hdr);
-        LinearLayout row = new LinearLayout(ctx);
-        row.setOrientation(LinearLayout.HORIZONTAL);
-        row.setPadding(0, dp(ctx, 6), 0, 0);
-        TextView bDex = makeMirPillBtn(ctx, "回 DeX", HyperUi.HYPER_BLUE, Color.WHITE, compact);
-        bDex.setOnClickListener(v -> mBg.execute(() -> {
-            BridgeClient.setMirrorMode(BridgeClient.MIRROR_MODE_DEX);
-            if (mHandler != null) mHandler.post(this::pollRemoteStateAsync);
-        }));
-        TextView bAlign = makeMirPillBtn(ctx, "换边", mSideTheme.accentBtnColor, Color.WHITE, compact);
-        bAlign.setOnClickListener(v -> mBg.execute(() -> {
-            BridgeClient.setMirrorSideMode(-1);
-            if (mHandler != null) mHandler.post(this::pollRemoteStateAsync);
-        }));
-        TextView bInp = makeMirPillBtn(ctx, "切键鼠", 0xFF0F766E, Color.WHITE, compact);
-        bInp.setOnClickListener(v -> mBg.execute(() -> {
-            BridgeClient.toggleInput();
-            if (mHandler != null) mHandler.post(this::pollRemoteStateAsync);
-        }));
-        LinearLayout.LayoutParams lp1 = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
-        lp1.rightMargin = dp(ctx, 4);
-        LinearLayout.LayoutParams lp2 = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
-        lp2.rightMargin = dp(ctx, 4);
-        row.addView(bDex, lp1);
-        row.addView(bAlign, lp2);
-        row.addView(bInp, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-        card.addView(row);
-
-        boolean dimmed = mLastSys.valid && mLastSys.screenDimmed;
-        mMirQuickDimBtn = makeMirPillBtn(ctx,
-                dimmed ? "主屏已最低亮度 · 点此恢复" : "主屏最低亮度（省电防刺眼）",
-                dimmed ? HyperUi.HYPER_BLUE : 0xFF334155, Color.WHITE, compact);
-        mMirQuickDimBtn.setOnClickListener(v -> toggleMirrorMainScreenDim());
-        LinearLayout.LayoutParams dimLp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        dimLp.topMargin = dp(ctx, 5);
-        card.addView(mMirQuickDimBtn, dimLp);
-        return card;
-    }
-
-    private LinearLayout.LayoutParams mirCardLp(Context ctx, int bottomMarginDp) {
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        lp.bottomMargin = dp(ctx, bottomMarginDp);
-        return lp;
-    }
-
-    private void addPresetCardsGrid(Context ctx, LinearLayout container, List<String> keys, int cols, boolean compact, int gapDp) {
-        if (keys == null || keys.isEmpty()) return;
-        if (cols <= 1) {
-            for (int i = 0; i < keys.size(); i++) {
-                boolean last = (i == keys.size() - 1);
-                container.addView(buildMirPresetCard(ctx, keys.get(i), compact), mirCardLp(ctx, last ? 0 : gapDp));
-            }
-            return;
-        }
-        int i = 0;
-        while (i < keys.size()) {
-            LinearLayout row = new LinearLayout(ctx);
-            row.setOrientation(LinearLayout.HORIZONTAL);
-            row.setMeasureWithLargestChildEnabled(true);
-            int remaining = keys.size() - i;
-            if (remaining >= 2) {
-                LinearLayout.LayoutParams c1 = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f);
-                c1.rightMargin = dp(ctx, gapDp);
-                row.addView(buildMirPresetCard(ctx, keys.get(i), compact), c1);
-                row.addView(buildMirPresetCard(ctx, keys.get(i + 1), compact),
-                        new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f));
-                i += 2;
-            } else {
-                row.addView(buildMirPresetCard(ctx, keys.get(i), compact),
-                        new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
-                i += 1;
-            }
-            container.addView(row, mirCardLp(ctx, i >= keys.size() ? 0 : gapDp));
-        }
-    }
-
-    private LinearLayout buildMirrorUnifiedSidebar(
-            Context ctx, int wingW, int wingH, int leftWidgetId, int rightWidgetId, List<String> presets) {
-        LinearLayout outer = new LinearLayout(ctx);
-        outer.setBackgroundColor(0xFF000000 | mSideTheme.bgColor);
-        outer.setClipChildren(true);
-        outer.setClipToPadding(true);
-        float density = Math.max(0.5f, ctx.getResources().getDisplayMetrics().density);
-        float dpW = wingW / density;
-        float dpH = wingH / density;
-        boolean wideBanner = dpW > dpH * 1.35f && dpH < 560f;
-        boolean wideBoard = dpW >= 460f;
-        boolean hasAnyWidget = (leftWidgetId > 0 || rightWidgetId > 0);
-
-        if (wideBanner) {
-            outer.setOrientation(LinearLayout.HORIZONTAL);
-            int pad = dp(ctx, 10);
-            outer.setPadding(pad, pad, pad, pad);
-
-            ScrollView sv = new ScrollView(ctx);
-            sv.setVerticalScrollBarEnabled(false);
-            LinearLayout cardsBox = new LinearLayout(ctx);
-            cardsBox.setOrientation(LinearLayout.VERTICAL);
-            addPresetCardsGrid(ctx, cardsBox, presets, dpW >= 680f ? 2 : 1, true, 7);
-            sv.addView(cardsBox);
-            float cardsWFrac = hasAnyWidget ? 0.52f : 0.76f;
-            float widgetsWFrac = 1.0f - cardsWFrac;
-            LinearLayout.LayoutParams svLp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, cardsWFrac);
-            svLp.rightMargin = dp(ctx, 10);
-            outer.addView(sv, svLp);
-
-            LinearLayout widgetRow = new LinearLayout(ctx);
-            widgetRow.setOrientation(LinearLayout.HORIZONTAL);
-            outer.addView(widgetRow, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, widgetsWFrac));
-            int both = (leftWidgetId > 0 && rightWidgetId > 0) ? 2 : 1;
-            int widgetGap = both == 2 ? dp(ctx, 8) : 0;
-            int availW = Math.round(((wingW - pad * 2 - dp(ctx, 10)) * widgetsWFrac - widgetGap) / (float) both);
-            int availH = Math.max(dp(ctx, 80), wingH - pad * 2);
-            appendUnifiedWidgetSlotsHorizontal(ctx, widgetRow, leftWidgetId, rightWidgetId, availW, availH, 8);
-        } else if (wideBoard) {
-            outer.setOrientation(LinearLayout.HORIZONTAL);
-            int pad = dp(ctx, 14);
-            outer.setPadding(pad, pad, pad, pad);
-
-            ScrollView sv = new ScrollView(ctx);
-            sv.setVerticalScrollBarEnabled(false);
-            LinearLayout infoCol = new LinearLayout(ctx);
-            infoCol.setOrientation(LinearLayout.VERTICAL);
-            addPresetCardsGrid(ctx, infoCol, presets, dpW >= 780f ? 2 : 1, false, 9);
-            sv.addView(infoCol);
-            float infoFrac = hasAnyWidget ? 0.47f : 0.76f;
-            float widgetFrac = 1.0f - infoFrac;
-            LinearLayout.LayoutParams infoLp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, infoFrac);
-            infoLp.rightMargin = dp(ctx, 12);
-            outer.addView(sv, infoLp);
-
-            LinearLayout widgetCol = new LinearLayout(ctx);
-            widgetCol.setOrientation(LinearLayout.VERTICAL);
-            outer.addView(widgetCol, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, widgetFrac));
-
-            int colAvailPx = Math.round((wingW - pad * 2 - dp(ctx, 12)) * widgetFrac);
-            int colAvailH = Math.max(dp(ctx, 120), wingH - pad * 2);
-            appendUnifiedWidgetSlots(ctx, widgetCol, leftWidgetId, rightWidgetId, colAvailPx, colAvailH, false, 10);
-        } else {
-            outer.setOrientation(LinearLayout.VERTICAL);
-            int padH = dp(ctx, dpW < 180f ? 6 : 8);
-            int padV = dp(ctx, 10);
-            outer.setPadding(padH, padV, padH, padV);
-
-            boolean compactCards = dpW < 290f;
-            int gap = dpW < 220f ? 6 : 7;
-            int innerW = Math.max(dp(ctx, 60), wingW - padH * 2);
-            int innerH = Math.max(dp(ctx, 120), wingH - padV * 2);
-
-            LinearLayout cardsBlock = new LinearLayout(ctx);
-            cardsBlock.setOrientation(LinearLayout.VERTICAL);
-            addPresetCardsGrid(ctx, cardsBlock, presets, 1, compactCards, gap);
-            cardsBlock.measure(
-                    View.MeasureSpec.makeMeasureSpec(innerW, View.MeasureSpec.EXACTLY),
-                    View.MeasureSpec.makeMeasureSpec(innerH, View.MeasureSpec.AT_MOST));
-            int cardsMeasuredH = cardsBlock.getMeasuredHeight();
-            int remainH = innerH - cardsMeasuredH - dp(ctx, 8);
-            boolean needScroll = dpH < 660f
-                    || (hasAnyWidget && remainH < dp(ctx, (leftWidgetId > 0 && rightWidgetId > 0) ? 260 : 170))
-                    || (!hasAnyWidget && cardsMeasuredH > innerH);
-
-            if (needScroll) {
-                ScrollView sv = new ScrollView(ctx);
-                sv.setVerticalScrollBarEnabled(false);
-                sv.addView(cardsBlock);
-                float cardsWeight = hasAnyWidget ? 0.52f : 1.0f;
-                LinearLayout.LayoutParams svLp = new LinearLayout.LayoutParams(
-                        LinearLayout.LayoutParams.MATCH_PARENT, 0, cardsWeight);
-                if (hasAnyWidget) svLp.bottomMargin = dp(ctx, 8);
-                outer.addView(sv, svLp);
-
-                if (hasAnyWidget) {
-                    LinearLayout widgetHolder = new LinearLayout(ctx);
-                    widgetHolder.setOrientation(LinearLayout.VERTICAL);
-                    outer.addView(widgetHolder, new LinearLayout.LayoutParams(
-                            LinearLayout.LayoutParams.MATCH_PARENT, 0, 0.48f));
-                    int wAvailH = Math.max(dp(ctx, 90), Math.round((innerH - dp(ctx, 8)) * 0.48f));
-                    appendUnifiedWidgetSlots(ctx, widgetHolder, leftWidgetId, rightWidgetId, innerW, wAvailH, compactCards, 8);
-                }
-            } else {
-                outer.addView(cardsBlock, new LinearLayout.LayoutParams(
-                        LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
-                View spacer = new View(ctx);
-                outer.addView(spacer, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(ctx, 8)));
-                LinearLayout widgetHolder = new LinearLayout(ctx);
-                widgetHolder.setOrientation(LinearLayout.VERTICAL);
-                outer.addView(widgetHolder, new LinearLayout.LayoutParams(
-                        LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
-                appendUnifiedWidgetSlots(ctx, widgetHolder, leftWidgetId, rightWidgetId, innerW, Math.max(dp(ctx, 90), remainH), compactCards, 8);
-            }
-        }
-        return outer;
-    }
-
-    private void appendUnifiedWidgetSlots(
-            Context ctx, LinearLayout container, int leftWidgetId, int rightWidgetId,
-            int availWpx, int availHpx, boolean compact, int gapDp) {
-        mMirLeftWidgetBox = null;
-        mMirRightWidgetBox = null;
-        boolean hasL = leftWidgetId > 0;
-        boolean hasR = rightWidgetId > 0;
-        int eachH = (hasL && hasR)
-                ? Math.max(dp(ctx, 72), (availHpx - dp(ctx, gapDp)) / 2)
-                : Math.max(dp(ctx, 72), availHpx);
-
-        if (hasL || !hasR) {
-            mMirLeftWidgetBox = new FrameLayout(ctx);
-            LinearLayout.LayoutParams lLp = new LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f);
-            if (hasR) lLp.bottomMargin = dp(ctx, gapDp);
-            container.addView(mMirLeftWidgetBox, lLp);
-            mountSidebarAppWidget(ctx, mMirLeftWidgetBox, leftWidgetId, 0, availWpx, eachH, compact);
-        }
-        if (hasR) {
-            mMirRightWidgetBox = new FrameLayout(ctx);
-            LinearLayout.LayoutParams rLp = new LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f);
-            container.addView(mMirRightWidgetBox, rLp);
-            mountSidebarAppWidget(ctx, mMirRightWidgetBox, rightWidgetId, 1, availWpx, eachH, compact);
-        }
-    }
-
-    private void appendUnifiedWidgetSlotsHorizontal(
-            Context ctx, LinearLayout container, int leftWidgetId, int rightWidgetId,
-            int availWpx, int availHpx, int gapDp) {
-        mMirLeftWidgetBox = null;
-        mMirRightWidgetBox = null;
-        boolean hasL = leftWidgetId > 0;
-        boolean hasR = rightWidgetId > 0;
-        if (hasL || !hasR) {
-            mMirLeftWidgetBox = new FrameLayout(ctx);
-            LinearLayout.LayoutParams lLp = new LinearLayout.LayoutParams(
-                    0, LinearLayout.LayoutParams.MATCH_PARENT, 1f);
-            if (hasR) lLp.rightMargin = dp(ctx, gapDp);
-            container.addView(mMirLeftWidgetBox, lLp);
-            mountSidebarAppWidget(ctx, mMirLeftWidgetBox, leftWidgetId, 0, availWpx, availHpx, true);
-        }
-        if (hasR) {
-            mMirRightWidgetBox = new FrameLayout(ctx);
-            container.addView(mMirRightWidgetBox, new LinearLayout.LayoutParams(
-                    0, LinearLayout.LayoutParams.MATCH_PARENT, 1f));
-            mountSidebarAppWidget(ctx, mMirRightWidgetBox, rightWidgetId, 1, availWpx, availHpx, true);
-        }
-    }
-
-    private LinearLayout buildMirrorDualWing(
-            Context ctx, int wingW, int wingH, int widgetId, boolean isLeft, List<String> presets) {
-        float density = Math.max(0.5f, ctx.getResources().getDisplayMetrics().density);
-        float dpW = wingW / density;
-        boolean horizWing = dpW > (wingH / density) * 1.4f;
-        boolean compact = dpW < 230f || horizWing;
-        int slot = isLeft ? 0 : 1;
-
-        LinearLayout outer = new LinearLayout(ctx);
-        outer.setOrientation(horizWing ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
-        outer.setBackgroundColor(0xFF000000 | mSideTheme.bgColor);
-        outer.setClipChildren(true);
-        outer.setClipToPadding(true);
-        int padH = dp(ctx, compact ? 6 : 12);
-        int padV = dp(ctx, compact ? 8 : 14);
-        outer.setPadding(padH, padV, padH, padV);
-
-        ScrollView sv = new ScrollView(ctx);
-        sv.setVerticalScrollBarEnabled(false);
-        LinearLayout cardsCol = new LinearLayout(ctx);
-        cardsCol.setOrientation(LinearLayout.VERTICAL);
-        addPresetCardsGrid(ctx, cardsCol, presets, horizWing && dpW >= 540f ? 2 : 1, compact, compact ? 7 : 9);
-        sv.addView(cardsCol);
-
-        FrameLayout wBox = new FrameLayout(ctx);
-        if (isLeft) mMirLeftWidgetBox = wBox;
-        else mMirRightWidgetBox = wBox;
-
-        int innerW = Math.max(dp(ctx, 56), wingW - padH * 2);
-        int innerH = Math.max(dp(ctx, 80), wingH - padV * 2);
-        float cardsFrac = (widgetId > 0) ? (horizWing ? 0.55f : 0.54f) : 0.80f;
-        float widgetFrac = 1.0f - cardsFrac;
-        if (horizWing) {
-            LinearLayout.LayoutParams svLp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, cardsFrac);
-            svLp.rightMargin = dp(ctx, 8);
-            outer.addView(sv, svLp);
-            outer.addView(wBox, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, widgetFrac));
-            int availW = Math.round(Math.max(dp(ctx, 56), innerW - dp(ctx, 8)) * widgetFrac);
-            mountSidebarAppWidget(ctx, wBox, widgetId, slot, availW, innerH, compact);
-        } else {
-            LinearLayout.LayoutParams svLp = new LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT, 0, cardsFrac);
-            svLp.bottomMargin = dp(ctx, 8);
-            outer.addView(sv, svLp);
-            outer.addView(wBox, new LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT, 0, widgetFrac));
-            int availH = Math.round(Math.max(dp(ctx, 72), innerH - dp(ctx, 8)) * widgetFrac);
-            mountSidebarAppWidget(ctx, wBox, widgetId, slot, innerW, availH, compact);
-        }
-        return outer;
-    }
-
-    private void mountSidebarAppWidget(
-            Context ctx, FrameLayout box, int widgetId, int slot, int availWpx, int availHpx, boolean compact) {
-        if (box == null) return;
-        box.removeAllViews();
-        box.setClipChildren(true);
-        box.setClipToPadding(true);
-        if (widgetId > 0 && (availWpx < dp(ctx, 90) || availHpx < dp(ctx, 72))) {
-            LinearLayout smallCard = makeMirrorCard(ctx, true);
-            smallCard.setGravity(Gravity.CENTER);
-            TextView stv = makeMirLabel(ctx, "空间较窄\n未挂载小组件", 11f, mSideTheme.subColor, false);
-            stv.setGravity(Gravity.CENTER);
-            smallCard.addView(stv);
-            box.addView(smallCard, new FrameLayout.LayoutParams(
-                    FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.TOP));
-            return;
-        }
-        if (widgetId > 0 && mAppWidgetMgr != null && mAppWidgetHost != null) {
-            try {
-                AppWidgetProviderInfo info = mAppWidgetMgr.getAppWidgetInfo(widgetId);
-                if (info != null) {
-                    AppWidgetHostView hv = mAppWidgetHost.createView(ctx, widgetId, info);
-                    hv.setAppWidget(widgetId, info);
-                    float density = Math.max(0.5f, ctx.getResources().getDisplayMetrics().density);
-                    int ratioMode = getMirrorWidgetRatio(this, slot);
-                    float ratio;
-                    if (ratioMode == 1) {
-                        ratio = 1.0f;
-                    } else if (ratioMode == 2) {
-                        ratio = 0.75f;
-                    } else if (ratioMode == 3) {
-                        ratio = 16f / 9f;
-                    } else if (ratioMode == 4) {
-                        ratio = 0f; // fill slot
-                    } else {
-                        if (Build.VERSION.SDK_INT >= 31 && info.targetCellWidth > 0 && info.targetCellHeight > 0) {
-                            ratio = info.targetCellWidth / (float) info.targetCellHeight;
-                        } else if (info.minWidth > 0 && info.minHeight > 0) {
-                            ratio = info.minWidth / (float) info.minHeight;
-                        } else {
-                            ratio = 1.15f;
-                        }
-                        ratio = Math.max(0.45f, Math.min(2.4f, ratio));
-                    }
-
-                    int fitW = availWpx;
-                    int fitH = availHpx;
-                    if (ratio > 0.01f) {
-                        fitH = Math.round(fitW / ratio);
-                        if (fitH > availHpx) {
-                            fitH = availHpx;
-                            fitW = Math.round(fitH * ratio);
-                        }
-                        fitW = Math.max(Math.min(availWpx, dp(ctx, 88)), Math.min(availWpx, fitW));
-                        fitH = Math.max(Math.min(availHpx, dp(ctx, 72)), Math.min(availHpx, fitH));
-                    }
-
-                    int dpFitW = Math.max(60, Math.round(fitW / density));
-                    int dpFitH = Math.max(60, Math.round(fitH / density));
-                    try {
-                        Bundle opts = new Bundle();
-                        opts.putInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, dpFitW);
-                        opts.putInt(AppWidgetManager.OPTION_APPWIDGET_MAX_WIDTH, dpFitW);
-                        opts.putInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, dpFitH);
-                        opts.putInt(AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT, dpFitH);
-                        if (Build.VERSION.SDK_INT >= 31) {
-                            ArrayList<android.util.SizeF> sizes = new ArrayList<>();
-                            sizes.add(new android.util.SizeF(dpFitW, dpFitH));
-                            opts.putParcelableArrayList(AppWidgetManager.OPTION_APPWIDGET_SIZES, sizes);
-                        }
-                        hv.updateAppWidgetOptions(opts);
-                    } catch (Throwable ignored) {}
-                    GradientDrawable wBg = new GradientDrawable();
-                    wBg.setColor(mSideTheme.widgetBgColor);
-                    wBg.setCornerRadius(dp(ctx, 12));
-                    wBg.setStroke(1, mSideTheme.cardStrokeColor);
-                    hv.setBackground(wBg);
-                    hv.setClipChildren(true);
-                    hv.setClipToPadding(true);
-                    hv.setClipToOutline(true);
-                    hv.setPadding(dp(ctx, 4), dp(ctx, 4), dp(ctx, 4), dp(ctx, 4));
-                    FrameLayout.LayoutParams hvLp = new FrameLayout.LayoutParams(
-                            fitW, fitH, Gravity.CENTER);
-                    box.addView(hv, hvLp);
-                    return;
-                }
-            } catch (Throwable t) {
-                t.printStackTrace();
-            }
-        }
-        // Subtle placeholder card showing how to add system widgets
-        LinearLayout hint = makeMirrorCard(ctx, compact);
-        hint.setGravity(Gravity.CENTER);
-        TextView ht = makeMirLabel(ctx,
-                compact ? "系统小组件\n可在控制台绑定" : "暂无绑定系统小组件\n可在 ExtBridge 控制台\n添加天气/时钟/日历等小组件",
-                compact ? 11.5f : 13f, mSideTheme.subColor, false);
-        ht.setGravity(Gravity.CENTER);
-        hint.addView(ht);
-        FrameLayout.LayoutParams hLp = new FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.TOP);
-        box.addView(hint, hLp);
-    }
-
-    private static String formatSpeedRate(double bytesPerSec) {
-        if (bytesPerSec < 1024.0) return String.format(Locale.US, "%.0f B/s", Math.max(0.0, bytesPerSec));
-        if (bytesPerSec < 1024.0 * 1024.0) return String.format(Locale.US, "%.1f KB/s", bytesPerSec / 1024.0);
-        return String.format(Locale.US, "%.2f MB/s", bytesPerSec / (1024.0 * 1024.0));
-    }
-
-    private static String formatCountdown(long totalSec) {
-        long s = Math.max(0L, totalSec);
-        long m = s / 60L;
-        long r = s % 60L;
-        return String.format(Locale.US, "%02d:%02d", m, r);
-    }
-
-    private void refreshMirrorSideViews(BridgeClient.Status st) {
-        com.extbridge.helper.sky0458.model.LocalMetricsSnapshot metrics=mLocalMetrics;
-        if (mMirBattIcon != null) mMirBattIcon.setBattery(mBattPct, mBattCharging);
-        if (mMirBattMain != null) {
-            mMirBattMain.setText(mBattPct + "%" + (mBattCharging ? " · 充电中" : ""));
-            int chgCol = mSideTheme.lightMode ? 0xFF16A34A : 0xFF4ADE80;
-            int lowCol = mSideTheme.lightMode ? 0xFFDC2626 : 0xFFF87171;
-            mMirBattMain.setTextColor(mBattCharging ? chgCol : (mBattPct <= 20 ? lowCol : mSideTheme.titleColor));
-        }
-        if (mMirBattSub != null) {
-            String bd = (mLastMirTel != null && !mLastMirTel.battDetail.isEmpty())
-                    ? mLastMirTel.battDetail : (mBattCharging ? "充电中" : "电池供电");
-            mMirBattSub.setText(bd);
-        }
-        if (mMirWifiIcon != null) mMirWifiIcon.setActiveState(mLastSys.valid && mLastSys.wifiOn);
-        if (mMirWifiMain != null) {
-            if (!mLastSys.valid || !mLastSys.wifiOn) mMirWifiMain.setText("Wi-Fi 已关闭");
-            else mMirWifiMain.setText(mLastSys.wifiSsid.isEmpty() ? "Wi-Fi 未连接" : mLastSys.wifiSsid);
-        }
-        if (mMirWifiSub != null) {
-            String wd = (mLastMirTel != null && !mLastMirTel.wifiDetail.isEmpty())
-                    ? mLastMirTel.wifiDetail : ((mLastSys.valid && mLastSys.wifiOn) ? "已连接" : "点击系统设置开启");
-            mMirWifiSub.setText(wd);
-        }
-        if (mMirBtIcon != null) mMirBtIcon.setActiveState(mLastSys.valid && mLastSys.btOn);
-        if (mMirBtMain != null) {
-            mMirBtMain.setText((mLastSys.valid && mLastSys.btOn) ? "蓝牙已开启" : "蓝牙已关闭");
-        }
-        if (mMirBtSub != null) {
-            if (!mLastSys.valid || !mLastSys.btOn) mMirBtSub.setText("未启用");
-            else mMirBtSub.setText(mLastSys.btName.isEmpty() ? "暂未连接音频/外设" : mLastSys.btName);
-        }
-
-        if (mMirAudioRoute != null) {
-            String route = (mLastMirTel != null && !mLastMirTel.audioRoute.isEmpty())
-                    ? mLastMirTel.audioRoute : "平板扬声器";
-            mMirAudioRoute.setText(route);
-        }
-        if (mAm != null && mMirVolProg != null) {
-            int max = Math.max(1, mAm.getStreamMaxVolume(AudioManager.STREAM_MUSIC));
-            int cur = mAm.getStreamVolume(AudioManager.STREAM_MUSIC);
-            int pct = Math.round(cur * 100f / max);
-            mMirVolProg.setProgress(pct);
-            if (mMirAudioIcon != null) mMirAudioIcon.setVolumeLevel(cur == 0 ? 0 : (pct > 50 ? 2 : 1));
-            if (mMirAudioSub != null) {
-                String ad = (mLastMirTel != null && !mLastMirTel.audioDetail.isEmpty())
-                        ? mLastMirTel.audioDetail : ("媒体音量 " + pct + "%");
-                mMirAudioSub.setText(ad);
-            }
-        }
-
-        if (mMirMediaBadge != null && mMirMediaTitle != null && mMirMediaSub != null) {
-            if (mLastMirTel != null && !mLastMirTel.mediaTitle.isEmpty()) {
-                String stTag = (mLastMirTel.mediaState == 3) ? "正在播放"
-                        : (mLastMirTel.mediaState == 2 ? "已暂停" : "最近播放");
-                String appName = resolvePkgLabel(mLastMirTel.mediaPkg);
-                mMirMediaBadge.setText(appName.isEmpty() ? stTag : (stTag + " · " + appName));
-                mMirMediaTitle.setText(mLastMirTel.mediaTitle);
-                mMirMediaSub.setText(mLastMirTel.mediaSubtitle);
-                mMirMediaSub.setVisibility(mLastMirTel.mediaSubtitle.isEmpty() ? View.GONE : View.VISIBLE);
-            } else {
-                mMirMediaBadge.setText("媒体播放");
-                mMirMediaTitle.setText("当前暂无媒体会话");
-                mMirMediaSub.setVisibility(View.GONE);
-            }
-        }
-        if (mMirCalBody != null) {
-            String cal = (mLastMirTel != null && !mLastMirTel.calendarText.isEmpty())
-                    ? mLastMirTel.calendarText : "近两日暂无日历日程";
-            mMirCalBody.setText(cal);
-        }
-
-        if (mMirPerfMain != null && mMirPerfSub != null && mMirPerfProg != null && metrics.sampled) {
-            long upMin = SystemClock.elapsedRealtime() / 60000L;
-            mMirPerfMain.setText(String.format(Locale.US, "可用 %.1f / %.0f GB", metrics.memAvailGb, metrics.memTotalGb));
-            mMirPerfSub.setText(String.format(Locale.US, "已用 %d%% · %d核心 · 运行 %dh%02dm",
-                    metrics.memPct, Runtime.getRuntime().availableProcessors(), upMin / 60L, upMin % 60L));
-            mMirPerfProg.setProgress(metrics.memPct);
-        }
-
-        if (mMirNetMain != null && mMirNetSub != null && metrics.sampled) {
-            mMirNetMain.setText("↓ " + formatSpeedRate(metrics.rxRate));
-            mMirNetSub.setText("↑ " + formatSpeedRate(metrics.txRate)
-                    + String.format(Locale.US, " · 累计 %.1f MB", metrics.rxTotalMb));
-        }
-
-        if (mMirStorageMain != null && mMirStorageSub != null && mMirStorageProg != null && metrics.sampled) {
-            mMirStorageMain.setText(String.format(Locale.US, "剩 %.1f GB (总 %.0fG)",
-                    metrics.storageAvailGb, metrics.storageTotalGb));
-            mMirStorageSub.setText("已用 " + metrics.storagePct + "% · 主屏亮度 " + metrics.brightnessPct + "%");
-            mMirStorageProg.setProgress(metrics.storagePct);
-        }
-
-        if (mMirPomoTime != null) {
-            if (mPomoRunning) {
-                long now = SystemClock.elapsedRealtime();
-                if (mPomoLastTickMs > 0) {
-                    long deltaSec = (now - mPomoLastTickMs) / 1000L;
-                    if (deltaSec > 0) {
-                        mPomoRemainSec = Math.max(0L, mPomoRemainSec - deltaSec);
-                        mPomoLastTickMs += deltaSec * 1000L;
-                        if (mPomoRemainSec == 0L) {
-                            mPomoRunning = false;
-                            if (mHandler != null) mHandler.removeCallbacks(mPomoTickTask);
-                        }
-                    }
-                } else {
-                    mPomoLastTickMs = now;
-                }
-            }
-            mMirPomoTime.setText(formatCountdown(mPomoRemainSec));
-            if (mMirPomoToggleBtn != null) {
-                mMirPomoToggleBtn.setText(mPomoRunning ? "暂停" : "开始专注");
-            }
-        }
-
-        if (mMirMemoBody != null) {
-            mMirMemoBody.setText(getMirrorMemoText(this));
-        }
-
-        boolean dimmed = mLastSys.valid && mLastSys.screenDimmed;
-        if (mMirDimMain != null) {
-            mMirDimMain.setText(dimmed ? "主屏状态：最低亮度" : "主屏状态：正常亮度");
-            mMirDimMain.setTextColor(dimmed
-                    ? (mSideTheme.lightMode ? 0xFFB45309 : 0xFFFDE047)
-                    : mSideTheme.subColor);
-        }
-        if (mMirDimBtn != null) {
-            mMirDimBtn.setText(dimmed ? "恢复亮度" : "最低亮度");
-            setMirPillBg(mMirDimBtn, dimmed ? HyperUi.HYPER_BLUE : 0xFF334155);
-        }
-        if (mMirQuickDimBtn != null) {
-            mMirQuickDimBtn.setText(dimmed ? "主屏已最低亮度 · 点此恢复" : "主屏最低亮度（省电防刺眼）");
-            setMirPillBg(mMirQuickDimBtn, dimmed ? HyperUi.HYPER_BLUE : 0xFF334155);
-        }
-    }
-
-    private String resolvePkgLabel(String pkg){return packagePresentation.resolvePkgLabel(pkg);}
-
-    private void resetMirrorSideChildRefs() {
-        mMirBattIcon = null;
-        mMirBattMain = null;
-        mMirBattSub = null;
-        mMirWifiIcon = null;
-        mMirWifiMain = null;
-        mMirWifiSub = null;
-        mMirBtIcon = null;
-        mMirBtMain = null;
-        mMirBtSub = null;
-        mMirAudioIcon = null;
-        mMirAudioRoute = null;
-        mMirAudioSub = null;
-        mMirVolProg = null;
-        mMirMediaBadge = null;
-        mMirMediaTitle = null;
-        mMirMediaSub = null;
-        mMirCalBody = null;
-        mMirPerfMain = null;
-        mMirPerfSub = null;
-        mMirPerfProg = null;
-        mMirNetMain = null;
-        mMirNetSub = null;
-        mMirStorageMain = null;
-        mMirStorageSub = null;
-        mMirStorageProg = null;
-        mMirPomoTime = null;
-        mMirPomoToggleBtn = null;
-        mMirMemoBody = null;
-        mMirDimMain = null;
-        mMirDimBtn = null;
-        mMirQuickDimBtn = null;
-        mMirLeftWidgetBox = null;
-        mMirRightWidgetBox = null;
-    }
-
     private void detachMirrorSidebars() {
-        if (mHandler != null) mHandler.removeCallbacks(mPomoTickTask);
+        sidebar.stopTimer();
         if (mMirLeftRoot != null && mSideWm != null) {
             try { mSideWm.removeViewImmediate(mMirLeftRoot); } catch (Throwable ignored) {}
         }
         if (mMirRightRoot != null && mSideWm != null) {
             try { mSideWm.removeViewImmediate(mMirRightRoot); } catch (Throwable ignored) {}
         }
-        if (mWidgetHostListening && mAppWidgetHost != null) {
-            try { mAppWidgetHost.stopListening(); } catch (Throwable ignored) {}
-            mWidgetHostListening = false;
-        }
+        widgetHost.stop();
         mMirLeftRoot = null;
         mMirRightRoot = null;
         mSideLeftX = 0; mSideLeftY = 0; mSideLeftW = 0; mSideLeftH = 0;
@@ -5537,7 +4470,7 @@ public class BridgeService extends Service {
         mSideMemoAttached = "";
         mSideThemeSigAttached = "";
         mSideWidgetRatioSigAttached = "";
-        resetMirrorSideChildRefs();
+        sidebar.resetMirrorSideChildRefs();
     }
 
     // ---- Live Mirror Sidebar Reflection & Touch Control API (used by SideControlActivity) ----
@@ -5586,7 +4519,7 @@ public class BridgeService extends Service {
         });
     }
 
-    private void syncMirrorEdgeSensor(BridgeClient.Status st) {
+    private void syncMirrorEdgeSensor(LegacyStatusRecord st) {
         if (st == null || st.mirrorMode != 1 || st.sideVdId <= 0 || st.mirrorSideMode <= 0
                 || st.d0W <= 0 || st.d0H <= 0 || st.mirW <= 0 || st.mirH <= 0) {
             detachMirrorEdgeSensor();
