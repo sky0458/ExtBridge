@@ -40,6 +40,14 @@ for method in ("prepareDesktopSurface","prepareMirrorLayers","releaseFailedSide"
         value=re.sub(r'\b'+before+r'\b',after,value)
     actual,n=re.subn(pattern,lambda _:value,actual,flags=re.M)
     assert n==1,method
+# Real mirror cursor transactions moved into renderer; compare its actual
+# body in the legacy position (before native-mode and resize calls).
+renderer=(ROOT/"bridge/src/com/extbridge/daemon/repo/manager/AndroidMirrorCursorRenderer.java").read_text()
+cursor=re.search(r"^    public void render\([^\n]*\)\s*\{",renderer,re.M)
+cursor_body=renderer[cursor.end():renderer.index("\n    }",cursor.end())].replace("resources.","OUTPUT_RESOURCES.")
+# Original cursor render ran between attachMirrorDisplay and mirror geometry/reassert.
+position=actual.index("    private static void notifyMirrorEdgeCapture")
+actual=actual[:position]+cursor_body+"\n"+actual[position:]
 actual=re.sub(r'OUTPUT_RESOURCES\.get([A-Za-z0-9]+)\(\)',r's\1',actual)
 names="|".join(list(mapping.values())+["release"])
 def call_lines(source):

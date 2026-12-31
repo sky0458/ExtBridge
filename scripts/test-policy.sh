@@ -123,3 +123,6 @@ java -cp "$out" PointerMotionPolicyTest
 javac --release 11 -encoding UTF-8 -cp "$out" -d "$out" tests/InputRoutingPolicyTest.java
 java -cp "$out" InputRoutingPolicyTest
 python3 scripts/check-pointer-routing.py
+javac --release 11 -encoding UTF-8 -cp "$out" -d "$out" tests/AppCompatCursorPolicyTest.java
+java -cp "$out" AppCompatCursorPolicyTest
+python3 scripts/check-compat-cursor-owner.py

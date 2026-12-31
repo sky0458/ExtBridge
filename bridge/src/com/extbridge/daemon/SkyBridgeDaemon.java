@@ -191,26 +191,7 @@ public class SkyBridgeDaemon implements Runnable {
     private static volatile int sMirrorMode = 0;       // 0=DeX独立桌面, 1=原生镜像
     private static volatile int sMirrorSideMode = 1;   // 0=纯黑原生镜像, 1=贴边信息条, 2=宽边栏+系统小组件
     private static volatile int sSideVdId = -1;
-    private static volatile boolean sMirCursorVisible = false;
-    private static volatile boolean sMirCursorLastDrawnPress = false;
-    private static volatile Runnable sMirCursorPollTask;
-    private static final Runnable sMirCursorAutoHideRunnable = new Runnable() {
-        @Override
-        public void run() {
-            if (sShuttingDown || sMirrorMode != 1 || OUTPUT_RESOURCES.getMirCursorWrapSc() == null) return;
-            if (POINTER.gestureActive()) {
-                if (sHandler != null) sHandler.postDelayed(this, 3000L);
-                return;
-            }
-            long idle = SystemClock.uptimeMillis() - sLastCursorMoveMs;
-            if (idle >= 7800L) {
-                updateMirrorCursorSurface(POINTER.x(), POINTER.y(), false, false);
-            } else if (sHandler != null) {
-                sHandler.postDelayed(this, Math.max(500L, 8000L - idle));
-            }
-        }
-    };
-    private static volatile long sLastCursorMoveMs = 0L;
+
     private static volatile long sLastNeedBinderRxMs = 0L;
     private static volatile long sLastBinderPushAttemptMs = 0L;
     private static volatile long sHomeSanitizeIntervalMs = 15000L;
@@ -227,15 +208,9 @@ public class SkyBridgeDaemon implements Runnable {
     private static volatile int sMirW = 0;
     private static volatile int sMirH = 0;
     private static volatile int sLastAppliedMirSideMode = -1;
-    private static volatile long sLastMirD0SizeCheckMs = 0L;
     private static volatile DisplayManager.DisplayListener sMirrorDisplayListener;
     private static volatile int sFullscreenPolicy = 1; // 1=强制横屏大屏全屏策略, 0=兼容
     private static volatile boolean sHasUserConf = false;
-    private static volatile boolean sSavedSysPrefs = false;
-    private static int sOrigForceResizable = 0;
-    private static int sOrigNonResizableMw = 0;
-    private static final HashMap<String, Integer> sCompatOverriddenModes = new HashMap<>();
-    private static final HashMap<String, Integer> sAppModes = new HashMap<>(); // 0=default, 1=land_full, 2=port_compat (freeform disabled on DeX)
 
     private static volatile long sLastHomeCheckMs = 0L;
     private static volatile long sLastHomeSanitizeMs = 0L;
@@ -692,13 +667,6 @@ public class SkyBridgeDaemon implements Runnable {
 
     private static boolean isValidClassName(String cls) { return com.extbridge.daemon.service.TaskAuthorityService.validClass(cls); }
 
-    private static void resetCompatForPkg(String pkg) {
-        if (!isValidPackageName(pkg)) return;
-        String qp = pkg.replace("'", "");
-        runCmdOut("sh", "-c", "am compat reset-all --no-kill '" + qp
-                + "' >/dev/null 2>&1 || am compat reset-all '" + qp + "' >/dev/null 2>&1");
-    }
-
     private static SettingsDomain.Config configSnapshot() {
         return new SettingsDomain.Config(sVirtW,sVirtH,sVirtDpi,sVirtFps,sFullscreenPolicy,sVirtRot,sMirrorSideMode,sHasUserConf);
     }
@@ -711,70 +679,6 @@ public class SkyBridgeDaemon implements Runnable {
         sHasUserConf=loaded.hasUserConf; sMirrorMode=0;
         if(sHasUserConf){POINTER.center(sVirtW*.5f,sVirtH*.5f);}
         loadAppModes();
-    }
-
-    private static void loadAppModes() {
-        synchronized (sAppModes) {
-            SettingsDomain.Rules loaded=SETTINGS.loadRules();
-            sAppModes.clear();
-            sAppModes.putAll(loaded.entries);
-            if(loaded.rewrite)saveAppModesLocked();
-        }
-        // A new fork cannot infer ownership of old/global compatibility overrides.
-        // Do not reset unrelated applications merely because the daemon was started.
-    }
-
-    // Explicit user reset-all (v1 transaction 33) retains legacy recovery behavior.
-    private static void healStrayCompatOverrides(boolean resetConfiguredToo) {
-        try {
-            HashSet<String> toReset = new HashSet<>();
-            toReset.add("com.tencent.mm");
-            toReset.add("com.quark.browser");
-            toReset.add("com.xunmeng.pinduoduo");
-            toReset.add("com.ss.android.ugc.aweme");
-            toReset.add("com.baidu.netdisk");
-            String dump = runCmdOut("sh", "-c",
-                    "dumpsys platform_compat 2>/dev/null | grep -E 'ChangeId\\((254631730|310816437|236283604|265464455|263259275);'");
-            if (dump != null) {
-                for (String line : dump.split("\n")) {
-                    int idx = line.indexOf("packageOverrides={");
-                    if (idx < 0) continue;
-                    int start = idx + "packageOverrides={".length();
-                    int end = line.indexOf('}', start);
-                    if (end <= start) continue;
-                    String inner = line.substring(start, end);
-                    for (String kv : inner.split(",")) {
-                        int eq = kv.indexOf('=');
-                        if (eq <= 0) continue;
-                        String pkg = kv.substring(0, eq).trim();
-                        if (isValidPackageName(pkg)) toReset.add(pkg);
-                    }
-                }
-            }
-            if (!resetConfiguredToo) {
-                synchronized (sAppModes) {
-                    for (Map.Entry<String, Integer> e : sAppModes.entrySet()) {
-                        int m = e.getValue() == null ? 0 : e.getValue();
-                        if (m == 1 || m == 2) toReset.remove(e.getKey());
-                    }
-                }
-            }
-            for (String pkg : toReset) {
-                resetCompatForPkg(pkg);
-            }
-        } catch (Throwable ignored) {}
-    }
-
-    private static void saveAppModesLocked() {
-        SETTINGS.saveRules(sAppModes);
-    }
-
-    private static int getAppMode(String pkg) {
-        if (!isValidPackageName(pkg)) return 0;
-        synchronized (sAppModes) {
-            Integer v = sAppModes.get(pkg);
-            return v != null ? v : 0;
-        }
     }
 
     private static void saveConf() {
@@ -1175,115 +1079,6 @@ public class SkyBridgeDaemon implements Runnable {
         }
     }
 
-    private static volatile long sLastMirCursorErrMs = 0L;
-
-    private static void initMirrorCursorOverlay(Class<?> scCls, Class<?> bCls) {
-        try {
-            OUTPUT_RESOURCES.prepareMirrorCursor(scCls,bCls);
-            sMirCursorVisible = false;
-            sMirCursorLastDrawnPress = false;
-            drawMirrorCursorBitmap(false);
-            updateMirrorCursorSurface(POINTER.x(), POINTER.y(), false, false);
-        } catch (Throwable t) {
-            t.printStackTrace();
-        }
-    }
-
-    private static void drawMirrorCursorBitmap(boolean pressing) {
-        Surface surf = OUTPUT_RESOURCES.getMirCursorSurf();
-        if (surf == null || !surf.isValid()) return;
-        Canvas c = null;
-        try {
-            c = surf.lockCanvas(null);
-            c.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR);
-            if (pressing) {
-                Paint ring = new Paint(Paint.ANTI_ALIAS_FLAG);
-                ring.setColor(0xAA38BDF8);
-                ring.setStyle(Paint.Style.STROKE);
-                ring.setStrokeWidth(2.6f);
-                c.drawCircle(7f, 5f, 9f, ring);
-            }
-            Path arrow = new Path();
-            arrow.moveTo(6f, 4f);
-            arrow.lineTo(6f, 34f);
-            arrow.lineTo(13.5f, 26.5f);
-            arrow.lineTo(19f, 38f);
-            arrow.lineTo(23.5f, 36f);
-            arrow.lineTo(18f, 24.5f);
-            arrow.lineTo(28f, 24.5f);
-            arrow.close();
-
-            Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG);
-            fill.setColor(0xFF0F172A);
-            fill.setStyle(Paint.Style.FILL);
-            Paint stroke = new Paint(Paint.ANTI_ALIAS_FLAG);
-            stroke.setColor(Color.WHITE);
-            stroke.setStyle(Paint.Style.STROKE);
-            stroke.setStrokeWidth(2.8f);
-            stroke.setStrokeJoin(Paint.Join.ROUND);
-
-            c.drawPath(arrow, fill);
-            c.drawPath(arrow, stroke);
-            sMirCursorLastDrawnPress = pressing;
-        } catch (Throwable ignored) {
-        } finally {
-            if (c != null) {
-                try { surf.unlockCanvasAndPost(c); } catch (Throwable ignored) {}
-            }
-        }
-    }
-
-    private static void updateMirrorCursorSurface(float cx, float cy, boolean pressing, boolean show) {
-        Object wrapSc = OUTPUT_RESOURCES.getMirCursorWrapSc();
-        Object curSc = OUTPUT_RESOURCES.getMirCursorSc();
-        if (sMirrorMode != 1 || curSc == null || wrapSc == null) return;
-        Object tx = null;
-        try {
-            if (show && pressing != sMirCursorLastDrawnPress) {
-                drawMirrorCursorBitmap(pressing);
-            }
-            float curScale = Math.max(0.8f, Math.min(2.2f, Math.min(sPhysW, sPhysH) / 1440f));
-            tx = newSurfaceTx();
-            AndroidSurfaceTransactions.setLayer(tx, wrapSc, 100);
-            AndroidSurfaceTransactions.setMatrix(tx, wrapSc, curScale, 0f, 0f, curScale);
-            AndroidSurfaceTransactions.setPosition(tx, wrapSc, cx - 6f * curScale, cy - 4f * curScale);
-            AndroidSurfaceTransactions.setAlpha(tx, wrapSc, show ? 1.0f : 0.0f);
-            AndroidSurfaceTransactions.setLayer(tx, curSc, 0);
-            AndroidSurfaceTransactions.setWindowCrop(tx, curSc, 48, 48);
-            AndroidSurfaceTransactions.setPosition(tx, curSc, 0f, 0f);
-            AndroidSurfaceTransactions.setAlpha(tx, curSc, show ? 1.0f : 0.0f);
-            if (show) {
-                AndroidSurfaceTransactions.show(tx, curSc);
-                AndroidSurfaceTransactions.show(tx, wrapSc);
-                sMirCursorVisible = true;
-                sLastCursorMoveMs = SystemClock.uptimeMillis();
-                scheduleMirCursorAutoHide();
-            } else {
-                try {
-                    AndroidSurfaceTransactions.hide(tx, wrapSc);
-                } catch (Throwable ignored) {}
-                sMirCursorVisible = false;
-            }
-            AndroidSurfaceTransactions.apply(tx);
-        } catch (Throwable t) {
-            long now = SystemClock.uptimeMillis();
-            if (now - sLastMirCursorErrMs > 1000L) {
-                sLastMirCursorErrMs = now;
-                System.out.println("EXTBRIDGE_MIR_CUR_ERR " + t);
-                t.printStackTrace(System.out);
-                System.out.flush();
-            }
-        } finally {
-            closeSurfaceTx(tx);
-        }
-    }
-
-    private static void scheduleMirCursorAutoHide() {
-        if (sHandler == null || sShuttingDown) return;
-        sHandler.removeCallbacks(sMirCursorAutoHideRunnable);
-        sHandler.postDelayed(sMirCursorAutoHideRunnable, 8000L);
-    }
-
     private static void notifyMirrorEdgeCapture(boolean enter, float cx, float cy) {
         try {
             if (sCtx == null || sShuttingDown) return;
@@ -1293,58 +1088,6 @@ public class SkyBridgeDaemon implements Runnable {
             b.putFloat("cy", cy);
             callHelperProvider("mirEdgeCapture", b);
         } catch (Throwable ignored) {}
-    }
-
-    private static void startMirrorCursorPoller() {
-        stopMirrorCursorPoller();
-        if (sHandler == null || sMGetCursorPos == null || sIIm == null) return;
-        POINTER.resetPoll();
-        sMirCursorPollTask = new Runnable() {
-            private long lastActiveMoveMs = SystemClock.uptimeMillis();
-            @Override
-            public void run() {
-                if (sShuttingDown || sMirrorMode != 1 || OUTPUT_RESOURCES.getMirCursorSc() == null || sMirCursorPollTask != this) return;
-                int delayMs = 250;
-                long now = SystemClock.uptimeMillis();
-                if (now - sLastMirD0SizeCheckMs >= 240L) {
-                    sLastMirD0SizeCheckMs = now;
-                    Point d0Pt = readDisplay0RealSize();
-                    if (d0Pt.x > 0 && d0Pt.y > 0 && (d0Pt.x != sD0W || d0Pt.y != sD0H)) {
-                        updateMirrorGeometry(true);
-                    }
-                }
-                MirrorGeometry g = sMirGeom;
-                if (!POINTER.captured() && hasExternalCursorDevice() && g.mirW > 0 && g.mirH > 0 && g.d0W > 0 && g.d0H > 0) {
-                    long idleMs = now - lastActiveMoveMs;
-                    delayMs = (idleMs < 500L) ? 16 : (idleMs < 2000L ? 50 : 150);
-                    try {
-                        Object res = sMGetCursorPos.invoke(sIIm, 0);
-                        if(res instanceof PointF){
-                            PointF pt=(PointF)res;
-                            if(POINTER.pollSample(pt.x,pt.y,now,toPointerGeometry(g))){lastActiveMoveMs=now;delayMs=16;}
-                        }
-                    } catch (Throwable ignored) {}
-                }
-                if (sHandler != null && !sShuttingDown && sMirrorMode == 1 && sMirCursorPollTask == this) {
-                    sHandler.postDelayed(this, delayMs);
-                }
-            }
-        };
-        sHandler.postDelayed(sMirCursorPollTask, 80);
-    }
-
-    private static void stopMirrorCursorPoller() {
-        Runnable r = sMirCursorPollTask;
-        sMirCursorPollTask = null;
-        if (r != null && sHandler != null) {
-            try { sHandler.removeCallbacks(r); } catch (Throwable ignored) {}
-        }
-        if (sHandler != null) {
-            try { sHandler.removeCallbacks(sMirCursorAutoHideRunnable); } catch (Throwable ignored) {}
-        }
-        boolean wasCaptured=POINTER.stopCapture();
-        if(wasCaptured)notifyMirrorEdgeCapture(false,POINTER.x(),POINTER.y());
-        sMirCursorVisible = false;
     }
 
     private static Point readDisplay0RealSize() {
@@ -2073,208 +1816,6 @@ public class SkyBridgeDaemon implements Runnable {
         return opts;
     }
 
-    private static boolean shouldCompatOverridePkg(String pkg) {
-        if (!isValidPackageName(pkg)) return false;
-        return !"android".equals(pkg)
-                && !"com.extbridge.helper.sky0458".equals(pkg)
-                && !"com.android.settings".equals(pkg)
-                && !"com.android.systemui".equals(pkg)
-                && !"com.miui.home".equals(pkg)
-                && !"com.miui.securitycenter".equals(pkg);
-    }
-
-    private static void setGlobalIntSafe(String key, int val) {
-        try {
-            if (sCtx != null && Settings.Global.putInt(sCtx.getContentResolver(), key, val)) return;
-        } catch (Throwable ignored) {}
-        runCmdOut("settings", "put", "global", key, String.valueOf(val));
-    }
-
-    private static void restoreGlobalFullscreenPrefs() {
-        if (!sSavedSysPrefs) return;
-        setGlobalIntSafe("force_resizable_activities", sOrigForceResizable);
-        setGlobalIntSafe("enable_non_resizable_multi_window", sOrigNonResizableMw);
-        sSavedSysPrefs = false;
-    }
-
-    private static void applyDisplayFullscreenPolicy(int vdId, boolean enable) {
-        // Never mutate global Settings.Global force_resizable_activities/enable_non_resizable_multi_window
-        // as those globally affect tablet/phone Display 0 apps (WeChat, Quark, Pinduoduo, etc.).
-        restoreGlobalFullscreenPrefs();
-
-        if (vdId <= 0 || sWm == null) return;
-        // Keep system decors off on virtual display so Display 0 gesture navigation stays isolated,
-        // while explicitly configuring DISPLAY_IME_POLICY_LOCAL (0) so physical-keyboard Chinese IME
-        // candidate bars and soft keyboards mount on the external DeX VirtualDisplay instead of Display 0.
-        try {
-            sWm.getClass().getMethod("setShouldShowSystemDecors", int.class, boolean.class)
-                    .invoke(sWm, vdId, false);
-        } catch (Throwable ignored) {}
-        applyDisplayLocalImePolicy(vdId);
-        boolean ignoredApplied = false;
-        try {
-            for (Method m : sWm.getClass().getMethods()) {
-                if (m.getName().equals("setIgnoreOrientationRequest") && m.getParameterCount() == 2) {
-                    m.invoke(sWm, vdId, enable);
-                    ignoredApplied = true;
-                    break;
-                }
-            }
-        } catch (Throwable ignored) {}
-        if (!ignoredApplied) {
-            runCmdOut("wm", "set-ignore-orientation-request", "-d", String.valueOf(vdId), enable ? "true" : "false");
-        }
-
-        boolean rotApplied = false;
-        try {
-            if (enable) {
-                for (Method m : sWm.getClass().getMethods()) {
-                    if (m.getName().equals("freezeDisplayRotation") && m.getParameterCount() == 3) {
-                        m.invoke(sWm, vdId, 0, "ExtBridge");
-                        rotApplied = true;
-                        break;
-                    } else if (m.getName().equals("freezeDisplayRotation") && m.getParameterCount() == 2) {
-                        m.invoke(sWm, vdId, 0);
-                        rotApplied = true;
-                        break;
-                    }
-                }
-            } else {
-                for (Method m : sWm.getClass().getMethods()) {
-                    if (m.getName().equals("thawDisplayRotation") && m.getParameterCount() == 2) {
-                        m.invoke(sWm, vdId, "ExtBridge");
-                        rotApplied = true;
-                        break;
-                    } else if (m.getName().equals("thawDisplayRotation") && m.getParameterCount() == 1) {
-                        m.invoke(sWm, vdId);
-                        rotApplied = true;
-                        break;
-                    }
-                }
-            }
-        } catch (Throwable ignored) {}
-        if (!rotApplied) {
-            if (enable) {
-                runCmdOut("wm", "user-rotation", "-d", String.valueOf(vdId), "lock", "0");
-            } else {
-                runCmdOut("wm", "user-rotation", "-d", String.valueOf(vdId), "free");
-            }
-        }
-
-        try {
-            for (Method m : sWm.getClass().getMethods()) {
-                if (m.getName().equals("setDisplayWindowingMode") && m.getParameterCount() == 2) {
-                    // Always keep VirtualDisplay default container mode as FULLSCREEN (1), never UNDEFINED (0),
-                    // otherwise force_desktop_mode_on_external_displays=1 defaults the display to FREEFORM (5).
-                    m.invoke(sWm, vdId, 1);
-                    break;
-                }
-            }
-        } catch (Throwable ignored) {}
-    }
-
-    /**
-     * Enforces {@code WindowManager.DISPLAY_IME_POLICY_LOCAL (0)} on the DeX {@link VirtualDisplay}.
-     *
-     * <p>When {@code setShouldShowSystemDecors(vdId, false)} is used (to preserve Display 0 gesture
-     * navigation), Android's {@code DisplayWindowSettings} otherwise defaults the virtual display to
-     * {@code DISPLAY_IME_POLICY_FALLBACK_DISPLAY (1)}, parenting {@code ImeContainer} onto Display 0
-     * and preventing external physical keyboard Chinese/CJK IME candidate bars from appearing on the
-     * external monitor.
-     */
-    private static void applyDisplayLocalImePolicy(int vdId) {
-        if (vdId <= 0 || sWm == null) return;
-        boolean applied = false;
-        try {
-            Method setImeM = sWm.getClass().getMethod("setDisplayImePolicy", int.class, int.class);
-            setImeM.invoke(sWm, vdId, 0); // WindowManager.DISPLAY_IME_POLICY_LOCAL = 0
-            applied = true;
-            try {
-                Method getImeM = sWm.getClass().getMethod("getDisplayImePolicy", int.class);
-                Object cur = getImeM.invoke(sWm, vdId);
-                System.out.println("EXTBRIDGE_IME_POLICY vdId=" + vdId + " policy=" + cur);
-            } catch (Throwable ignored) {
-                System.out.println("EXTBRIDGE_IME_POLICY vdId=" + vdId + " set=LOCAL(0)");
-            }
-        } catch (NoSuchMethodException nsme) {
-            // Android 11 (API 30) fallback prior to setDisplayImePolicy
-            try {
-                Method legacyM = sWm.getClass().getMethod("setShouldShowIme", int.class, boolean.class);
-                legacyM.invoke(sWm, vdId, true);
-                applied = true;
-                System.out.println("EXTBRIDGE_IME_POLICY vdId=" + vdId + " legacyShouldShowIme=true");
-            } catch (Throwable t2) {
-                System.err.println("EXTBRIDGE_IME_POLICY_LEGACY_ERR vdId=" + vdId + ": " + t2);
-            }
-        } catch (Throwable t) {
-            Throwable root = (t instanceof InvocationTargetException && t.getCause() != null) ? t.getCause() : t;
-            System.err.println("EXTBRIDGE_IME_POLICY_ERR vdId=" + vdId + ": " + root);
-        }
-        if (!applied && Build.VERSION.SDK_INT >= 31) {
-            try {
-                for (Method m : sWm.getClass().getMethods()) {
-                    if ("setDisplayImePolicy".equals(m.getName()) && m.getParameterCount() == 2) {
-                        m.invoke(sWm, vdId, 0);
-                        break;
-                    }
-                }
-            } catch (Throwable ignored) {}
-        }
-    }
-
-    private static void applyAppModeCompat(String pkg, int mode, boolean forceApply) {
-        if (!shouldCompatOverridePkg(pkg)) return;
-        if (mode == 0 || mode == 3) {
-            boolean wasOverridden;
-            synchronized (sCompatOverriddenModes) {
-                wasOverridden = sCompatOverriddenModes.remove(pkg) != null;
-            }
-            if (wasOverridden || forceApply) {
-                resetCompatForPkg(pkg);
-            }
-            return;
-        }
-        synchronized (sCompatOverriddenModes) {
-            Integer prev = sCompatOverriddenModes.get(pkg);
-            if (!forceApply && prev != null && prev == mode) return;
-            sCompatOverriddenModes.put(pkg, mode);
-        }
-        // Execute one `am compat` command per process (argv, no multi-command `sh -c` loop)
-        // so a single slow command never kills the shell mid-loop.
-        if (mode == 1) {
-            String[] enableIds = {"254631730", "310816437", "265464455", "263259275", "208648326", "174042936"};
-            String[] disableIds = {"265452344", "236283604"};
-            for (String ch : enableIds) {
-                runCmdOut("am", "compat", "enable", "--no-kill", ch, pkg);
-            }
-            for (String ch : disableIds) {
-                runCmdOut("am", "compat", "disable", "--no-kill", ch, pkg);
-            }
-        } else {
-            // mode == 2: portrait/phone ratio compat
-            String[] disableIds = {"254631730", "310816437", "265464455"};
-            String[] enableIds = {"265452344", "236283604"};
-            for (String ch : disableIds) {
-                runCmdOut("am", "compat", "disable", "--no-kill", ch, pkg);
-            }
-            for (String ch : enableIds) {
-                runCmdOut("am", "compat", "enable", "--no-kill", ch, pkg);
-            }
-        }
-    }
-
-    private static void resetAppFullscreenCompatAll() {
-        ArrayList<String> pkgs;
-        synchronized (sCompatOverriddenModes) {
-            if (sCompatOverriddenModes.isEmpty()) return;
-            pkgs = new ArrayList<>(sCompatOverriddenModes.keySet());
-            sCompatOverriddenModes.clear();
-        }
-        for (String pkg : pkgs) {
-            resetCompatForPkg(pkg);
-        }
-    }
-
     private static int extractTaskWindowingMode(Object t) {
         if (t == null) return 0;
         int wm = readIntField(t, "windowingMode", 0);
@@ -2644,58 +2185,9 @@ public class SkyBridgeDaemon implements Runnable {
                 public int appMode(String pkg){return getAppMode(pkg);}
                 public boolean mirrorMode(){return sMirrorMode==1;}
                 public void applyAppModeCompat(String pkg,int mode){SkyBridgeDaemon.applyAppModeCompat(pkg,mode,false);}
-                public Map<String,Integer> appModes(){synchronized(sAppModes){return new LinkedHashMap<>(sAppModes);}}
-                public boolean setAppMode(String pkg,int mode,int restart){
-                    boolean applied = false;
-                    if (shouldCompatOverridePkg(pkg)) {
-                        Intent launchIntent = null;
-                        try {
-                            if (sCtx != null) launchIntent = sCtx.getPackageManager().getLaunchIntentForPackage(pkg);
-                        } catch (Throwable ignored) {}
-                        synchronized (sAppModes) {
-                            if (mode == 0) {
-                                sAppModes.remove(pkg);
-                                applied = true;
-                            } else if (sAppModes.size() < 512 || sAppModes.containsKey(pkg)) {
-                                sAppModes.put(pkg, mode);
-                                applied = true;
-                            }
-                            if (applied) saveAppModesLocked();
-                        }
-                        if (applied) {
-                            if (restart == 1 && launchIntent != null) {
-                                runCmdOut("am", "force-stop", pkg);
-                            }
-                            SkyBridgeDaemon.applyAppModeCompat(pkg, mode, true);
-                            if (restart == 1 && launchIntent != null && sVdId > 0 && sMirrorMode != 1) {
-                                try {
-                                    launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED);
-                                    ActivityOptions opts = makeExtLaunchOptionsForMode(sVdId, mode);
-                                    sMStartActivity.invoke(sAtm, null, "com.android.shell", null, launchIntent, null, null, null, 0, 0, null, opts.toBundle());
-                                } catch (Throwable ignored) {}
-                            }
-                            notifyHelperSync();
-                        }
-                    }
-                    return applied;
-                }
-                public void resetAppModes(){
-                    HashSet<String> allPkgs = new HashSet<>();
-                    synchronized (sAppModes) {
-                        allPkgs.addAll(sAppModes.keySet());
-                        sAppModes.clear();
-                        saveAppModesLocked();
-                    }
-                    synchronized (sCompatOverriddenModes) {
-                        allPkgs.addAll(sCompatOverriddenModes.keySet());
-                        sCompatOverriddenModes.clear();
-                    }
-                    for (String p : allPkgs) {
-                        resetCompatForPkg(p);
-                    }
-                    healStrayCompatOverrides(true);
-                    notifyHelperSync();
-                }
+                public Map<String,Integer> appModes(){return APP_COMPAT.modes();}
+                public boolean setAppMode(String pkg,int mode,int restart){return APP_COMPAT.set(pkg,mode,restart);}
+                public void resetAppModes(){APP_COMPAT.resetAll();}
                 public boolean splitAction(int action,int arg,String pkg,String cls){return handleSplitAction(action,arg,pkg,cls);}
                 public com.extbridge.daemon.model.LegacySplitStatus splitStatus(){
                     MirrorGeometry g=sMirGeom;
@@ -2804,8 +2296,7 @@ public class SkyBridgeDaemon implements Runnable {
 
     private static java.util.List<com.extbridge.daemon.model.TaskFacts.Row> listLegacyTasks() {
         com.extbridge.daemon.service.TaskListService tasks=com.extbridge.daemon.app.TaskListGraph.create(sAtm);
-        Map<String,Integer> modes;
-        synchronized(sAppModes){modes=new LinkedHashMap<>(sAppModes);}
+        Map<String,Integer> modes=APP_COMPAT.modes();
         com.extbridge.daemon.model.SplitDesktopState split=SPLIT.state();
         java.util.List<com.extbridge.daemon.model.TaskFacts.Row> rows=tasks.list(sVdId,split.active,split.slot0,split.slot1,modes);
         return rows;
@@ -2895,12 +2386,7 @@ public class SkyBridgeDaemon implements Runnable {
         }
 
         if (safePkg != null) {
-            synchronized (sAppModes) {
-                if (Integer.valueOf(3).equals(sAppModes.get(safePkg))) {
-                    sAppModes.remove(safePkg);
-                    saveAppModesLocked();
-                }
-            }
+            APP_COMPAT.clearFreeform(safePkg);
             applyAppModeCompat(safePkg, getAppMode(safePkg), true);
         }
 
@@ -3175,7 +2661,7 @@ public class SkyBridgeDaemon implements Runnable {
             }
             public long uptime(){return SystemClock.uptimeMillis();}
             public boolean helperTopDisplay0(){return isHelperTopOnDisplay0();}
-            public boolean cursorVisible(){return sMirCursorVisible;}
+            public boolean cursorVisible(){return CURSOR_RENDERER.visible();}
             public void render(float x,float y,boolean pressing,boolean show){updateMirrorCursorSurface(x,y,pressing,show);}
             public void touch(int action,long now,long down,float x,float y,int target){INPUT_EVENTS.dispatchTouchMotionWithDownTime(action,now,down,x,y,target);}
             public void mouse(int action,long now,long down,float x,float y,int btn,int ab,float h,float v,int target)throws Exception{
@@ -3216,4 +2702,52 @@ public class SkyBridgeDaemon implements Runnable {
     private static void syncInput(){INPUT_ROUTING.sync();}
     private static void checkInput(){INPUT_ROUTING.check();}
     private static boolean hasExternalCursorDevice(){return INPUT_ROUTING.cursorPresent();}
+
+    private static final com.extbridge.daemon.repo.manager.AndroidMirrorCursorRenderer CURSOR_RENDERER=
+        com.extbridge.daemon.app.MirrorCursorGraph.renderer(OUTPUT_RESOURCES,()->sHandler,()->sShuttingDown,
+            POINTER::gestureActive,()->sMirrorMode,()->sPhysW,()->sPhysH,POINTER::position);
+    private static final com.extbridge.daemon.repo.manager.AndroidMirrorCursorPoller CURSOR_POLLER=
+        com.extbridge.daemon.app.MirrorCursorGraph.poller(()->sHandler,()->sMGetCursorPos,()->sIIm,
+        new com.extbridge.daemon.repo.MirrorCursorPollCallbacks(){
+            public boolean shuttingDown(){return sShuttingDown;}
+            public boolean mirrorMode(){return sMirrorMode==1;}
+            public boolean hasCursorSurface(){return OUTPUT_RESOURCES.getMirCursorSc()!=null;}
+            public boolean captured(){return POINTER.captured();}
+            public boolean physicalCursorPresent(){return hasExternalCursorDevice();}
+            public com.extbridge.daemon.model.MirrorPollFacts geometry(){
+                MirrorGeometry g=sMirGeom;return new com.extbridge.daemon.model.MirrorPollFacts(g.d0W,g.d0H,g.mirX,g.mirY,g.mirW,g.mirH);
+            }
+            public void resetSample(){POINTER.resetPoll();}
+            public boolean sample(float x,float y,long now,com.extbridge.daemon.model.MirrorPollFacts g){
+                return POINTER.pollSample(x,y,now,new com.extbridge.daemon.model.PointerGeometry(g.d0W,g.d0H,g.mirX,g.mirY,g.mirW,g.mirH));
+            }
+            public void checkDisplay0Size(){Point pt=readDisplay0RealSize();if(pt.x>0&&pt.y>0&&(pt.x!=sD0W||pt.y!=sD0H))updateMirrorGeometry(true);}
+        });
+    private static void initMirrorCursorOverlay(Class<?> scCls,Class<?> bCls){CURSOR_RENDERER.init(scCls,bCls,POINTER.x(),POINTER.y());}
+    private static void updateMirrorCursorSurface(float x,float y,boolean pressing,boolean show){CURSOR_RENDERER.render(x,y,pressing,show);}
+    private static void startMirrorCursorPoller(){stopMirrorCursorPoller();CURSOR_POLLER.start();}
+    private static void stopMirrorCursorPoller(){CURSOR_POLLER.stop();CURSOR_RENDERER.cancelHide();boolean was=POINTER.stopCapture();
+        if(was)notifyMirrorEdgeCapture(false,POINTER.x(),POINTER.y());CURSOR_RENDERER.clearVisibility();}
+
+    private static final com.extbridge.daemon.repo.manager.AndroidDisplayWindowPolicy WINDOW_POLICY=
+        new com.extbridge.daemon.repo.manager.AndroidDisplayWindowPolicy(()->sCtx,()->sWm,SkyBridgeDaemon::runCmdOut);
+    private static void restoreGlobalFullscreenPrefs(){WINDOW_POLICY.restoreGlobalFullscreenPrefs();}
+    private static void applyDisplayFullscreenPolicy(int id,boolean enable){WINDOW_POLICY.applyDisplayFullscreenPolicy(id,enable);}
+    private static void applyDisplayLocalImePolicy(int id){WINDOW_POLICY.applyDisplayLocalImePolicy(id);}
+    private static final com.extbridge.daemon.repo.manager.AndroidAppCompatLaunchRepository APP_RELAUNCH=
+        new com.extbridge.daemon.repo.manager.AndroidAppCompatLaunchRepository(()->sCtx,()->sAtm,()->sMStartActivity,SkyBridgeDaemon::makeExtLaunchOptionsForMode);
+    private static final com.extbridge.daemon.service.AppCompatService APP_COMPAT=
+        com.extbridge.daemon.app.AppCompatGraph.create(new com.extbridge.daemon.repo.AppCompatRepository(){
+            public com.extbridge.daemon.model.AppRuleSnapshot load(){SettingsDomain.Rules rules=SETTINGS.loadRules();return new com.extbridge.daemon.model.AppRuleSnapshot(rules.entries,rules.rewrite);}
+            public void save(Map<String,Integer> rules){SETTINGS.saveRules(rules);}
+            public String shell(String... args){return runCmdOut(args);}
+            public LaunchTarget prepare(String pkg){return APP_RELAUNCH.prepare(pkg);}
+            public int desktopId(){return sVdId;}public int mirrorMode(){return sMirrorMode;}
+            public void notifyHelper(){notifyHelperSync();}
+        });
+    private static void loadAppModes(){APP_COMPAT.load();}
+    private static int getAppMode(String pkg){return APP_COMPAT.mode(pkg);}
+    private static boolean shouldCompatOverridePkg(String pkg){return com.extbridge.daemon.service.AppCompatService.allowedPackage(pkg);}
+    private static void applyAppModeCompat(String pkg,int mode,boolean force){APP_COMPAT.apply(pkg,mode,force);}
+    private static void resetAppFullscreenCompatAll(){APP_COMPAT.restoreOwned();}
 }
