@@ -47,5 +47,13 @@ public final class LegacyClientService<B,C,I,R> {
     public boolean ensureAppWidgetPermission(){return domain.ensureAppWidgetPermission();}
     public void sendSideTouch(int action,float sx,float sy){domain.sendSideTouch(action,sx,sy);}
     public int[] sendCapturedMirrorMouse(int action,float a1,float a2,float a3){return domain.sendCapturedMirrorMouse(action,a1,a2,a3);}
+    public LegacySplitRecord splitActionDetailed(int action,int arg,String pkg,String cls){return splitActionDetailed(action,arg,pkg,cls,new LegacySplitRecord());}
+    public LegacySnapshotRecord<I,R> captureTaskSnapshot(int tid,String pkg,boolean live){return captureTaskSnapshot(tid,pkg,live,LegacySnapshotRecord<I,R>::new);}
+    public boolean splitAction(int action,int arg,String pkg,String cls){return splitActionDetailed(action,arg,pkg,cls).ok;}
+    public boolean setSplitRatio(int v){return splitAction(4,Math.max(25,Math.min(75,v)),null,null);}
+    public boolean swapSplitSlots(){return splitAction(5,0,null,null);}
+    public boolean exitSplitMode(){return splitAction(6,0,null,null);}
+    public int cycleRotation(){return setRotation(-1);}
+    public int toggleFullscreenPolicy(){return setFullscreenPolicy(-1);}
     public int[] notifyMirrorEdgeHover(float px,float py){return domain.notifyMirrorEdgeHover(px,py);}
 }

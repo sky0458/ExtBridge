@@ -1,0 +1,4151 @@
+package com.extbridge.helper.sky0458.controller;
+import com.extbridge.helper.sky0458.R;
+
+
+import com.extbridge.helper.sky0458.controller.components.DisplayUiText;
+
+import com.extbridge.helper.sky0458.controller.ui.*;
+import com.extbridge.helper.sky0458.protocol.ManifestComponents;
+import com.extbridge.helper.sky0458.protocol.LegacyUiModes;
+import com.extbridge.helper.sky0458.model.*;
+
+import com.extbridge.helper.sky0458.controller.components.StageTransitionView;
+
+import com.extbridge.helper.sky0458.controller.components.HyperUi;
+
+import com.extbridge.helper.sky0458.controller.components.*;
+
+import android.animation.ValueAnimator;
+import android.app.ActivityManager;
+import android.app.ActivityOptions;
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
+import android.app.Service;
+import android.appwidget.AppWidgetHost;
+import android.appwidget.AppWidgetHostView;
+import android.appwidget.AppWidgetManager;
+import android.appwidget.AppWidgetProviderInfo;
+import android.bluetooth.BluetoothAdapter;
+import android.content.BroadcastReceiver;
+import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
+import android.content.SharedPreferences;
+import android.content.pm.ApplicationInfo;
+import android.content.pm.PackageManager;
+import android.content.pm.ServiceInfo;
+import android.graphics.Canvas;
+import android.graphics.Bitmap;
+import android.graphics.Color;
+import android.graphics.Paint;
+import android.graphics.Path;
+import android.graphics.PixelFormat;
+import android.graphics.PorterDuff;
+import android.graphics.PorterDuffColorFilter;
+import android.graphics.Rect;
+import android.graphics.RectF;
+import android.graphics.drawable.Drawable;
+import android.graphics.drawable.GradientDrawable;
+import android.hardware.display.DisplayManager;
+import android.media.AudioManager;
+import android.net.TrafficStats;
+import android.net.wifi.WifiManager;
+import android.os.BatteryManager;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.Environment;
+import android.os.Handler;
+import android.os.IBinder;
+import android.os.Looper;
+import android.os.StatFs;
+import android.os.SystemClock;
+import android.provider.Settings;
+import android.text.TextUtils;
+import android.util.LruCache;
+import android.util.TypedValue;
+import android.view.Display;
+import android.view.Gravity;
+import android.view.InputDevice;
+import android.view.KeyEvent;
+import android.view.MotionEvent;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.ViewParent;
+import android.view.WindowInsets;
+import android.view.WindowManager;
+import android.view.animation.AccelerateInterpolator;
+import android.view.animation.DecelerateInterpolator;
+import android.view.animation.OvershootInterpolator;
+import android.view.animation.PathInterpolator;
+import android.widget.FrameLayout;
+import android.widget.ImageView;
+import android.widget.LinearLayout;
+import android.widget.ProgressBar;
+import android.widget.ScrollView;
+import android.widget.SeekBar;
+import android.widget.TextClock;
+import android.widget.TextView;
+import android.widget.Toast;
+
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+import java.util.Locale;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
+
+public class BridgeOverlayEntry extends Service {
+    private static OverlayUiDependencies deps;
+    public static void install(OverlayUiDependencies value){deps=java.util.Objects.requireNonNull(value);}
+
+    public static final String ACTION_EXIT_ALL = "com.extbridge.helper.sky0458.EXIT_ALL";
+    private static final String CH_ID = "extbridge_ctrl_v3";
+    private static final int NOTIF_ID = com.extbridge.helper.sky0458.protocol.ManifestComponents.CONTROL_NOTIFICATION_ID;
+    private static volatile BridgeOverlayEntry sInstance;
+
+
+    public static boolean isRunning() {
+        return sInstance != null;
+    }
+
+    public static boolean isBlackoutActive() { return deps.runtime.blackoutActive(); }
+
+    public static void toggleBlackoutFromUi(Context ctx) { deps.runtime.toggleBlackout(ctx); }
+
+    public static void performAssignSplitFromUi(int slot, int taskId, String pkg, String cls) { deps.runtime.assignSplit(slot,taskId,pkg,cls); }
+
+    private final com.extbridge.helper.sky0458.service.RightClickService rightClick=new com.extbridge.helper.sky0458.service.RightClickService();
+    private Handler mHandler;
+    private final ExecutorService mBg = Executors.newSingleThreadExecutor();
+    private final ExecutorService mInputBg = Executors.newSingleThreadExecutor();
+    private volatile boolean mDestroyed = false;
+    private final AtomicLong mPollSeq = new AtomicLong(0);
+    private final com.extbridge.helper.sky0458.service.LegacyPollService<LegacyStatusRecord,LegacyTaskRecord,LegacySystemRecord,LegacyTelemetryRecord> legacyPoll =
+            deps.poll.get();
+    private String mLastNotifSig = "";
+    private NotificationManager mNm;
+    private DisplayManager mDm;
+    private com.extbridge.helper.sky0458.service.LocalAudioService localAudio;
+
+    private int mAttachedVdId = -1;
+    private int mOverlayW = 0;
+    private int mOverlayH = 0;
+    private int mOverlayDpi = 0;
+    private Context mExtCtx;
+    private WindowManager mExtWm;
+    private boolean mUsingA11yOverlay = false;
+    private boolean mInLauncherHost = false;
+    private boolean mLastObservedA11y = false;
+    private int mWinType = WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY;
+
+    // Dock window (macOS style centered frosted glass)
+    private static final String PREF_NAME = "ext_prefs";
+    private static final String PREF_DOCK_AUTO_HIDE = "dock_auto_hide";
+    private static final long DOCK_AUTO_HIDE_DELAY_MS = 2600L;
+
+    private LinearLayout mDockRoot;
+    private WindowManager.LayoutParams mDockLp;
+    private boolean mDockHidden = false;
+    private boolean mDockAutoHide = true;
+    private boolean mAutoHideScheduled = false;
+    private boolean mIsOnLauncherHome = true;
+    private boolean mDockHovered = false;
+    private boolean mExtImeVisible = false;
+    private FrameLayout mDockEdgeTrigger;
+    private View mDockEdgePill;
+    private WindowManager.LayoutParams mDockEdgeLp;
+    private TextView mBtnDockSplit;
+    private TextView mBtnToggle;
+    private LinearLayout mTaskStrip;
+    private View mTaskDivider;
+    private LinearLayout mTrayBtn;
+    private MiniIconView mTrayWifiIcon;
+    private MiniIconView mTrayVolIcon;
+    private MiniBatteryView mTrayBattView;
+    private TextView mTrayBattPct;
+
+    // Split-screen floating divider & popover menu
+    private StageTransitionView mStageAnimView;
+    private WindowManager.LayoutParams mStageAnimLp;
+    private boolean mForceWindowOverlaysDuringAnim = false;
+    private FrameLayout mSplitDividerRoot;
+    private TextView mSplitDividerPill;
+    private WindowManager.LayoutParams mSplitDividerLp;
+    private boolean mSplitDividerPortrait = false;
+    private boolean mSplitDragging = false;
+    private LinearLayout mSplitMenuRoot;
+    private WindowManager.LayoutParams mSplitMenuLp;
+    private boolean mSplitMenuOpen = false;
+    private TextView mSplitSwapBtn;
+    private final TextView[] mSplitRatioBtns = new TextView[5];
+    private static final int[] SPLIT_PRESET_PCTS = {30, 40, 50, 60, 70};
+
+    // Dock app context bubble (Android long-press / right-click shortcut popup)
+    private LinearLayout mTaskBubbleRoot;
+    private LinearLayout mTaskBubbleCard;
+    private View mBubbleTriangle;
+    private WindowManager.LayoutParams mTaskBubbleLp;
+    private boolean mTaskBubbleOpen = false;
+    private long mLastBubbleOpenMs = 0L;
+    private ImageView mBubbleIcon;
+    private TextView mBubbleTitle;
+    private TextView mBubbleModeTag;
+    private TextView mBubbleFreeformBtn;
+    private TextView mBubbleSplit0Btn;
+    private TextView mBubbleSplit1Btn;
+    private TextView mBubbleCloseBtn;
+    private LegacyTaskRecord mBubbleTask;
+    private String mBubbleLabel = "";
+    private int mBubbleAnchorCenterX = 0;
+
+    // Win11 Quick Settings Flyout window (no brightness slider)
+    private FrameLayout mPanelRoot;
+    private LinearLayout mPanelCard;
+    private WindowManager.LayoutParams mPanelLp;
+    private boolean mPanelOpen = false;
+    private boolean mTrayPressed = false;
+    private final Runnable mAutoHideDockTask = () -> {
+        mAutoHideScheduled = false;
+        if ((mDockAutoHide || mExtImeVisible) && !mIsOnLauncherHome && !mPanelOpen && !mSplitMenuOpen && !mDockHovered && !mTrayPressed) {
+            applyDockHiddenAnimated(true);
+        }
+    };
+    private long mLastTrayUpMs = 0L;
+    private long mLastTrayToggleMs = 0L;
+    private final Runnable mOutsideDismissTask = () -> {
+        long now = SystemClock.uptimeMillis();
+        if (mPanelOpen && !mTrayPressed
+                && (now - mLastTrayUpMs) > 220L
+                && (now - mLastTrayToggleMs) > 220L) {
+            setPanelOpen(false);
+        }
+    };
+    private QuickTile mTileWifi;
+    private QuickTile mTileBt;
+    private QuickTile mTileInput;
+    private QuickTile mTileAirplane;
+    private QuickTile mTileTouchpad;
+    private QuickTile mTilePowerSave;
+    private MiniIconView mVolSpeakerIcon;
+    private SeekBar mVolSeekBar;
+    private boolean mSeekingVol = false;
+    private MiniBatteryView mPanelBattView;
+    private TextView mPanelBattText;
+    private TextView mBtnPanelFullscreen;
+    private TextView mBtnPanelDex;
+    private TextView mBtnPanelMirror;
+    private TextView mBtnPanelRotate;
+    private TextView mBtnPanelSplit;
+    private TextView mBtnPanelHideDock;
+    private TextView mBtnPanelBlackout;
+    private volatile boolean mBlackoutActive = false;
+
+    // Software mouse cursor window (always topmost)
+    private CursorView mCursorView;
+    private WindowManager.LayoutParams mCursorLp;
+    private boolean mCursorVisible = false;
+
+    private String mLastTaskSig = "";
+    private volatile LegacyStatusRecord mLastStatus = new LegacyStatusRecord();
+    private volatile LegacySystemRecord mLastSys = new LegacySystemRecord();
+    private volatile LegacyTelemetryRecord mLastMirTel = new LegacyTelemetryRecord();
+    private int mBattPct = 100;
+    private boolean mBattCharging = false;
+
+    // Mirror-mode Left & Right Telemetry + AppWidget Sidebars
+    public static final int MIRROR_WIDGET_HOST_ID = com.extbridge.helper.sky0458.model.MirrorOptions.WIDGET_HOST_ID;
+    private static final String PREF_MIRROR_WIDGET_LEFT = "mirror_widget_left_id";
+    private static final String PREF_MIRROR_WIDGET_RIGHT = "mirror_widget_right_id";
+    private static final String PREF_MIRROR_PRESETS = "mirror_preset_slots";
+    private static final String PREF_MIRROR_MEMO = "mirror_memo_text";
+    private static final String PREF_MIRROR_THEME = "mirror_theme_id";
+    private static final String PREF_MIRROR_CUSTOM_BG = "mirror_custom_bg";
+    private static final String PREF_MIRROR_CURSOR_SPEED = "mirror_cursor_speed_idx";
+    private static final String PREF_MIRROR_WIDGET_RATIO_L = "mirror_widget_ratio_l";
+    private static final String PREF_MIRROR_WIDGET_RATIO_R = "mirror_widget_ratio_r";
+    private final com.extbridge.helper.sky0458.controller.components.MirrorWidgetHostOwner widgetHost=new com.extbridge.helper.sky0458.controller.components.MirrorWidgetHostOwner(this);
+    private int mSideAttachedVdId = -1;
+    private volatile int mSidePhysW = 0;
+    private volatile int mSidePhysH = 0;
+    private int mSideMirX = 0;
+    private int mSideMirY = 0;
+    private int mSideMirW = 0;
+    private int mSideMirH = 0;
+    private int mSideModeAttached = -1;
+    private int mSideAttachedLeftWidgetId = -1;
+    private int mSideAttachedRightWidgetId = -1;
+    private String mSidePresetSigAttached = "";
+    private String mSideMemoAttached = "";
+    private String mSideThemeSigAttached = "";
+    private String mSideWidgetRatioSigAttached = "";
+    private DisplayUiText.MirrorTheme mSideTheme = DisplayUiText.resolveMirrorTheme("night", 0xFF0F172A);
+    private Context mSideCtx;
+    private WindowManager mSideWm;
+    private LinearLayout mMirLeftRoot;
+    private LinearLayout mMirRightRoot;
+    private int mSideLeftX = 0, mSideLeftY = 0, mSideLeftW = 0, mSideLeftH = 0;
+    private int mSideRightX = 0, mSideRightY = 0, mSideRightW = 0, mSideRightH = 0;
+    private FrameLayout mEdgeSensorView;
+    private FrameLayout mEdgeSensorView2;
+    private WindowManager mEdgeD0Wm;
+    private WindowManager.LayoutParams mEdgeLp;
+    private WindowManager.LayoutParams mEdgeLp2;
+    private boolean mEdgeCapturing = false;
+    private boolean mEdgePointerCaptured = false;
+    private boolean mOverlayPointerCaptureSupported = false;
+    private int mEdgeReacquireAttempts = 0;
+    private final AtomicBoolean mEdgeHoverInFlight = new AtomicBoolean(false);
+    private String mEdgeSensorKey = "";
+    private static final long[] EDGE_REACQUIRE_DELAYS_MS = {20L, 45L, 90L, 150L, 240L, 360L, 520L, 720L};
+    private final Runnable mEdgeCaptureFallbackTask = () -> {
+        if (mEdgeCapturing && !mEdgePointerCaptured && !mOverlayPointerCaptureSupported) {
+            revertEdgeOverlayToSensor();
+            deps.side.launch(BridgeOverlayEntry.this);
+        }
+    };
+    private final Runnable mEdgeReacquireTask = new Runnable() {
+        @Override
+        public void run() {
+            if (mDestroyed || !mEdgeCapturing || mEdgeSensorView == null || mEdgeD0Wm == null || mEdgeLp == null) {
+                return;
+            }
+            if (Build.VERSION.SDK_INT >= 26 && mEdgeSensorView.hasPointerCapture()) {
+                mEdgePointerCaptured = true;
+                mOverlayPointerCaptureSupported = true;
+                mEdgeReacquireAttempts = 0;
+                return;
+            }
+            if (mEdgeReacquireAttempts >= EDGE_REACQUIRE_DELAYS_MS.length) {
+                exitSidePointerCapture();
+                return;
+            }
+            long nextDelay = EDGE_REACQUIRE_DELAYS_MS[mEdgeReacquireAttempts++];
+            safeInputExecute(() -> {
+                int[] res = deps.client.sendCapturedMirrorMouse(9, 0f, 0f, 0f);
+                if (res[0] == 0) {
+                    safePost(() -> revertEdgeOverlayToSensor());
+                }
+            });
+            try {
+                int activeFlags = WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
+                        | WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH
+                        | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+                        | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS;
+                if (!mEdgeSensorView.hasWindowFocus()) {
+                    // Pulse FLAG_NOT_FOCUSABLE -> focusable so WMS re-evaluates top Z-order focus
+                    // in favor of ExtMirEdgeSensor even after an Activity launch stole mFocusedApp!
+                    mEdgeLp.flags = activeFlags | WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE;
+                    mEdgeD0Wm.updateViewLayout(mEdgeSensorView, mEdgeLp);
+                }
+                mEdgeLp.flags = activeFlags;
+                mEdgeD0Wm.updateViewLayout(mEdgeSensorView, mEdgeLp);
+                mEdgeSensorView.setFocusable(true);
+                mEdgeSensorView.setFocusableInTouchMode(true);
+                mEdgeSensorView.requestFocus();
+                if (Build.VERSION.SDK_INT >= 26) {
+                    mEdgeSensorView.requestPointerCapture();
+                    if (mEdgeSensorView.hasPointerCapture()) {
+                        mEdgePointerCaptured = true;
+                        mOverlayPointerCaptureSupported = true;
+                        mEdgeReacquireAttempts = 0;
+                        return;
+                    }
+                }
+            } catch (Throwable ignored) {}
+            if (mHandler != null && mEdgeCapturing && !mEdgePointerCaptured) {
+                mHandler.removeCallbacks(this);
+                mHandler.postDelayed(this, nextDelay);
+            }
+        }
+    };
+
+    private final com.extbridge.helper.sky0458.controller.components.MirrorSidebarViews sidebar=
+        new com.extbridge.helper.sky0458.controller.components.MirrorSidebarViews(new com.extbridge.helper.sky0458.controller.components.MirrorSidebarViews.Host(){
+            public boolean destroyed(){return mDestroyed;}
+            public Handler handler(){return mHandler;}
+            public ExecutorService bg(){return mBg;}
+            public DisplayUiText.MirrorTheme theme(){return mSideTheme;}
+            public LegacyStatusRecord status(){return mLastStatus;}
+            public LegacySystemRecord sys(){return mLastSys;}
+            public LegacyTelemetryRecord telemetry(){return mLastMirTel;}
+            public LocalMetricsSnapshot metrics(){return mLocalMetrics;}
+            public int battPct(){return mBattPct;}
+            public boolean battCharging(){return mBattCharging;}
+            public com.extbridge.helper.sky0458.service.LocalAudioService audio(){return localAudio;}
+            public com.extbridge.helper.sky0458.controller.components.MirrorWidgetHostOwner widgets(){return widgetHost;}
+            public String memo(){return getMirrorMemoText(BridgeOverlayEntry.this);}
+            public int widgetRatio(int slot){return getMirrorWidgetRatio(BridgeOverlayEntry.this,slot);}
+            public String packageLabel(String pkg){return packagePresentation.resolvePkgLabel(pkg);}
+            public void cacheSys(LegacySystemRecord sys){mLastSys=sys;}
+            public void poll(){pollRemoteStateAsync();}
+            public void setMirrorMode(int mode){deps.client.setMirrorMode(mode);}
+            public void setMirrorSideMode(int mode){deps.client.setMirrorSideMode(mode);}
+            public void toggleInput(){deps.client.toggleInput();}
+            public LegacySystemRecord toggleDimAndRead(){deps.client.execSysAction(LegacyUiModes.SYS_SCREEN_DIM,-1,null);return deps.client.getSysStatus(new LegacySystemRecord());}
+        });
+
+    private final com.extbridge.helper.sky0458.controller.components.DesktopTransitionViews transitions=
+        new com.extbridge.helper.sky0458.controller.components.DesktopTransitionViews(new com.extbridge.helper.sky0458.controller.components.DesktopTransitionViews.Host(){
+            public Context context(){return BridgeOverlayEntry.this;}
+            public Context externalContext(){return mExtCtx;}
+            public PackageManager packageManager(){return getPackageManager();}
+            public Handler handler(){return mHandler;}
+            public StageTransitionView stage(){return mStageAnimView;}
+            public FrameLayout dividerRoot(){return mSplitDividerRoot;}
+            public TextView dividerPill(){return mSplitDividerPill;}
+            public int overlayW(){return mOverlayW;}public int overlayH(){return mOverlayH;}
+            public LegacyStatusRecord status(){return mLastStatus;}
+            public boolean launcherHome(){return mIsOnLauncherHome;}
+            public void forceWindowStage(boolean force){mForceWindowOverlaysDuringAnim=force;syncOverlayHostSurface(false);bringCursorToFront();}
+            public void poll(){pollRemoteStateAsync();}
+            public void safeBg(Runnable r){safeBgExecute(r);}
+            public void safePost(Runnable r){BridgeOverlayEntry.this.safePost(r);}
+            public void positionDivider(float ratio,boolean dragging){positionSplitDividerAt(ratio,dragging);}
+            public Rect fullStageRect(){return getFullStageRect();}
+            public Rect splitRect(int slot,float ratio){return computeLocalSplitRect(slot,ratio);}
+            public View dockSlot(String pkg){return findDockSlotByPkg(pkg);}
+            public RectF dockIcon(View preferred,String pkg){return resolveDockIconRectOnScreen(preferred,pkg);}
+            public void bounce(String pkg,View fallback,boolean downward){bounceDockSlot(pkg,fallback,downward);}
+            public Drawable cloneDrawable(Drawable d){return BridgeOverlayEntry.this.cloneDrawable(d);}
+            public Drawable icon(PackageManager pm,String pkg){return getCachedIcon(pm,pkg);}
+            public String label(PackageManager pm,String pkg){return getCachedLabel(pm,pkg);}
+            public LegacySnapshotRecord<Bitmap,Rect> snapshot(int tid,String pkg,boolean live){return deps.client.captureTaskSnapshot(tid,pkg,live);}
+            public boolean minimize(int tid,String pkg){return deps.client.minimizeToExtHome(tid,pkg);}
+            public void relaunch(){deps.client.relaunchLauncher();}
+            public boolean exitSplit(){return deps.client.exitSplitMode();}
+            public List<LegacyTaskRecord> tasks(){return deps.client.getTasks(LegacyTaskRecord::new);}
+            public boolean switchTask(int tid,String pkg){return deps.client.switchToTask(tid,pkg);}
+            public LegacySplitRecord split(int a,int arg,String pkg,String cls){return deps.client.splitActionDetailed(a,arg,pkg,cls);}
+            public boolean ratio(int v){return deps.client.setSplitRatio(v);}
+            public boolean swap(){return deps.client.swapSplitSlots();}
+        });
+
+    private final DisplayManager.DisplayListener mDisplayListener = new DisplayManager.DisplayListener() {
+        @Override
+        public void onDisplayAdded(int displayId) {
+            safePost(BridgeOverlayEntry.this::pollRemoteStateAsync);
+        }
+
+        @Override
+        public void onDisplayRemoved(int displayId) {
+            safePost(() -> {
+                LegacyStatusRecord st = mLastStatus;
+                boolean singleLeft = (mDm != null && mDm.getDisplays().length <= 1);
+                if (displayId == mAttachedVdId
+                        || (st != null && (displayId == st.extId || displayId == st.vdId))
+                        || singleLeft) {
+                    if (mBlackoutActive) {
+                        setDexBlackout(false);
+                    }
+                    if (displayId == mAttachedVdId || singleLeft) {
+                        detachExtOverlays(false);
+                    }
+                }
+                if (displayId == mSideAttachedVdId || singleLeft) {
+                    detachMirrorSidebars();
+                }
+                pollRemoteStateAsync();
+            });
+        }
+
+        @Override
+        public void onDisplayChanged(int displayId) { safePost(BridgeOverlayEntry.this::pollRemoteStateAsync); }
+    };
+
+    private final BroadcastReceiver mSysRx = new BroadcastReceiver() {
+        @Override
+        public void onReceive(Context context, Intent intent) {
+            if (intent == null) return;
+            String act = intent.getAction();
+            if (Intent.ACTION_SCREEN_OFF.equals(act) || Intent.ACTION_USER_PRESENT.equals(act)) {
+                safePost(() -> {
+                    if (mBlackoutActive) {
+                        setDexBlackout(false);
+                    }
+                });
+                return;
+            }
+            if (Intent.ACTION_BATTERY_CHANGED.equals(act)) {
+                readBatteryIntent(intent);
+            }
+            if (mHandler != null) {
+                mHandler.post(() -> {
+                    refreshLocalHardwareViews();
+                    if (!Intent.ACTION_BATTERY_CHANGED.equals(act)) {
+                        pollRemoteStateAsync();
+                    }
+                });
+            }
+        }
+    };
+
+    private void safeBgExecute(Runnable r) {
+        if (mDestroyed || r == null || mBg.isShutdown()) return;
+        try {
+            mBg.execute(() -> {
+                if (!mDestroyed) r.run();
+            });
+        } catch (RejectedExecutionException ignored) {}
+    }
+
+    private void safeInputExecute(Runnable r) {
+        if (mDestroyed || r == null || mInputBg.isShutdown()) return;
+        try {
+            mInputBg.execute(() -> {
+                if (!mDestroyed) r.run();
+            });
+        } catch (RejectedExecutionException ignored) {}
+    }
+
+    private void safePost(Runnable r) {
+        if (mDestroyed || mHandler == null || r == null) return;
+        mHandler.post(() -> {
+            if (!mDestroyed) r.run();
+        });
+    }
+
+    private final Runnable mHideCursorTask = () -> setCursorVisible(false);
+    private final Runnable mPollTask = new Runnable() {
+        @Override
+        public void run() {
+            if (mDestroyed || mHandler == null) return;
+            pollRemoteStateAsync();
+            LegacyStatusRecord st = mLastStatus;
+            long delay = (st != null && st.connected && (st.vdId > 0 || st.mirrorMode == 1)) ? 2200L : 6000L;
+            mHandler.postDelayed(this, delay);
+        }
+    };
+
+    public static boolean isDockAutoHideEnabled(Context ctx) { return deps.dock.enabled(ctx); }
+
+    public static void setDockAutoHideEnabled(Context ctx, boolean enabled) { deps.dock.set(ctx,enabled); }
+
+    public static void ensureStarted(Context ctx) { deps.runtime.ensureStarted(ctx); }
+
+    public static void refreshFromReceiver(Context ctx) { deps.runtime.refresh(ctx); }
+
+    public static void stopAllAndExit(Context ctx) { deps.exit.exit(ctx); }
+
+    public static void moveCursor(float x, float y, boolean pressing) { deps.runtime.moveCursor(x,y,pressing); }
+
+    private void enterForegroundNow(LegacyStatusRecord st) {
+        try {
+            Notification n = buildNotification(st != null ? st : new LegacyStatusRecord());
+            if (Build.VERSION.SDK_INT >= 34) {
+                startForeground(NOTIF_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
+            } else {
+                startForeground(NOTIF_ID, n);
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    @Override
+    public void onCreate() {
+        super.onCreate();
+        sInstance = this;
+        deps.runtime.publish(this,new com.extbridge.helper.sky0458.model.BridgeRuntimeHooks(){
+            public boolean destroyed(){return mDestroyed;}
+            public boolean deleteHostedWidget(int id){
+                return widgetHost.deleteExisting(id);
+            }
+            public void dockHidden(boolean hidden){
+                if(Looper.myLooper()==Looper.getMainLooper())applyDockHidden(hidden);
+                else if(mHandler!=null)mHandler.post(()->applyDockHidden(hidden));
+            }
+            public void overlayHostChanged(){
+                if(Looper.myLooper()==Looper.getMainLooper())syncOverlayHostSurface(false);
+                else if(mHandler!=null)mHandler.post(()->syncOverlayHostSurface(false));
+            }
+            public void hostTouch(float x,float y){handleHostTouch(x,y);}
+            public boolean assignSplit(int slot,int tid,String pkg,String cls){
+                if(mHandler==null||mStageAnimView==null)return false;
+                int action=slot==0?LegacyUiModes.SPLIT_ASSIGN_LEFT_TOP:LegacyUiModes.SPLIT_ASSIGN_RIGHT_BOTTOM;
+                mHandler.post(()->transitions.performEnterOrAssignSplitAnimated(action,slot,tid,pkg,cls));
+                return true;
+            }
+
+            public void moveCursor(float x,float y,boolean pressing){
+                if(Looper.myLooper()==mHandler.getLooper())updateCursorOnExt(x,y,pressing);
+                else mHandler.post(()->updateCursorOnExt(x,y,pressing));
+            }
+            public int rightClickTarget(int x,int y){return classifyRightClickTarget(x,y);}
+            public boolean blackoutActive(){return mBlackoutActive;}
+            public boolean toggleBlackout(){
+                if(mHandler==null)return false;
+                mHandler.post(()->{
+                    LegacyStatusRecord st=mLastStatus;
+                    if(st!=null&&st.connected&&st.mirrorMode==LegacyUiModes.MIRROR_MODE_MIRROR){
+                        if(mBlackoutActive)setDexBlackout(false);
+                        execSysAndRefresh(LegacyUiModes.SYS_SCREEN_DIM,-1,null);
+                    }else toggleDexBlackout();
+                });
+                return true;
+            }
+
+            public boolean prepareExit(){
+                if(mHandler==null)return false;
+                mHandler.removeCallbacksAndMessages(null);
+                mHandler.post(()->{
+                    try{detachExtOverlays(false);}catch(Throwable ignored){}
+                    try{detachMirrorSidebars();}catch(Throwable ignored){}
+                    try{if(mNm!=null)mNm.cancel(NOTIF_ID);}catch(Throwable ignored){}
+                    try{if(Build.VERSION.SDK_INT>=24)stopForeground(STOP_FOREGROUND_REMOVE);else stopForeground(true);}catch(Throwable ignored){}
+                });
+                return true;
+            }
+            public void stopSelf(){BridgeOverlayEntry.this.stopSelf();}
+            public boolean dockAutoHide(){return mDockAutoHide;}
+            public void setDockAutoHide(boolean enabled){
+                Runnable r=()->{
+                    mDockAutoHide=enabled;
+                    updateDockAutoHideUi();
+                    if(!enabled){mHandler.removeCallbacks(mAutoHideDockTask);applyDockHiddenAnimated(false);}
+                    else evaluateDockAutoHide(false);
+                };
+                if(Looper.myLooper()==Looper.getMainLooper())r.run();
+                else if(mHandler!=null)mHandler.post(r);
+            }
+            public com.extbridge.helper.sky0458.model.CapturedMotionSettings captureSettings(){
+                return new com.extbridge.helper.sky0458.model.CapturedMotionSettings(getMirrorCursorSpeedMult(BridgeOverlayEntry.this),mSidePhysW,mSidePhysH);
+            }
+            public void noteCapturedPointer(){
+                if(Build.VERSION.SDK_INT>=26&&mEdgeSensorView!=null&&mEdgeSensorView.hasPointerCapture())mEdgePointerCaptured=true;
+            }
+            public void refresh(){if(mHandler!=null)mHandler.post(BridgeOverlayEntry.this::pollRemoteStateAsync);}
+            public void edgeCapture(boolean enter){
+                if(mHandler!=null)mHandler.post(()->{if(enter)enterSidePointerCapture();else exitSidePointerCapture();});
+            }
+        });
+        deps.wing.publish(new com.extbridge.helper.sky0458.model.MirrorWingSource<Canvas>(){
+            public com.extbridge.helper.sky0458.model.MirrorWingState state(){
+                return new com.extbridge.helper.sky0458.model.MirrorWingState(
+                    new com.extbridge.helper.sky0458.model.MirrorWingState.Wing(mMirLeftRoot!=null,mSideLeftX,mSideLeftY,mSideLeftW,mSideLeftH),
+                    new com.extbridge.helper.sky0458.model.MirrorWingState.Wing(mMirRightRoot!=null,mSideRightX,mSideRightY,mSideRightW,mSideRightH),
+                    mSidePhysW,mSidePhysH,mSideAttachedVdId,mSideModeAttached);
+            }
+            public boolean draw(Canvas canvas,boolean right,int ww,int wh,int dw,int dh){
+                return com.extbridge.helper.sky0458.controller.components.MirrorWingRenderer.draw(canvas,right?mMirRightRoot:mMirLeftRoot,ww,wh,dw,dh);
+            }
+        });
+        mDockAutoHide = mirrorPrefs(this).dock();
+        mHandler = new Handler(Looper.getMainLooper());
+        mNm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+        mDm = (DisplayManager) getSystemService(DISPLAY_SERVICE);
+        localAudio=deps.audio.apply(this);
+
+        createNotificationChannel();
+        enterForegroundNow(mLastStatus);
+
+        if (mDm != null) {
+            try { mDm.registerDisplayListener(mDisplayListener, mHandler); } catch (Throwable ignored) {}
+        }
+
+        IntentFilter flt = new IntentFilter();
+        flt.addAction(Intent.ACTION_BATTERY_CHANGED);
+        flt.addAction(Intent.ACTION_SCREEN_OFF);
+        flt.addAction(Intent.ACTION_USER_PRESENT);
+        flt.addAction("android.media.VOLUME_CHANGED_ACTION");
+        flt.addAction(WifiManager.WIFI_STATE_CHANGED_ACTION);
+        flt.addAction(BluetoothAdapter.ACTION_STATE_CHANGED);
+        Intent sticky = (Build.VERSION.SDK_INT >= 33)
+                ? registerReceiver(mSysRx, flt, RECEIVER_NOT_EXPORTED)
+                : registerReceiver(mSysRx, flt);
+        if (sticky != null) readBatteryIntent(sticky);
+
+        deps.nav.observe(() -> safePost(() -> {
+            detachExtOverlays(false);
+            pollRemoteStateAsync();
+        }));
+
+        mHandler.post(mPollTask);
+    }
+
+    @Override
+    public int onStartCommand(Intent intent, int flags, int startId) {
+        // Always satisfy startForegroundService() contract on EVERY onStartCommand invocation.
+        // Note: Binder handle is ONLY accepted via UID-authenticated BridgeProvider.call("setBinder"),
+        // never from unauthenticated exported startService(Intent) extras.
+        enterForegroundNow(mLastStatus);
+        if (deps.runtime.stopping()) {
+            stopAllAndExit(this);
+            return START_NOT_STICKY;
+        }
+        final Context appCtx = getApplicationContext();
+        safeBgExecute(() -> {
+            if (deps.client.getService() == null) {
+                deps.client.requestBinder(appCtx);
+            }
+        });
+        pollRemoteStateAsync();
+        return START_NOT_STICKY;
+    }
+
+    @Override
+    public void onDestroy() {
+        mDestroyed = true;
+        sInstance = null;
+        deps.runtime.publish(null);
+        deps.wing.publish(null);
+        deps.nav.observe(null);
+        if (mDm != null) {
+            try { mDm.unregisterDisplayListener(mDisplayListener); } catch (Throwable ignored) {}
+        }
+        try { unregisterReceiver(mSysRx); } catch (Throwable ignored) {}
+        if (mHandler != null) mHandler.removeCallbacksAndMessages(null);
+        if (mBlackoutActive) {
+            mBlackoutActive = false;
+            try {
+                new Thread(() -> deps.client.execSysAction(LegacyUiModes.SYS_SCREEN_DIM, 0, null),
+                        "ExtDimRestore").start();
+            } catch (Throwable ignored) {}
+        }
+        removeBlackoutOverlay();
+        detachExtOverlays(false);
+        detachMirrorSidebars();
+        deps.side.finishActive();
+        resetCapturedMouseMoveState();
+        mInputBg.shutdownNow();
+        mBg.shutdownNow();
+        super.onDestroy();
+    }
+
+    @Override
+    public IBinder onBind(Intent intent) {
+        return null;
+    }
+
+    private void readBatteryIntent(Intent bi) {
+        int lvl = bi.getIntExtra(BatteryManager.EXTRA_LEVEL, -1);
+        int scale = bi.getIntExtra(BatteryManager.EXTRA_SCALE, 100);
+        int status = bi.getIntExtra(BatteryManager.EXTRA_STATUS, -1);
+        if (lvl >= 0 && scale > 0) {
+            mBattPct = Math.max(0, Math.min(100, Math.round(lvl * 100f / scale)));
+        }
+        mBattCharging = (status == BatteryManager.BATTERY_STATUS_CHARGING
+                || status == BatteryManager.BATTERY_STATUS_FULL);
+    }
+
+    private void createNotificationChannel() {
+        if (Build.VERSION.SDK_INT >= 26) {
+            NotificationChannel ch = new NotificationChannel(CH_ID, "ExtBridge 外接屏控制", NotificationManager.IMPORTANCE_LOW);
+            ch.setDescription("通知栏一键切换平板/扩展屏键鼠、进入大触摸板及分辨率控制台");
+            ch.setShowBadge(false);
+            mNm.createNotificationChannel(ch);
+        }
+    }
+
+    private Notification buildNotification(LegacyStatusRecord st) {
+        ActivityOptions opts0 = ActivityOptions.makeBasic();
+        opts0.setLaunchDisplayId(0);
+        Bundle optBundle0 = opts0.toBundle();
+
+        Intent mainIntent = new Intent().setClassName(this,ManifestComponents.MAIN_ACTIVITY)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+        PendingIntent piMain = PendingIntent.getActivity(this, 1, mainIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE, optBundle0);
+
+        Intent tpIntent = new Intent().setClassName(this,ManifestComponents.TOUCHPAD)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+        PendingIntent piTp = PendingIntent.getActivity(this, 2, tpIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE, optBundle0);
+
+        Intent sideCtrlIntent = new Intent().setClassName(this,ManifestComponents.SIDE_CONTROL)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+        PendingIntent piSideCtrl = PendingIntent.getActivity(this, 7, sideCtrlIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE, optBundle0);
+
+        Intent toggleIntent = new Intent().setClassName(this,ManifestComponents.CONTROL_INTERNAL)
+                .setAction("com.extbridge.helper.sky0458.TOGGLE_INPUT");
+        PendingIntent piToggle = PendingIntent.getBroadcast(this, 3, toggleIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+
+        Intent extHomeIntent = new Intent().setClassName(this,ManifestComponents.CONTROL_INTERNAL)
+                .setAction("com.extbridge.helper.sky0458.LAUNCH_EXT_HOME");
+        PendingIntent piExtHome = PendingIntent.getBroadcast(this, 4, extHomeIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+
+        Intent mirrorIntent = new Intent().setClassName(this,ManifestComponents.CONTROL_INTERNAL)
+                .setAction("com.extbridge.helper.sky0458.TOGGLE_MIRROR")
+                .putExtra("mode", 0);
+        PendingIntent piMirror = PendingIntent.getBroadcast(this, 5, mirrorIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+
+        Intent exitIntent = new Intent().setClassName(this,ManifestComponents.CONTROL_INTERNAL)
+                .setAction(ACTION_EXIT_ALL);
+        PendingIntent piExit = PendingIntent.getBroadcast(this, 6, exitIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+
+        boolean mirrorActive = st.connected && st.mirrorMode == 1 && st.extId > 0;
+        boolean standbyOrDisconnected = !st.connected || (!mirrorActive && st.vdId <= 0);
+        String title;
+        String body;
+        String toggleLabel;
+        if (!st.connected) {
+            title = "ExtBridge 未连接后台服务";
+            body = "点击打开控制台激活，或点下方「⏻ 停止并退出」关闭常驻";
+            toggleLabel = "⇄ 切换键鼠";
+        } else if (mirrorActive) {
+            title = "ExtBridge 原生镜像模式 · 物理 Display #" + st.extId;
+            body = "外接屏正在同步手机/平板主屏 | 点击右侧「切回DeX」恢复独立大屏桌面";
+            toggleLabel = st.inputToExt == 1 ? "⇄ 切到本机" : "⇄ 切回外接";
+        } else if (st.vdId <= 0) {
+            title = "ExtBridge 待机中 · 等待 USB-C 外接屏";
+            body = "预设 " + st.virtW + "×" + st.virtH + " (" + st.virtDpi + "dpi) | 不用时可点「⏻ 停止并退出」";
+            toggleLabel = st.inputToExt == 1 ? "⇄ 切到平板" : "⇄ 切回扩展屏";
+        } else {
+            String target = st.inputToExt == 1 ? "外接扩展屏" : "平板本机";
+            String modeTag = mUsingA11yOverlay ? "无障碍B" : "兼容A";
+            title = "ExtBridge 已挂载(" + modeTag + ") · "
+                    + st.virtW + "×" + st.virtH + " @" + Math.round(st.virtFps) + "Hz";
+            body = "键鼠控制：【" + target + "】 | 点通知本体进控制台，右侧按钮一键回桌面";
+            toggleLabel = st.inputToExt == 1 ? "键鼠切回本机" : "键鼠切至扩展屏";
+        }
+
+        Notification.Builder nb = new Notification.Builder(this, CH_ID)
+                .setSmallIcon(R.drawable.ic_stat_extbridge)
+                .setContentTitle(title)
+                .setContentText(body)
+                .setOngoing(true)
+                .setOnlyAlertOnce(true)
+                .setContentIntent(piMain);
+        if (standbyOrDisconnected) {
+            nb.addAction(new Notification.Action.Builder(null, "打开控制台", piMain).build());
+            nb.addAction(new Notification.Action.Builder(null, "停止并退出", piExit).build());
+        } else {
+            String act1Label = mirrorActive ? "切回 DeX" : toggleLabel;
+            PendingIntent act1Pi = mirrorActive ? piMirror : piToggle;
+            String act3Label = mirrorActive ? "副屏直控" : "回扩展桌面";
+            PendingIntent act3Pi = mirrorActive ? piSideCtrl : piExtHome;
+            nb.addAction(new Notification.Action.Builder(null, act1Label, act1Pi).build());
+            nb.addAction(new Notification.Action.Builder(null, "大触摸板", piTp).build());
+            nb.addAction(new Notification.Action.Builder(null, act3Label, act3Pi).build());
+        }
+        return nb.build();
+    }
+
+    private void notifyIfChanged(LegacyStatusRecord st) {
+        if (mNm == null || st == null) return;
+        String sig = (st.connected ? 1 : 0) + ":" + st.mirrorMode + ":" + st.extId + ":" + st.vdId
+                + ":" + st.virtW + "x" + st.virtH + "@" + st.virtDpi + ":" + Math.round(st.virtFps)
+                + ":" + st.inputToExt + ":" + (mUsingA11yOverlay ? 1 : 0);
+        if (!sig.equals(mLastNotifSig)) {
+            mLastNotifSig = sig;
+            mNm.notify(NOTIF_ID, buildNotification(st));
+        }
+    }
+
+    private volatile com.extbridge.helper.sky0458.model.LocalMetricsSnapshot mLocalMetrics =
+            com.extbridge.helper.sky0458.service.LocalMetricsService.initial();
+    private final com.extbridge.helper.sky0458.service.LocalMetricsService localMetricsService =
+            deps.metrics.apply(this);
+    private void sampleMirrorLocalMetrics(){mLocalMetrics=localMetricsService.sample();}
+
+    private void pollRemoteStateAsync() {
+        if (mDestroyed) return;
+        final long seq = mPollSeq.incrementAndGet();
+        safeBgExecute(() -> {
+            com.extbridge.helper.sky0458.model.LegacyPollTypes.Poll<LegacyStatusRecord,LegacyTaskRecord,LegacySystemRecord,LegacyTelemetryRecord> state =
+                    legacyPoll.read(mLastSys,mLastMirTel);
+            if (state.inMirrorSide) sampleMirrorLocalMetrics();
+            safePost(() -> {
+                if (seq == mPollSeq.get()) {
+                    applyStateOnUi(state.status, state.tasks, state.system, state.telemetry);
+                }
+            });
+        });
+    }
+
+    private final com.extbridge.helper.sky0458.service.LegacyOverlayService<LegacyStatusRecord,LegacyTaskRecord,LegacySystemRecord,LegacyTelemetryRecord> legacyOverlay =
+            deps.overlay.apply(new LegacyOverlayEffects(){
+                public boolean destroyed(){return mDestroyed;}
+                public void cache(LegacyStatusRecord st,LegacySystemRecord sys,LegacyTelemetryRecord mt){
+                    mLastStatus=st;
+                    if(sys!=null&&sys.valid)mLastSys=sys;
+                    if(mt!=null&&mt.valid)mLastMirTel=mt;
+                }
+                public void notifyStatus(LegacyStatusRecord st){notifyIfChanged(st);}
+                public boolean accessibilityRunning(){return deps.nav.running();}
+                public boolean canDrawOverlays(){return Settings.canDrawOverlays(BridgeOverlayEntry.this);}
+                public boolean blackoutActive(){return mBlackoutActive;}
+                public void disableBlackout(){setDexBlackout(false);}
+                public void detachDesktop(){detachExtOverlays(false);}
+                public com.extbridge.helper.sky0458.model.MirrorSideConfig requestedMirror(LegacyStatusRecord st,boolean a11y){
+                    Context ctx=BridgeOverlayEntry.this;
+                    int lw=getMirrorWidgetId(ctx,0),rw=getMirrorWidgetId(ctx,1);
+                    String presetSig=getMirrorPresetSlotsRaw(ctx);
+                    String memoTxt=getMirrorMemoText(ctx);
+                    String themeSig=getMirrorThemeId(ctx)+":"+Integer.toHexString(getMirrorCustomBg(ctx));
+                    String ratioSig=getMirrorWidgetRatio(ctx,0)+":"+getMirrorWidgetRatio(ctx,1);
+                    return new com.extbridge.helper.sky0458.model.MirrorSideConfig(st.sideVdId,st.physW,st.physH,st.mirX,st.mirY,st.mirW,st.mirH,st.mirrorSideMode,a11y,lw,rw,presetSig,memoTxt,themeSig,ratioSig);
+                }
+                public com.extbridge.helper.sky0458.model.MirrorSideConfig attachedMirror(){
+                    if(mMirLeftRoot==null&&mMirRightRoot==null)return null;
+                    return new com.extbridge.helper.sky0458.model.MirrorSideConfig(mSideAttachedVdId,mSidePhysW,mSidePhysH,mSideMirX,mSideMirY,mSideMirW,mSideMirH,mSideModeAttached,mLastObservedA11y,mSideAttachedLeftWidgetId,mSideAttachedRightWidgetId,mSidePresetSigAttached,mSideMemoAttached,mSideThemeSigAttached,mSideWidgetRatioSigAttached);
+                }
+                public void attachMirror(LegacyStatusRecord st,com.extbridge.helper.sky0458.model.MirrorSideConfig cfg){attachMirrorSidebars(st,cfg.leftWidget,cfg.rightWidget);}
+                public void refreshMirror(LegacyStatusRecord st){sidebar.refreshMirrorSideViews(st);}
+                public void syncMirrorEdge(LegacyStatusRecord st){syncMirrorEdgeSensor(st);}
+                public void detachMirrorEdge(){detachMirrorEdgeSensor();}
+                public void detachMirror(){detachMirrorSidebars();}
+                public int attachedDesktopId(){return mAttachedVdId;}
+                public boolean observedAccessibility(){return mLastObservedA11y;}
+                public int overlayDpi(){return mOverlayDpi;}
+                public int overlayWidth(){return mOverlayW;}
+                public int overlayHeight(){return mOverlayH;}
+                public void attachDesktop(LegacyStatusRecord st){attachExtOverlays(st);}
+                public void resizeDesktop(LegacyStatusRecord st){
+                    mOverlayW = st.virtW;
+                    mOverlayH = st.virtH;
+                    mLastTaskSig = "";
+                    if (mStageAnimView != null && mStageAnimLp != null && mExtWm != null) {
+                        mStageAnimLp.width = mOverlayW;
+                        mStageAnimLp.height = mOverlayH;
+                        try { mExtWm.updateViewLayout(mStageAnimView, mStageAnimLp); } catch (Throwable ignored) {}
+                    }
+                    repositionDock();
+                    repositionPanel();
+                    repositionSplitDivider();
+                    repositionSplitMenu();
+                }
+                public boolean inLauncherHost(){return mInLauncherHost;}
+                public void setLauncherHome(boolean value){mIsOnLauncherHome=value;}
+                public void refreshDesktopControls(LegacyStatusRecord st,List<LegacyTaskRecord> tasks){
+                    updateInputToggleUi(st.inputToExt);
+                    if (tasks != null) updateTaskStrip(tasks);
+                    refreshLocalHardwareViews();
+                    refreshSysViews();
+                    if (mBtnPanelFullscreen != null) {
+                        boolean fsOn = st.fullscreenPolicy == 1;
+                        mBtnPanelFullscreen.setText(fsOn ? "桌面横屏: 开" : "桌面横屏: 关");
+                        HyperUi.styleHyperChip(mBtnPanelFullscreen, fsOn);
+                        HyperUi.setStartIcon(mBtnPanelFullscreen, HyperUi.ICON_FULLSCREEN,
+                                fsOn ? Color.WHITE : 0xFFD8DEE9, 13f, 5f);
+                    }
+                    if (mBtnPanelRotate != null) {
+                        boolean rotActive = st.virtRot != 0;
+                        mBtnPanelRotate.setText("旋转: " + DisplayUiText.rotationLabel(st.virtRot));
+                        HyperUi.styleHyperChip(mBtnPanelRotate, rotActive);
+                        HyperUi.setStartIcon(mBtnPanelRotate, HyperUi.ICON_ROTATE,
+                                rotActive ? Color.WHITE : 0xFFD8DEE9, 13f, 5f);
+                    }
+                    updatePanelModeChips(st.mirrorMode);
+                    updateDockAutoHideUi();
+                    updateBlackoutUi();
+                    updateSplitUi(st);
+                    evaluateDockAutoHide(false);
+                }
+            });
+    private void applyStateOnUi(LegacyStatusRecord st,List<LegacyTaskRecord> tasks,
+                                LegacySystemRecord sys,LegacyTelemetryRecord mt){
+        legacyOverlay.apply(st,tasks,sys,mt);
+    }
+
+    private void attachExtOverlays(LegacyStatusRecord st) {
+        detachExtOverlays(true);
+        Display target = null;
+        for (Display d : mDm.getDisplays()) {
+            if (d.getDisplayId() == st.vdId) { target = d; break; }
+        }
+        if (target == null) return;
+
+        Context a11y = deps.nav.context();
+        mLastObservedA11y = (a11y != null);
+        if (a11y != null) {
+            try {
+                attachWithContext(a11y.createDisplayContext(target),
+                        WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY, true, st);
+                mLastNotifSig = "";
+                notifyIfChanged(st);
+                return;
+            } catch (Throwable t) {
+                t.printStackTrace();
+                detachExtOverlays(true);
+                mLastObservedA11y = true;
+            }
+        }
+        if (Settings.canDrawOverlays(this)) {
+            try {
+                attachWithContext(createDisplayContext(target),
+                        WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY, false, st);
+                mLastNotifSig = "";
+                notifyIfChanged(st);
+            } catch (Throwable t) {
+                t.printStackTrace();
+                detachExtOverlays(true);
+            }
+        }
+    }
+
+    private static int computeOverlayDpi(LegacyStatusRecord st) {
+        return com.extbridge.helper.sky0458.service.LegacyOverlayService.computeOverlayDpi(st);
+    }
+
+    private void attachWithContext(Context dispCtx, int winType, boolean isA11y, LegacyStatusRecord st) {
+        int overlayDpi = computeOverlayDpi(st);
+        Context uiCtx = dispCtx;
+        try {
+            android.content.res.Configuration cfg = new android.content.res.Configuration(
+                    dispCtx.getResources().getConfiguration());
+            boolean needCfg = false;
+            if (cfg.densityDpi != overlayDpi) {
+                cfg.densityDpi = overlayDpi;
+                needCfg = true;
+            }
+            if (cfg.fontScale != 1.0f) {
+                cfg.fontScale = 1.0f;
+                needCfg = true;
+            }
+            if (needCfg) {
+                uiCtx = dispCtx.createConfigurationContext(cfg);
+            }
+        } catch (Throwable ignored) {}
+        mExtCtx = uiCtx;
+        mExtWm = (WindowManager) dispCtx.getSystemService(WINDOW_SERVICE);
+        mWinType = winType;
+        mUsingA11yOverlay = isA11y;
+        mAttachedVdId = st.vdId;
+        mOverlayW = st.virtW;
+        mOverlayH = st.virtH;
+        mOverlayDpi = overlayDpi;
+        mLastTaskSig = "";
+
+        buildStageAnimOverlay(mExtCtx, st); // Added FIRST so stage transition sits below Dock & Cursor, above Activities
+        buildSplitOverlays(mExtCtx, st);
+        buildDockEdgeTriggerOverlay(mExtCtx);
+        buildDockOverlay(mExtCtx, st);
+        buildTaskBubbleOverlay(mExtCtx);
+        buildWin11PanelOverlay(mExtCtx, st);
+        buildCursorOverlay(mExtCtx, st); // Added LAST so cursor stays above Dock & Flyout
+        syncOverlayHostSurface(true);
+    }
+
+    private void buildStageAnimOverlay(Context ctx, LegacyStatusRecord st) {
+        mStageAnimView = new StageTransitionView(ctx);
+        mStageAnimLp = new WindowManager.LayoutParams(
+                Math.max(600, st.virtW),
+                Math.max(600, st.virtH),
+                mWinType,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                        | WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+                        | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+                        | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
+                        | WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
+                PixelFormat.TRANSLUCENT);
+        mStageAnimLp.gravity = Gravity.TOP | Gravity.LEFT;
+        mStageAnimLp.x = 0;
+        mStageAnimLp.y = 0;
+        if (mExtWm != null) {
+            // Propagate BadTokenException / SecurityException so attachExtOverlays can fall back cleanly
+            mExtWm.addView(mStageAnimView, mStageAnimLp);
+        }
+    }
+
+    public static void setDockHidden(boolean hidden) { deps.runtime.dockHidden(hidden); }
+
+    public static void setLauncherOverlayHost(ViewGroup host, int displayId) { deps.launcherHost.set(host,displayId); }
+
+    public static void clearLauncherOverlayHost(ViewGroup host) { deps.launcherHost.clear(host); }
+
+    public static void dismissPanelOnHostTouch(float winX, float winY) { deps.runtime.hostTouch(winX,winY); }
+
+    private boolean shouldHostInLauncher() {
+        return !mForceWindowOverlaysDuringAnim
+                && (mStageAnimView == null || !mStageAnimView.isAnimating())
+                && !mUsingA11yOverlay
+                && mAttachedVdId > 0
+                && deps.launcherHost.state().host != null
+                && deps.launcherHost.state().displayId == mAttachedVdId
+                && (mLastStatus == null || mLastStatus.splitActive == 0);
+    }
+
+    private void removeOverlayView(View v) {
+        if (v == null) return;
+        ViewParent p = v.getParent();
+        if (p instanceof ViewGroup) {
+            ((ViewGroup) p).removeView(v);
+        } else if (p != null && mExtWm != null) {
+            try { mExtWm.removeViewImmediate(v); } catch (Throwable ignored) {}
+        }
+    }
+
+    private static void safeAddToHost(ViewGroup host, View child, ViewGroup.LayoutParams lp) {
+        if (host == null || child == null) return;
+        if (child.getParent() != null) {
+            ViewParent p = child.getParent();
+            if (p instanceof ViewGroup) ((ViewGroup) p).removeView(child);
+        }
+        if (child.getParent() == null) {
+            host.addView(child, lp);
+        }
+    }
+
+    private void syncOverlayHostSurface(boolean forceAttach) {
+        if (mDockRoot == null || mPanelRoot == null || mCursorView == null || mExtCtx == null) return;
+        boolean wantHost = shouldHostInLauncher();
+        if (!forceAttach && wantHost == mInLauncherHost) {
+            ViewParent p = mDockRoot.getParent();
+            boolean rightParent = wantHost ? (p == deps.launcherHost.state().host) : (p != null && !(p instanceof ViewGroup));
+            if (rightParent) return;
+        }
+        // Prevent detaching mid-close-animation from stranding an alpha=0 VISIBLE touch-eating popover
+        if (!mSplitMenuOpen && mSplitMenuRoot != null) {
+            mSplitMenuRoot.animate().cancel();
+            mSplitMenuRoot.setVisibility(View.GONE);
+            mSplitMenuRoot.setAlpha(1f);
+            mSplitMenuRoot.setTranslationY(0f);
+            mSplitMenuRoot.setScaleX(1f);
+            mSplitMenuRoot.setScaleY(1f);
+        }
+        if (!mTaskBubbleOpen && mTaskBubbleRoot != null) {
+            if (mTaskBubbleCard != null) mTaskBubbleCard.animate().cancel();
+            mTaskBubbleRoot.animate().cancel();
+            mTaskBubbleRoot.setVisibility(View.GONE);
+            mTaskBubbleRoot.setAlpha(1f);
+        }
+        if (!mPanelOpen && mPanelRoot != null) {
+            if (mPanelCard != null) {
+                mPanelCard.animate().cancel();
+                mPanelCard.setAlpha(1f);
+                mPanelCard.setTranslationY(0f);
+                mPanelCard.setScaleX(1f);
+                mPanelCard.setScaleY(1f);
+            }
+            mPanelRoot.setVisibility(View.GONE);
+        }
+        if (mDockHidden && mDockRoot != null) {
+            mDockRoot.animate().cancel();
+            mDockRoot.setVisibility(View.GONE);
+            mDockRoot.setTranslationY(0f);
+            mDockRoot.setAlpha(1f);
+        }
+
+        removeOverlayView(mSplitDividerRoot);
+        removeOverlayView(mDockEdgeTrigger);
+        removeOverlayView(mDockRoot);
+        removeOverlayView(mSplitMenuRoot);
+        removeOverlayView(mTaskBubbleRoot);
+        removeOverlayView(mPanelRoot);
+        removeOverlayView(mCursorView);
+        mInLauncherHost = wantHost;
+        if (wantHost) {
+            if (mSplitDividerRoot != null) {
+                FrameLayout.LayoutParams sdlp = new FrameLayout.LayoutParams(
+                        mSplitDividerLp != null ? mSplitDividerLp.width : dp(mExtCtx, 40),
+                        mSplitDividerLp != null ? mSplitDividerLp.height : dp(mExtCtx, 84),
+                        Gravity.TOP | Gravity.LEFT);
+                safeAddToHost(deps.launcherHost.state().host, mSplitDividerRoot, sdlp);
+            }
+            if (mDockEdgeTrigger != null) {
+                FrameLayout.LayoutParams elp = new FrameLayout.LayoutParams(
+                        dp(mExtCtx, 220), dp(mExtCtx, 16), Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+                safeAddToHost(deps.launcherHost.state().host, mDockEdgeTrigger, elp);
+            }
+            FrameLayout.LayoutParams dlp = new FrameLayout.LayoutParams(
+                    mDockLp != null ? mDockLp.width : ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+            dlp.bottomMargin = dp(mExtCtx, 10);
+            safeAddToHost(deps.launcherHost.state().host, mDockRoot, dlp);
+
+            if (mSplitMenuRoot != null) {
+                FrameLayout.LayoutParams smlp = new FrameLayout.LayoutParams(
+                        dp(mExtCtx, 296), ViewGroup.LayoutParams.WRAP_CONTENT,
+                        Gravity.TOP | Gravity.LEFT);
+                safeAddToHost(deps.launcherHost.state().host, mSplitMenuRoot, smlp);
+            }
+
+            if (mTaskBubbleRoot != null) {
+                FrameLayout.LayoutParams tblp = new FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                        Gravity.TOP | Gravity.LEFT);
+                safeAddToHost(deps.launcherHost.state().host, mTaskBubbleRoot, tblp);
+            }
+
+            FrameLayout.LayoutParams plp = new FrameLayout.LayoutParams(
+                    dp(mExtCtx, 354), ViewGroup.LayoutParams.WRAP_CONTENT,
+                    Gravity.TOP | Gravity.LEFT);
+            if (mPanelLp != null) {
+                plp.leftMargin = mPanelLp.x;
+                plp.topMargin = mPanelLp.y;
+            }
+            safeAddToHost(deps.launcherHost.state().host, mPanelRoot, plp);
+
+            mCursorView.setClickable(false);
+            mCursorView.setFocusable(false);
+            mCursorView.setElevation(dp(mExtCtx, 48));
+            mCursorView.setTranslationZ(dp(mExtCtx, 48));
+            FrameLayout.LayoutParams clp = new FrameLayout.LayoutParams(
+                    44, 44, Gravity.TOP | Gravity.LEFT);
+            safeAddToHost(deps.launcherHost.state().host, mCursorView, clp);
+            mCursorView.bringToFront();
+            if (mCursorLp != null) {
+                mCursorView.setTranslationX(mCursorLp.x);
+                mCursorView.setTranslationY(mCursorLp.y);
+            }
+            deps.launcherHost.state().host.post(() -> {
+                if (mInLauncherHost) {
+                    repositionDock();
+                    repositionSplitDivider();
+                    repositionSplitMenu();
+                    if (mTaskBubbleOpen) repositionTaskBubble();
+                    if (mPanelOpen) repositionPanel();
+                }
+            });
+        } else if (mExtWm != null) {
+            mCursorView.setTranslationX(0f);
+            mCursorView.setTranslationY(0f);
+            if (mSplitDividerRoot != null && mSplitDividerLp != null) {
+                try { mExtWm.addView(mSplitDividerRoot, mSplitDividerLp); } catch (Throwable ignored) {}
+            }
+            if (mDockEdgeTrigger != null && mDockEdgeLp != null) {
+                try { mExtWm.addView(mDockEdgeTrigger, mDockEdgeLp); } catch (Throwable ignored) {}
+            }
+            try { mExtWm.addView(mDockRoot, mDockLp); } catch (Throwable ignored) {}
+            if (mSplitMenuRoot != null && mSplitMenuLp != null) {
+                try { mExtWm.addView(mSplitMenuRoot, mSplitMenuLp); } catch (Throwable ignored) {}
+            }
+            if (mTaskBubbleRoot != null && mTaskBubbleLp != null) {
+                try { mExtWm.addView(mTaskBubbleRoot, mTaskBubbleLp); } catch (Throwable ignored) {}
+            }
+            try { mExtWm.addView(mPanelRoot, mPanelLp); } catch (Throwable ignored) {}
+            try { mExtWm.addView(mCursorView, mCursorLp); } catch (Throwable ignored) {}
+        }
+        syncDockEdgeVisibility();
+        repositionDock();
+        repositionSplitDivider();
+        repositionSplitMenu();
+        if (mTaskBubbleOpen) repositionTaskBubble();
+        if (mPanelOpen) repositionPanel();
+        evaluateDockAutoHide(false);
+    }
+
+    private void handleHostTouch(float winX, float winY) {
+        if (!mInLauncherHost) return;
+        if (mPanelOpen && mPanelCard != null
+                && !isPointInView(mPanelCard, winX, winY) && !isPointInView(mTrayBtn, winX, winY)) {
+            setPanelOpen(false);
+        }
+        if (mTaskBubbleOpen && mTaskBubbleCard != null
+                && !isPointInView(mTaskBubbleCard, winX, winY)) {
+            setTaskBubbleOpen(false);
+        }
+    }
+
+    private static boolean isPointInView(View v, float winX, float winY) {
+        if (v == null || v.getVisibility() != View.VISIBLE || v.getWidth() <= 0 || v.getHeight() <= 0) {
+            return false;
+        }
+        int[] loc = new int[2];
+        v.getLocationInWindow(loc);
+        return winX >= loc[0] && winX <= (loc[0] + v.getWidth())
+                && winY >= loc[1] && winY <= (loc[1] + v.getHeight());
+    }
+
+    private static boolean isPointInViewOnScreen(View v, float screenX, float screenY) {
+        if (v == null || v.getVisibility() != View.VISIBLE || !v.isShown()
+                || v.getWidth() <= 0 || v.getHeight() <= 0) {
+            return false;
+        }
+        int[] loc = new int[2];
+        v.getLocationOnScreen(loc);
+        return screenX >= loc[0] && screenX <= (loc[0] + v.getWidth())
+                && screenY >= loc[1] && screenY <= (loc[1] + v.getHeight());
+    }
+
+    /**
+     * Classifies what virtual-touchpad right-click / 2-finger tap should do at (curX, curY):
+     *   1 = handled locally (dismissed an open Dock popover or toggled Split Menu)
+     *   2 = dispatch BUTTON_SECONDARY context-click (Dock task icon or DeX Desktop app icon)
+     *   0 = navigate Back on external display
+     */
+    public static int classifyRightClickTarget(int curX, int curY) {
+        BridgeOverlayEntry svc=sInstance;
+        if(svc==null)return 0;
+        LegacyStatusRecord st=svc.mLastStatus;
+        boolean dex=st!=null&&st.connected&&st.mirrorMode==LegacyUiModes.MIRROR_MODE_DEX;
+        com.extbridge.helper.sky0458.model.RightClickDecision decision=svc.rightClick.classify(
+            svc.mPanelOpen||svc.mSplitMenuOpen||svc.mTaskBubbleOpen,dex,
+            !svc.mDockHidden&&svc.mDockRoot!=null&&svc.mDockRoot.getVisibility()==View.VISIBLE,
+            ()->svc.mTaskStrip!=null&&isPointInViewOnScreen(svc.mTaskStrip,curX,curY),
+            ()->svc.mBtnDockSplit!=null&&isPointInViewOnScreen(svc.mBtnDockSplit,curX,curY),
+            svc.mIsOnLauncherHome||(st!=null&&st.splitActive==1),
+            ()->LauncherEntry.shouldConsumeRightClickAt(curX,curY));
+        if(decision==com.extbridge.helper.sky0458.model.RightClickDecision.CONTEXT_CLICK)return 2;
+        if(decision==com.extbridge.helper.sky0458.model.RightClickDecision.DISMISS_POPOVERS){
+            Runnable action=()->{svc.setPanelOpen(false);svc.setSplitMenuOpen(false);svc.setTaskBubbleOpen(false);};
+            if(Looper.myLooper()==Looper.getMainLooper())action.run();else if(svc.mHandler!=null)svc.mHandler.post(action);
+            return 1;
+        }
+        if(decision==com.extbridge.helper.sky0458.model.RightClickDecision.TOGGLE_SPLIT){
+            Runnable action=()->svc.setSplitMenuOpen(!svc.mSplitMenuOpen);
+            if(Looper.myLooper()==Looper.getMainLooper())action.run();else if(svc.mHandler!=null)svc.mHandler.post(action);
+            return 1;
+        }
+        return 0;
+    }
+
+    private void buildDockOverlay(Context ctx, LegacyStatusRecord st) {
+        mDockRoot = new LinearLayout(ctx);
+        mDockRoot.setOrientation(LinearLayout.HORIZONTAL);
+        mDockRoot.setGravity(Gravity.CENTER_VERTICAL);
+        mDockRoot.setBaselineAligned(false);
+        mDockRoot.setPadding(dp(ctx, 10), dp(ctx, 5), dp(ctx, 10), dp(ctx, 5));
+        mDockRoot.setElevation(dp(ctx, 10));
+        GradientDrawable dockBg = new GradientDrawable();
+        dockBg.setColor(HyperUi.DOCK_BG);
+        dockBg.setCornerRadius(dp(ctx, 22));
+        dockBg.setStroke(1, HyperUi.DOCK_STROKE);
+        mDockRoot.setBackground(dockBg);
+        mDockRoot.setOnHoverListener((v, ev) -> {
+            int act = ev.getActionMasked();
+            if (act == MotionEvent.ACTION_HOVER_ENTER || act == MotionEvent.ACTION_HOVER_MOVE) {
+                mDockHovered = true;
+                cancelAutoHideTimer();
+            } else if (act == MotionEvent.ACTION_HOVER_EXIT) {
+                mDockHovered = false;
+                evaluateDockAutoHide(false);
+            }
+            return false;
+        });
+
+        // Left: App Launcher/Search, Back, Split, Input Switch
+        TextView btnHome = makeDockBtn(ctx, "桌面", 0x2AFFFFFF, Color.WHITE);
+        HyperUi.setStartIcon(btnHome, HyperUi.ICON_APPS, Color.WHITE, 12.5f, 4f);
+        attachTactilePress(btnHome, 0.90f);
+        btnHome.setOnClickListener(v -> {
+            setPanelOpen(false);
+            setSplitMenuOpen(false);
+            setTaskBubbleOpen(false);
+            transitions.performHomeButtonAnimated(btnHome);
+        });
+        mDockRoot.addView(btnHome);
+
+        TextView btnBack = makeDockBtn(ctx, "返回", 0x22FFFFFF, Color.WHITE);
+        HyperUi.setStartIcon(btnBack, HyperUi.ICON_CHEVRON_LEFT, Color.WHITE, 12.5f, 3f);
+        attachTactilePress(btnBack, 0.90f);
+        btnBack.setOnClickListener(v -> safeInputExecute(deps.client::sendBack));
+        mDockRoot.addView(btnBack);
+
+        mBtnDockSplit = makeDockBtn(ctx, "分屏", 0x22FFFFFF, Color.WHITE);
+        HyperUi.setStartIcon(mBtnDockSplit, HyperUi.ICON_SPLIT, Color.WHITE, 12.5f, 4f);
+        attachTactilePress(mBtnDockSplit, 0.90f);
+        mBtnDockSplit.setOnClickListener(v -> triggerQuickSplitOrMenu());
+        mBtnDockSplit.setOnLongClickListener(v -> {
+            setSplitMenuOpen(!mSplitMenuOpen);
+            return true;
+        });
+        mDockRoot.addView(mBtnDockSplit);
+
+        mBtnToggle = makeDockBtn(ctx, st.inputToExt == 1 ? "外接" : "本机",
+                st.inputToExt == 1 ? HyperUi.HYPER_BLUE : 0xCC3B4252, Color.WHITE);
+        HyperUi.setStartIcon(mBtnToggle, HyperUi.ICON_SWAP, Color.WHITE, 12.5f, 4f);
+        attachTactilePress(mBtnToggle, 0.90f);
+        mBtnToggle.setOnClickListener(v -> safeInputExecute(() -> {
+            int m = deps.client.toggleInput();
+            safePost(() -> {
+                updateInputToggleUi(m);
+                Toast.makeText(BridgeOverlayEntry.this, m == 1 ? "键鼠 -> 扩展屏" : "键鼠 -> 平板", Toast.LENGTH_SHORT).show();
+            });
+        }));
+        mDockRoot.addView(mBtnToggle);
+
+        mTaskDivider = makeVerticalDivider(ctx);
+        mTaskDivider.setVisibility(View.GONE);
+        mDockRoot.addView(mTaskDivider);
+
+        // Center: Multitasking running/recent apps strip
+        mTaskStrip = new LinearLayout(ctx);
+        mTaskStrip.setOrientation(LinearLayout.HORIZONTAL);
+        mTaskStrip.setGravity(Gravity.CENTER_VERTICAL);
+        mDockRoot.addView(mTaskStrip);
+
+        mDockRoot.addView(makeVerticalDivider(ctx));
+
+        // Right: Win11 System Tray Pill (Wi-Fi, Vol, Battery %, Clock + Date)
+        mTrayBtn = new LinearLayout(ctx);
+        mTrayBtn.setOrientation(LinearLayout.HORIZONTAL);
+        mTrayBtn.setGravity(Gravity.CENTER_VERTICAL);
+        mTrayBtn.setPadding(dp(ctx, 9), dp(ctx, 4), dp(ctx, 9), dp(ctx, 4));
+        updateTrayPillBackground(false);
+        mTrayBtn.setOnTouchListener((v, ev) -> {
+            int act = ev.getActionMasked();
+            if (act == MotionEvent.ACTION_DOWN) {
+                mTrayPressed = true;
+                mHandler.removeCallbacks(mOutsideDismissTask);
+            } else if (act == MotionEvent.ACTION_UP || act == MotionEvent.ACTION_CANCEL) {
+                mTrayPressed = false;
+                mLastTrayUpMs = SystemClock.uptimeMillis();
+            }
+            return false;
+        });
+        mTrayBtn.setOnClickListener(v -> {
+            mHandler.removeCallbacks(mOutsideDismissTask);
+            mLastTrayToggleMs = SystemClock.uptimeMillis();
+            setPanelOpen(!mPanelOpen);
+        });
+
+        mTrayWifiIcon = new MiniIconView(ctx, MiniIconView.KIND_WIFI, Color.WHITE);
+        LinearLayout.LayoutParams wiLp = new LinearLayout.LayoutParams(dp(ctx, 16), dp(ctx, 16));
+        wiLp.rightMargin = dp(ctx, 6);
+        mTrayBtn.addView(mTrayWifiIcon, wiLp);
+
+        mTrayVolIcon = new MiniIconView(ctx, MiniIconView.KIND_VOLUME, Color.WHITE);
+        LinearLayout.LayoutParams voLp = new LinearLayout.LayoutParams(dp(ctx, 16), dp(ctx, 16));
+        voLp.rightMargin = dp(ctx, 6);
+        mTrayBtn.addView(mTrayVolIcon, voLp);
+
+        mTrayBattView = new MiniBatteryView(ctx);
+        LinearLayout.LayoutParams bvLp = new LinearLayout.LayoutParams(dp(ctx, 20), dp(ctx, 12));
+        bvLp.rightMargin = dp(ctx, 4);
+        mTrayBtn.addView(mTrayBattView, bvLp);
+
+        mTrayBattPct = new TextView(ctx);
+        mTrayBattPct.setTextColor(Color.WHITE);
+        mTrayBattPct.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11f);
+        mTrayBattPct.getPaint().setFakeBoldText(true);
+        enforceSingleLine(mTrayBattPct);
+        LinearLayout.LayoutParams bpLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        bpLp.rightMargin = dp(ctx, 9);
+        mTrayBtn.addView(mTrayBattPct, bpLp);
+
+        LinearLayout clockCol = new LinearLayout(ctx);
+        clockCol.setOrientation(LinearLayout.VERTICAL);
+        clockCol.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
+
+        TextClock tcTime = new TextClock(ctx);
+        tcTime.setFormat24Hour("HH:mm");
+        tcTime.setFormat12Hour("HH:mm");
+        tcTime.setTextColor(Color.WHITE);
+        tcTime.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11.5f);
+        tcTime.getPaint().setFakeBoldText(true);
+        enforceSingleLine(tcTime);
+        clockCol.addView(tcTime);
+
+        TextClock tcDate = new TextClock(ctx);
+        tcDate.setFormat24Hour("yyyy/M/d");
+        tcDate.setFormat12Hour("yyyy/M/d");
+        tcDate.setTextColor(0xFFCBD5E1);
+        tcDate.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 9.5f);
+        enforceSingleLine(tcDate);
+        clockCol.addView(tcDate);
+
+        mTrayBtn.addView(clockCol);
+        mDockRoot.addView(mTrayBtn);
+
+        mDockLp = new WindowManager.LayoutParams(
+                WindowManager.LayoutParams.WRAP_CONTENT,
+                WindowManager.LayoutParams.WRAP_CONTENT,
+                mWinType,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                        | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+                        | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                PixelFormat.TRANSLUCENT);
+        mDockLp.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
+        mDockLp.x = 0;
+        mDockLp.y = dp(ctx, 10);
+
+        mDockRoot.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
+            if ((r - l) != (or - ol) || (b - t) != (ob - ot)) {
+                repositionDock();
+                if (mPanelOpen) repositionPanel();
+            }
+        });
+        attachExtImeInsetsWatcher(mDockRoot);
+    }
+
+    private void attachExtImeInsetsWatcher(View view) {
+        if (view == null || Build.VERSION.SDK_INT < 30) return;
+        view.setOnApplyWindowInsetsListener((v, insets) -> {
+            if (insets != null) {
+                boolean imeVis = insets.isVisible(WindowInsets.Type.ime());
+                int imeBottom = insets.getInsets(WindowInsets.Type.ime()).bottom;
+                boolean nowIme = imeVis && imeBottom > 0;
+                if (nowIme != mExtImeVisible) {
+                    mExtImeVisible = nowIme;
+                    mHandler.post(() -> {
+                        if (mDestroyed) return;
+                        if (mExtImeVisible) {
+                            if (!mInLauncherHost && !mDockHidden && !mPanelOpen && !mSplitMenuOpen && !mDockHovered && !mTrayPressed) {
+                                applyDockHiddenAnimated(true);
+                            }
+                        } else {
+                            evaluateDockAutoHide(false);
+                        }
+                    });
+                }
+            }
+            return insets;
+        });
+    }
+
+    private void buildWin11PanelOverlay(Context ctx, LegacyStatusRecord st) {
+        mPanelRoot = new FrameLayout(ctx);
+        mPanelRoot.setClipToPadding(false);
+        mPanelRoot.setClipChildren(false);
+        mPanelRoot.setPadding(dp(ctx, 8), dp(ctx, 14), dp(ctx, 8), dp(ctx, 8));
+
+        mPanelCard = new LinearLayout(ctx);
+        mPanelCard.setOrientation(LinearLayout.VERTICAL);
+        mPanelCard.setElevation(dp(ctx, 18));
+        GradientDrawable panelBg = new GradientDrawable();
+        panelBg.setColor(HyperUi.FLYOUT_BG);
+        panelBg.setCornerRadius(dp(ctx, 22));
+        panelBg.setStroke(1, HyperUi.FLYOUT_STROKE);
+        mPanelCard.setBackground(panelBg);
+
+        LinearLayout body = new LinearLayout(ctx);
+        body.setOrientation(LinearLayout.VERTICAL);
+        body.setPadding(dp(ctx, 16), dp(ctx, 16), dp(ctx, 16), dp(ctx, 14));
+
+        // Row 1 of 3x2 grid: Wi-Fi, Bluetooth, Input Target
+        LinearLayout row1 = new LinearLayout(ctx);
+        row1.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams rowLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        rowLp.bottomMargin = dp(ctx, 10);
+
+        mTileWifi = new QuickTile(ctx, MiniIconView.KIND_WIFI, "Wi-Fi", true,
+                () -> execSysAndRefresh(LegacyUiModes.SYS_WIFI, -1, null),
+                () -> openExtSettings(Settings.ACTION_WIFI_SETTINGS));
+        mTileBt = new QuickTile(ctx, MiniIconView.KIND_BT, "蓝牙", true,
+                () -> execSysAndRefresh(LegacyUiModes.SYS_BT, -1, null),
+                () -> openExtSettings(Settings.ACTION_BLUETOOTH_SETTINGS));
+        mTileInput = new QuickTile(ctx, MiniIconView.KIND_DISPLAY_SWITCH, "外接控制", false,
+                () -> mBg.execute(() -> {
+                    int m = deps.client.toggleInput();
+                    mHandler.post(() -> {
+                        updateInputToggleUi(m);
+                        pollRemoteStateAsync();
+                    });
+                }), null);
+        addGridTile(row1, mTileWifi.root, true);
+        addGridTile(row1, mTileBt.root, true);
+        addGridTile(row1, mTileInput.root, false);
+        body.addView(row1, rowLp);
+
+        // Row 2 of 3x2 grid: Airplane, Touchpad, Battery Saver
+        LinearLayout row2 = new LinearLayout(ctx);
+        row2.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams row2Lp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        row2Lp.bottomMargin = dp(ctx, 16);
+
+        mTileAirplane = new QuickTile(ctx, MiniIconView.KIND_AIRPLANE, "飞行模式", false,
+                () -> execSysAndRefresh(LegacyUiModes.SYS_AIRPLANE, -1, null), null);
+        mTileTouchpad = new QuickTile(ctx, MiniIconView.KIND_TOUCHPAD, "大触摸板", true,
+                this::openTabletTouchpad, this::openTabletTouchpad);
+        mTilePowerSave = new QuickTile(ctx, MiniIconView.KIND_BATTERY_SAVER, "节能模式", false,
+                () -> execSysAndRefresh(LegacyUiModes.SYS_POWER_SAVE, -1, null), null);
+        addGridTile(row2, mTileAirplane.root, true);
+        addGridTile(row2, mTileTouchpad.root, true);
+        addGridTile(row2, mTilePowerSave.root, false);
+        body.addView(row2, row2Lp);
+
+        // Volume Slider row (no brightness slider, per user preference)
+        LinearLayout volRow = new LinearLayout(ctx);
+        volRow.setOrientation(LinearLayout.HORIZONTAL);
+        volRow.setGravity(Gravity.CENTER_VERTICAL);
+        volRow.setPadding(dp(ctx, 2), dp(ctx, 4), dp(ctx, 2), dp(ctx, 2));
+
+        mVolSpeakerIcon = new MiniIconView(ctx, MiniIconView.KIND_VOLUME, Color.WHITE);
+        mVolSpeakerIcon.setPadding(dp(ctx, 6), dp(ctx, 6), dp(ctx, 6), dp(ctx, 6));
+        mVolSpeakerIcon.setOnClickListener(v -> {
+            if (localAudio!=null&&localAudio.available()) {
+                try {
+                    localAudio.adjust(AudioManager.ADJUST_TOGGLE_MUTE);
+                } catch (Throwable ignored) {}
+                refreshLocalHardwareViews();
+            }
+        });
+        volRow.addView(mVolSpeakerIcon, new LinearLayout.LayoutParams(dp(ctx, 28), dp(ctx, 28)));
+
+        mVolSeekBar = new SeekBar(ctx);
+        int accent = HyperUi.HYPER_BLUE;
+        if (mVolSeekBar.getProgressDrawable() != null) {
+            mVolSeekBar.getProgressDrawable().setColorFilter(new PorterDuffColorFilter(accent, PorterDuff.Mode.SRC_IN));
+        }
+        if (mVolSeekBar.getThumb() != null) {
+            mVolSeekBar.getThumb().setColorFilter(new PorterDuffColorFilter(Color.WHITE, PorterDuff.Mode.SRC_IN));
+        }
+        if (localAudio!=null&&localAudio.available()) {
+            mVolSeekBar.setMax(localAudio.maximum());
+        }
+        mVolSeekBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override
+            public void onProgressChanged(SeekBar sb, int progress, boolean fromUser) {
+                if (fromUser && localAudio!=null&&localAudio.available()) {
+                    try {
+                        localAudio.setVolume(progress);
+                    } catch (Throwable ignored) {}
+                    refreshTrayIconsOnly();
+                }
+            }
+            @Override public void onStartTrackingTouch(SeekBar sb) { mSeekingVol = true; }
+            @Override public void onStopTrackingTouch(SeekBar sb) { mSeekingVol = false; refreshLocalHardwareViews(); }
+        });
+        LinearLayout.LayoutParams skLp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        skLp.leftMargin = dp(ctx, 4);
+        skLp.rightMargin = dp(ctx, 4);
+        volRow.addView(mVolSeekBar, skLp);
+
+        TextView btnAudioMore = new TextView(ctx);
+        btnAudioMore.setText("音效");
+        btnAudioMore.setTextColor(0xFFCBD5E1);
+        btnAudioMore.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+        btnAudioMore.setGravity(Gravity.CENTER_VERTICAL);
+        btnAudioMore.setPadding(dp(ctx, 8), dp(ctx, 4), dp(ctx, 6), dp(ctx, 4));
+        HyperUi.setStartIcon(btnAudioMore, HyperUi.ICON_SLIDERS, 0xFFCBD5E1, 13f, 4f);
+        btnAudioMore.setOnClickListener(v -> openExtSettings(Settings.ACTION_SOUND_SETTINGS));
+        volRow.addView(btnAudioMore);
+
+        body.addView(volRow);
+
+        // Display output mode selector (DeX / Mirror)
+        LinearLayout modeRow = new LinearLayout(ctx);
+        modeRow.setOrientation(LinearLayout.HORIZONTAL);
+        modeRow.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams mrLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        mrLp.topMargin = dp(ctx, 10);
+        modeRow.setLayoutParams(mrLp);
+
+        mBtnPanelDex = makeFooterChip(ctx, "DeX 桌面");
+        mBtnPanelDex.setSingleLine(true);
+        mBtnPanelDex.setGravity(Gravity.CENTER);
+        mBtnPanelDex.setOnClickListener(v -> switchPanelMode(LegacyUiModes.MIRROR_MODE_DEX));
+        LinearLayout.LayoutParams mp1 = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        mp1.rightMargin = dp(ctx, 6);
+        modeRow.addView(mBtnPanelDex, mp1);
+
+        mBtnPanelMirror = makeFooterChip(ctx, "原生镜像");
+        mBtnPanelMirror.setSingleLine(true);
+        mBtnPanelMirror.setGravity(Gravity.CENTER);
+        mBtnPanelMirror.setOnClickListener(v -> switchPanelMode(LegacyUiModes.MIRROR_MODE_MIRROR));
+        LinearLayout.LayoutParams mp3 = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        modeRow.addView(mBtnPanelMirror, mp3);
+
+        updatePanelModeChips(st.mirrorMode);
+        body.addView(modeRow);
+
+        // DeX policy & action strips
+        LinearLayout dexRow = new LinearLayout(ctx);
+        dexRow.setOrientation(LinearLayout.HORIZONTAL);
+        dexRow.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams drLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        drLp.topMargin = dp(ctx, 6);
+        dexRow.setLayoutParams(drLp);
+
+        boolean initFs = st.fullscreenPolicy == 1;
+        mBtnPanelFullscreen = makeFooterChip(ctx, initFs ? "桌面横屏: 开" : "桌面横屏: 关");
+        mBtnPanelFullscreen.setSingleLine(true);
+        mBtnPanelFullscreen.setGravity(Gravity.CENTER);
+        HyperUi.styleHyperChip(mBtnPanelFullscreen, initFs);
+        HyperUi.setStartIcon(mBtnPanelFullscreen, HyperUi.ICON_FULLSCREEN,
+                initFs ? Color.WHITE : 0xFFD8DEE9, 13f, 5f);
+        mBtnPanelFullscreen.setOnClickListener(v -> mBg.execute(() -> {
+            int next = deps.client.toggleFullscreenPolicy();
+            mHandler.post(() -> {
+                Toast.makeText(BridgeOverlayEntry.this,
+                        next == 1 ? "已开启：DeX 默认横屏大屏桌面" : "已关闭：DeX 默认横屏锁定",
+                        Toast.LENGTH_SHORT).show();
+                pollRemoteStateAsync();
+            });
+        }));
+        LinearLayout.LayoutParams dp1 = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        dp1.rightMargin = dp(ctx, 6);
+        dexRow.addView(mBtnPanelFullscreen, dp1);
+
+        boolean initRot = st.virtRot != 0;
+        mBtnPanelRotate = makeFooterChip(ctx, "旋转: " + DisplayUiText.rotationLabel(st.virtRot));
+        mBtnPanelRotate.setSingleLine(true);
+        mBtnPanelRotate.setGravity(Gravity.CENTER);
+        HyperUi.styleHyperChip(mBtnPanelRotate, initRot);
+        HyperUi.setStartIcon(mBtnPanelRotate, HyperUi.ICON_ROTATE,
+                initRot ? Color.WHITE : 0xFFD8DEE9, 13f, 5f);
+        mBtnPanelRotate.setOnClickListener(v -> mBg.execute(() -> {
+            int next = deps.client.cycleRotation();
+            mHandler.post(() -> {
+                Toast.makeText(BridgeOverlayEntry.this,
+                        "输出旋转：" + DisplayUiText.rotationLabel(next),
+                        Toast.LENGTH_SHORT).show();
+                pollRemoteStateAsync();
+            });
+        }));
+        LinearLayout.LayoutParams dp3a = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        dexRow.addView(mBtnPanelRotate, dp3a);
+
+        body.addView(dexRow);
+
+        LinearLayout dexRow2 = new LinearLayout(ctx);
+        dexRow2.setOrientation(LinearLayout.HORIZONTAL);
+        dexRow2.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams dr2Lp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        dr2Lp.topMargin = dp(ctx, 6);
+        dexRow2.setLayoutParams(dr2Lp);
+
+        boolean initSplit = st.splitActive == 1;
+        mBtnPanelSplit = makeFooterChip(ctx, initSplit ? "退出分屏" : "一键分屏");
+        mBtnPanelSplit.setSingleLine(true);
+        mBtnPanelSplit.setGravity(Gravity.CENTER);
+        HyperUi.styleHyperChip(mBtnPanelSplit, initSplit);
+        HyperUi.setStartIcon(mBtnPanelSplit, HyperUi.ICON_SPLIT,
+                initSplit ? Color.WHITE : 0xFFD8DEE9, 13f, 5f);
+        mBtnPanelSplit.setOnClickListener(v -> {
+            setPanelOpen(false);
+            if (mLastStatus.splitActive == 1) {
+                transitions.performExitSplitAnimated();
+            } else {
+                triggerQuickSplitOrMenu();
+            }
+        });
+        LinearLayout.LayoutParams dp3s = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        dp3s.rightMargin = dp(ctx, 6);
+        dexRow2.addView(mBtnPanelSplit, dp3s);
+
+        mBtnPanelHideDock = makeFooterChip(ctx, mDockAutoHide ? "Dock 自动隐藏" : "Dock 固定显示");
+        mBtnPanelHideDock.setSingleLine(true);
+        mBtnPanelHideDock.setGravity(Gravity.CENTER);
+        HyperUi.styleHyperChip(mBtnPanelHideDock, mDockAutoHide);
+        HyperUi.setStartIcon(mBtnPanelHideDock, HyperUi.ICON_PIN,
+                mDockAutoHide ? Color.WHITE : 0xFFD8DEE9, 13f, 5f);
+        mBtnPanelHideDock.setOnClickListener(v -> {
+            boolean next = !mDockAutoHide;
+            setDockAutoHideEnabled(BridgeOverlayEntry.this, next);
+            Toast.makeText(BridgeOverlayEntry.this,
+                    next ? "已开启 Dock 自动隐藏（鼠标移至底边唤醒）"
+                         : "已关闭自动隐藏：Dock 固定显示",
+                    Toast.LENGTH_SHORT).show();
+        });
+        mBtnPanelHideDock.setOnLongClickListener(v -> {
+            applyDockHidden(true);
+            Toast.makeText(BridgeOverlayEntry.this, "Dock 已暂时收起，触碰底边触发条可唤醒", Toast.LENGTH_SHORT).show();
+            return true;
+        });
+        LinearLayout.LayoutParams dp3b = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        dexRow2.addView(mBtnPanelHideDock, dp3b);
+
+        body.addView(dexRow2);
+
+        LinearLayout dexRow3 = new LinearLayout(ctx);
+        dexRow3.setOrientation(LinearLayout.HORIZONTAL);
+        dexRow3.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams dr3Lp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        dr3Lp.topMargin = dp(ctx, 6);
+        dexRow3.setLayoutParams(dr3Lp);
+
+        mBtnPanelBlackout = makeFooterChip(ctx, mBlackoutActive ? "主屏已黑屏 · 点此恢复亮屏" : "一键黑屏 (主屏最低亮度)");
+        mBtnPanelBlackout.setSingleLine(true);
+        mBtnPanelBlackout.setGravity(Gravity.CENTER);
+        mBtnPanelBlackout.setOnClickListener(v -> toggleDexBlackout());
+        dexRow3.addView(mBtnPanelBlackout, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+        updateBlackoutUi();
+        body.addView(dexRow3);
+
+        mPanelCard.addView(body);
+
+        // Footer Bar (Battery % left, Control Center + Settings right)
+        LinearLayout footer = new LinearLayout(ctx);
+        footer.setOrientation(LinearLayout.HORIZONTAL);
+        footer.setGravity(Gravity.CENTER_VERTICAL);
+        footer.setPadding(dp(ctx, 16), dp(ctx, 10), dp(ctx, 14), dp(ctx, 11));
+        GradientDrawable footBg = new GradientDrawable();
+        footBg.setColor(0x38000000);
+        float r = dp(ctx, 22);
+        footBg.setCornerRadii(new float[]{0, 0, 0, 0, r, r, r, r});
+        footer.setBackground(footBg);
+
+        mPanelBattView = new MiniBatteryView(ctx);
+        LinearLayout.LayoutParams pbvLp = new LinearLayout.LayoutParams(dp(ctx, 22), dp(ctx, 13));
+        pbvLp.rightMargin = dp(ctx, 7);
+        footer.addView(mPanelBattView, pbvLp);
+
+        mPanelBattText = new TextView(ctx);
+        mPanelBattText.setTextColor(0xFFE2E8F0);
+        mPanelBattText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        footer.addView(mPanelBattText, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+        TextView btnCtrl = makeFooterChip(ctx, "控制台");
+        HyperUi.setStartIcon(btnCtrl, HyperUi.ICON_SLIDERS, 0xFFD8DEE9, 13f, 4f);
+        btnCtrl.setOnClickListener(v -> openTabletMain());
+        LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        cLp.rightMargin = dp(ctx, 8);
+        footer.addView(btnCtrl, cLp);
+
+        TextView btnSysSet = makeFooterChip(ctx, "设置");
+        HyperUi.setStartIcon(btnSysSet, HyperUi.ICON_SETTINGS, 0xFFD8DEE9, 13f, 4f);
+        btnSysSet.setOnClickListener(v -> openExtSettings(Settings.ACTION_SETTINGS));
+        footer.addView(btnSysSet);
+
+        mPanelCard.addView(footer);
+        mPanelRoot.addView(mPanelCard, new FrameLayout.LayoutParams(
+                dp(ctx, 338), FrameLayout.LayoutParams.WRAP_CONTENT));
+        mPanelRoot.setVisibility(View.GONE);
+        mPanelOpen = false;
+
+        mPanelLp = new WindowManager.LayoutParams(
+                dp(ctx, 354),
+                WindowManager.LayoutParams.WRAP_CONTENT,
+                mWinType,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                        | WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH
+                        | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+                        | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                PixelFormat.TRANSLUCENT);
+        mPanelLp.gravity = Gravity.TOP | Gravity.LEFT;
+        mPanelLp.x = Math.max(16, st.virtW - dp(ctx, 366));
+        mPanelLp.y = Math.max(16, st.virtH - dp(ctx, 410));
+
+        mPanelRoot.setOnTouchListener((v, ev) -> {
+            if (ev.getActionMasked() == MotionEvent.ACTION_OUTSIDE && mPanelOpen) {
+                long now = SystemClock.uptimeMillis();
+                if (!mTrayPressed && (now - mLastTrayUpMs) > 220L && (now - mLastTrayToggleMs) > 220L) {
+                    mHandler.removeCallbacks(mOutsideDismissTask);
+                    mHandler.postDelayed(mOutsideDismissTask, 70L);
+                }
+                return false;
+            }
+            return false;
+        });
+        mPanelRoot.addOnLayoutChangeListener((v, l, t, rt, b, ol, ot, or, ob) -> {
+            if ((rt - l) != (or - ol) || (b - t) != (ob - ot)) {
+                repositionPanel();
+            }
+        });
+    }
+
+    private void buildDockEdgeTriggerOverlay(Context ctx) {
+        mDockEdgeTrigger = new FrameLayout(ctx);
+        mDockEdgeTrigger.setClickable(true);
+        mDockEdgeTrigger.setFocusable(false);
+
+        mDockEdgePill = new View(ctx);
+        GradientDrawable pillBg = new GradientDrawable();
+        pillBg.setColor(0x88FFFFFF);
+        pillBg.setCornerRadius(dp(ctx, 2.5f));
+        pillBg.setStroke(1, 0x44000000);
+        mDockEdgePill.setBackground(pillBg);
+        FrameLayout.LayoutParams plp = new FrameLayout.LayoutParams(
+                dp(ctx, 108), dp(ctx, 4), Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+        plp.bottomMargin = dp(ctx, 4);
+        mDockEdgeTrigger.addView(mDockEdgePill, plp);
+
+        mDockEdgeTrigger.setOnHoverListener((v, ev) -> {
+            int act = ev.getActionMasked();
+            if (act == MotionEvent.ACTION_HOVER_ENTER || act == MotionEvent.ACTION_HOVER_MOVE) {
+                wakeDockFromEdge();
+            }
+            return false;
+        });
+        mDockEdgeTrigger.setOnTouchListener((v, ev) -> {
+            if (ev.getActionMasked() == MotionEvent.ACTION_DOWN) {
+                wakeDockFromEdge();
+                return true;
+            }
+            return false;
+        });
+
+        mDockEdgeLp = new WindowManager.LayoutParams(
+                dp(ctx, 220),
+                dp(ctx, 16),
+                mWinType,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                        | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+                        | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                PixelFormat.TRANSLUCENT);
+        mDockEdgeLp.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
+        mDockEdgeLp.x = 0;
+        mDockEdgeLp.y = 0;
+        mDockEdgeTrigger.setVisibility(View.GONE);
+        attachExtImeInsetsWatcher(mDockEdgeTrigger);
+    }
+
+    private void buildSplitOverlays(Context ctx, LegacyStatusRecord st) {
+        mSplitDividerPortrait = (mOverlayH > mOverlayW);
+        mSplitDividerRoot = new FrameLayout(ctx);
+        mSplitDividerRoot.setVisibility(View.GONE);
+
+        mSplitDividerPill = new TextView(ctx);
+        mSplitDividerPill.setTextColor(0xFFF8FAFC);
+        mSplitDividerPill.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
+        mSplitDividerPill.getPaint().setFakeBoldText(true);
+        mSplitDividerPill.setGravity(Gravity.CENTER);
+        mSplitDividerPill.setElevation(dp(ctx, 12));
+        GradientDrawable divBg = new GradientDrawable();
+        divBg.setColor(0xE00F172A);
+        divBg.setCornerRadius(dp(ctx, 12));
+        divBg.setStroke(dp(ctx, 1), 0x8838BDF8);
+        mSplitDividerPill.setBackground(divBg);
+        mSplitDividerRoot.addView(mSplitDividerPill, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+
+        final float[] dragState = new float[5]; // [downRawX, downRawY, startRatio, curRatio, moved]
+        final int touchSlop = dp(ctx, 6);
+        mSplitDividerRoot.setOnTouchListener((v, ev) -> {
+            int act = ev.getActionMasked();
+            boolean port = mOverlayH > mOverlayW;
+            if (act == MotionEvent.ACTION_DOWN) {
+                mSplitDragging = true;
+                dragState[0] = ev.getRawX();
+                dragState[1] = ev.getRawY();
+                int rPct = mLastStatus != null && mLastStatus.splitRatioPct > 0 ? mLastStatus.splitRatioPct : 50;
+                dragState[2] = Math.max(0.25f, Math.min(0.75f, rPct / 100f));
+                dragState[3] = dragState[2];
+                dragState[4] = 0f;
+                return true;
+            } else if (act == MotionEvent.ACTION_MOVE) {
+                float dx = ev.getRawX() - dragState[0];
+                float dy = ev.getRawY() - dragState[1];
+                if (Math.abs(dx) > touchSlop || Math.abs(dy) > touchSlop) {
+                    dragState[4] = 1f;
+                }
+                int axis = Math.max(600, port ? mOverlayH : mOverlayW);
+                float deltaRatio = (port ? dy : dx) / (float) axis;
+                float r = Math.max(0.25f, Math.min(0.75f, dragState[2] + deltaRatio));
+                dragState[3] = r;
+                positionSplitDividerAt(r, true);
+                return true;
+            } else if (act == MotionEvent.ACTION_UP || act == MotionEvent.ACTION_CANCEL) {
+                mSplitDragging = false;
+                if (dragState[4] < 0.5f && act == MotionEvent.ACTION_UP) {
+                    setSplitMenuOpen(!mSplitMenuOpen);
+                } else {
+                    int pct = Math.max(25, Math.min(75, Math.round(dragState[3] * 100f)));
+                    transitions.performSplitRatioAnimated(pct, true);
+                }
+                return true;
+            }
+            return false;
+        });
+
+        mSplitDividerLp = new WindowManager.LayoutParams(
+                mSplitDividerPortrait ? dp(ctx, 76) : dp(ctx, 24),
+                mSplitDividerPortrait ? dp(ctx, 24) : dp(ctx, 76),
+                mWinType,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                        | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+                        | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                PixelFormat.TRANSLUCENT);
+        mSplitDividerLp.gravity = Gravity.TOP | Gravity.LEFT;
+        mSplitDividerLp.x = Math.max(0, mOverlayW / 2 - dp(ctx, 12));
+        mSplitDividerLp.y = Math.max(0, mOverlayH / 2 - dp(ctx, 38));
+
+        // Compact Split Control Popover Menu
+        mSplitMenuRoot = new LinearLayout(ctx);
+        mSplitMenuRoot.setOrientation(LinearLayout.VERTICAL);
+        mSplitMenuRoot.setPadding(dp(ctx, 12), dp(ctx, 10), dp(ctx, 12), dp(ctx, 10));
+        mSplitMenuRoot.setElevation(dp(ctx, 16));
+        mSplitMenuRoot.setVisibility(View.GONE);
+        GradientDrawable menuBg = new GradientDrawable();
+        menuBg.setColor(HyperUi.FLYOUT_BG);
+        menuBg.setCornerRadius(dp(ctx, 20));
+        menuBg.setStroke(1, HyperUi.FLYOUT_STROKE);
+        mSplitMenuRoot.setBackground(menuBg);
+
+        TextView title = new TextView(ctx);
+        title.setText("分屏比例与控制");
+        title.setTextColor(0xFFF1F5F9);
+        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        title.getPaint().setFakeBoldText(true);
+        title.setGravity(Gravity.CENTER_VERTICAL);
+        HyperUi.setStartIcon(title, HyperUi.ICON_SPLIT, HyperUi.HYPER_BLUE, 13.5f, 5f);
+        LinearLayout.LayoutParams tLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        tLp.bottomMargin = dp(ctx, 8);
+        mSplitMenuRoot.addView(title, tLp);
+
+        LinearLayout ratiosRow = new LinearLayout(ctx);
+        ratiosRow.setOrientation(LinearLayout.HORIZONTAL);
+        for (int i = 0; i < SPLIT_PRESET_PCTS.length; i++) {
+            final int pct = SPLIT_PRESET_PCTS[i];
+            String lbl = (pct / 10) + ":" + ((100 - pct) / 10);
+            TextView btn = makeFooterChip(ctx, lbl);
+            btn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+            btn.setSingleLine(true);
+            btn.setGravity(Gravity.CENTER);
+            btn.setPadding(dp(ctx, 6), dp(ctx, 6), dp(ctx, 6), dp(ctx, 6));
+            btn.setOnClickListener(v -> {
+                setSplitMenuOpen(false);
+                transitions.performSplitRatioAnimated(pct, false);
+            });
+            LinearLayout.LayoutParams bLp = new LinearLayout.LayoutParams(
+                    0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+            if (i < SPLIT_PRESET_PCTS.length - 1) bLp.rightMargin = dp(ctx, 5);
+            ratiosRow.addView(btn, bLp);
+            mSplitRatioBtns[i] = btn;
+        }
+        mSplitMenuRoot.addView(ratiosRow, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+
+        LinearLayout actRow = new LinearLayout(ctx);
+        actRow.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams aLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        aLp.topMargin = dp(ctx, 8);
+
+        mSplitSwapBtn = makeFooterChip(ctx, mSplitDividerPortrait ? "上下互换" : "左右互换");
+        mSplitSwapBtn.setGravity(Gravity.CENTER);
+        HyperUi.setStartIcon(mSplitSwapBtn, HyperUi.ICON_SWAP, 0xFFE2E8F0, 12.5f, 4f);
+        mSplitSwapBtn.setOnClickListener(v -> {
+            setSplitMenuOpen(false);
+            transitions.performSplitSwapAnimated();
+        });
+        LinearLayout.LayoutParams swLp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        swLp.rightMargin = dp(ctx, 6);
+        actRow.addView(mSplitSwapBtn, swLp);
+
+        TextView exitBtn = makeFooterChip(ctx, "退出分屏");
+        exitBtn.setGravity(Gravity.CENTER);
+        exitBtn.setTextColor(0xFFFCA5A5);
+        HyperUi.setStartIcon(exitBtn, HyperUi.ICON_CLOSE, 0xFFFCA5A5, 12.5f, 4f);
+        exitBtn.setOnClickListener(v -> {
+            setSplitMenuOpen(false);
+            transitions.performExitSplitAnimated();
+        });
+        actRow.addView(exitBtn, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        mSplitMenuRoot.addView(actRow, aLp);
+
+        mSplitMenuLp = new WindowManager.LayoutParams(
+                dp(ctx, 296),
+                WindowManager.LayoutParams.WRAP_CONTENT,
+                mWinType,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                        | WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH
+                        | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+                        | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                PixelFormat.TRANSLUCENT);
+        mSplitMenuLp.gravity = Gravity.TOP | Gravity.LEFT;
+        mSplitMenuRoot.setOnTouchListener((v, ev) -> {
+            if (ev.getActionMasked() == MotionEvent.ACTION_OUTSIDE && mSplitMenuOpen) {
+                setSplitMenuOpen(false);
+            }
+            return false;
+        });
+    }
+
+    private void cancelAutoHideTimer() {
+        mHandler.removeCallbacks(mAutoHideDockTask);
+        mAutoHideScheduled = false;
+    }
+
+    private void applyDockHidden(boolean hidden) {
+        cancelAutoHideTimer();
+        mDockHidden = hidden;
+        if (hidden) {
+            setPanelOpen(false);
+            setSplitMenuOpen(false);
+            setTaskBubbleOpen(false);
+        }
+        if (mDockRoot != null) {
+            mDockRoot.animate().cancel();
+            mDockRoot.setAlpha(1f);
+            mDockRoot.setTranslationY(0f);
+            mDockRoot.setVisibility(hidden ? View.GONE : View.VISIBLE);
+            if (!hidden) repositionDock();
+        }
+        syncDockEdgeVisibility();
+        bringCursorToFront();
+    }
+
+    private void applyDockHiddenAnimated(boolean hidden) {
+        if (mDockRoot == null || mExtCtx == null) {
+            applyDockHidden(hidden);
+            return;
+        }
+        if (hidden == mDockHidden && ((hidden && mDockRoot.getVisibility() != View.VISIBLE)
+                || (!hidden && mDockRoot.getVisibility() == View.VISIBLE))) {
+            syncDockEdgeVisibility();
+            return;
+        }
+        cancelAutoHideTimer();
+        mDockHidden = hidden;
+        mDockRoot.animate().cancel();
+        if (hidden) {
+            setPanelOpen(false);
+            setSplitMenuOpen(false);
+            setTaskBubbleOpen(false);
+            syncDockEdgeVisibility();
+            float slideDist = dp(mExtCtx, 74);
+            mDockRoot.animate()
+                    .translationY(slideDist)
+                    .alpha(0f)
+                    .setDuration(200L)
+                    .setInterpolator(new AccelerateInterpolator(1.3f))
+                    .withEndAction(() -> {
+                        if (mDockHidden && mDockRoot != null) {
+                            mDockRoot.setVisibility(View.GONE);
+                            mDockRoot.setTranslationY(0f);
+                            mDockRoot.setAlpha(1f);
+                        }
+                        bringCursorToFront();
+                    })
+                    .start();
+        } else {
+            syncDockEdgeVisibility();
+            mDockRoot.setVisibility(View.VISIBLE);
+            repositionDock();
+            mDockRoot.setTranslationY(dp(mExtCtx, 64));
+            mDockRoot.setAlpha(0f);
+            mDockRoot.animate()
+                    .translationY(0f)
+                    .alpha(1f)
+                    .setDuration(200L)
+                    .setInterpolator(new DecelerateInterpolator(1.5f))
+                    .withEndAction(this::bringCursorToFront)
+                    .start();
+        }
+    }
+
+    private void syncDockEdgeVisibility() {
+        if (mDockEdgeTrigger != null) {
+            mDockEdgeTrigger.setVisibility(mDockHidden ? View.VISIBLE : View.GONE);
+        }
+    }
+
+    private void wakeDockFromEdge() {
+        if (mDockHidden) {
+            applyDockHiddenAnimated(false);
+        }
+        evaluateDockAutoHide(true);
+    }
+
+    private void evaluateDockAutoHide(boolean forceDelay) {
+        com.extbridge.helper.sky0458.model.DockAutoHideAction action =
+                com.extbridge.helper.sky0458.service.DockAutoHideService.decide(mDockAutoHide,mExtImeVisible,mIsOnLauncherHome,
+                    mPanelOpen,mSplitMenuOpen,mTaskBubbleOpen,mDockHovered,mTrayPressed,mDockHidden,mAutoHideScheduled,forceDelay);
+        if(action==com.extbridge.helper.sky0458.model.DockAutoHideAction.LEAVE)return;
+        mHandler.removeCallbacks(mAutoHideDockTask);
+        mAutoHideScheduled=false;
+        switch(action){
+            case CANCEL_AND_SHOW:applyDockHiddenAnimated(false);break;
+            case CANCEL_AND_HIDE:applyDockHiddenAnimated(true);break;
+            case SCHEDULE:mAutoHideScheduled=true;mHandler.postDelayed(mAutoHideDockTask,DOCK_AUTO_HIDE_DELAY_MS);break;
+            default:break;
+        }
+    }
+
+    private void switchPanelMode(int mode) {
+        setPanelOpen(false);
+        Toast.makeText(BridgeOverlayEntry.this,
+                "正在切换为【" + DisplayUiText.mirrorModeLabel(mode) + "】...",
+                Toast.LENGTH_SHORT).show();
+        safeBgExecute(() -> {
+            deps.client.setMirrorMode(mode);
+            safePost(this::pollRemoteStateAsync);
+        });
+    }
+
+    private void updatePanelModeChips(int mirrorMode) {
+        boolean isDex = mirrorMode == LegacyUiModes.MIRROR_MODE_DEX;
+        boolean isMir = mirrorMode == LegacyUiModes.MIRROR_MODE_MIRROR;
+        if (mBtnPanelDex != null) {
+            HyperUi.styleHyperChip(mBtnPanelDex, isDex);
+            HyperUi.setStartIcon(mBtnPanelDex, HyperUi.ICON_DEX, isDex ? Color.WHITE : 0xFFD8DEE9, 13f, 5f);
+        }
+        if (mBtnPanelMirror != null) {
+            HyperUi.styleHyperChip(mBtnPanelMirror, isMir);
+            HyperUi.setStartIcon(mBtnPanelMirror, HyperUi.ICON_MIRROR, isMir ? Color.WHITE : 0xFFD8DEE9, 13f, 5f);
+        }
+    }
+
+    private void updateDockAutoHideUi() {
+        if (mBtnPanelHideDock != null) {
+            mBtnPanelHideDock.setText(mDockAutoHide ? "Dock 自动隐藏" : "Dock 固定显示");
+            HyperUi.styleHyperChip(mBtnPanelHideDock, mDockAutoHide);
+            HyperUi.setStartIcon(mBtnPanelHideDock, HyperUi.ICON_PIN,
+                    mDockAutoHide ? Color.WHITE : 0xFFD8DEE9, 13f, 5f);
+        }
+    }
+
+    private void triggerQuickSplitOrMenu() {
+        setPanelOpen(false);
+        if (mLastStatus != null && mLastStatus.splitActive == 1) {
+            setSplitMenuOpen(!mSplitMenuOpen);
+            return;
+        }
+        transitions.performEnterOrAssignSplitAnimated(LegacyUiModes.SPLIT_TOGGLE_QUICK, -1, 0, null, null);
+    }
+
+    private void setSplitMenuOpen(boolean open) {
+        if (open && (mLastStatus == null || mLastStatus.splitActive == 0)) open = false;
+        if (mSplitMenuOpen == open && (mSplitMenuRoot == null || (open && mSplitMenuRoot.getVisibility() == View.VISIBLE))) {
+            return;
+        }
+        mSplitMenuOpen = open;
+        if (open) setTaskBubbleOpen(false);
+        if (mSplitMenuRoot != null && mExtCtx != null) {
+            mSplitMenuRoot.animate().cancel();
+            if (open) {
+                mSplitMenuRoot.setVisibility(View.VISIBLE);
+                repositionSplitMenu();
+                mHandler.removeCallbacks(mAutoHideDockTask);
+                mSplitMenuRoot.setAlpha(0f);
+                mSplitMenuRoot.setTranslationY(dp(mExtCtx, 10));
+                mSplitMenuRoot.setScaleX(0.92f);
+                mSplitMenuRoot.setScaleY(0.92f);
+                mSplitMenuRoot.animate()
+                        .alpha(1f)
+                        .translationY(0f)
+                        .scaleX(1f)
+                        .scaleY(1f)
+                        .setDuration(180L)
+                        .setInterpolator(new DecelerateInterpolator(1.6f))
+                        .withEndAction(this::bringCursorToFront)
+                        .start();
+            } else {
+                evaluateDockAutoHide(false);
+                if (mSplitMenuRoot.getVisibility() == View.VISIBLE) {
+                    mSplitMenuRoot.animate()
+                            .alpha(0f)
+                            .translationY(dp(mExtCtx, 8))
+                            .scaleX(0.94f)
+                            .scaleY(0.94f)
+                            .setDuration(135L)
+                            .setInterpolator(new AccelerateInterpolator(1.3f))
+                            .withEndAction(() -> {
+                                if (!mSplitMenuOpen && mSplitMenuRoot != null) {
+                                    mSplitMenuRoot.setVisibility(View.GONE);
+                                    mSplitMenuRoot.setAlpha(1f);
+                                    mSplitMenuRoot.setTranslationY(0f);
+                                    mSplitMenuRoot.setScaleX(1f);
+                                    mSplitMenuRoot.setScaleY(1f);
+                                }
+                            })
+                            .start();
+                } else {
+                    mSplitMenuRoot.setVisibility(View.GONE);
+                }
+            }
+        }
+        bringCursorToFront();
+    }
+
+    private void updateSplitUi(LegacyStatusRecord st) {
+        boolean active = st != null && st.connected && st.vdId > 0 && st.mirrorMode != 1 && st.splitActive == 1;
+        syncOverlayHostSurface(false);
+        if (mBtnDockSplit != null) {
+            mBtnDockSplit.setText("分屏");
+            HyperUi.setStartIcon(mBtnDockSplit, HyperUi.ICON_SPLIT, Color.WHITE, 12.5f, 4f);
+            GradientDrawable bg = (GradientDrawable) mBtnDockSplit.getBackground();
+            bg.setColor(active ? HyperUi.HYPER_BLUE : 0x22FFFFFF);
+        }
+        if (mBtnPanelSplit != null) {
+            mBtnPanelSplit.setText(active ? "退出分屏" : "一键分屏");
+            HyperUi.styleHyperChip(mBtnPanelSplit, active);
+            HyperUi.setStartIcon(mBtnPanelSplit, HyperUi.ICON_SPLIT,
+                    active ? Color.WHITE : 0xFFD8DEE9, 13f, 5f);
+        }
+        if (mSplitSwapBtn != null) {
+            mSplitSwapBtn.setText(mOverlayH > mOverlayW ? "上下互换" : "左右互换");
+            HyperUi.setStartIcon(mSplitSwapBtn, HyperUi.ICON_SWAP, 0xFFE2E8F0, 12.5f, 4f);
+        }
+        int curPct = (st != null && st.splitRatioPct > 0) ? st.splitRatioPct : 50;
+        for (int i = 0; i < SPLIT_PRESET_PCTS.length; i++) {
+            TextView tv = mSplitRatioBtns[i];
+            if (tv == null) continue;
+            boolean sel = Math.abs(curPct - SPLIT_PRESET_PCTS[i]) <= 3;
+            HyperUi.styleHyperChip(tv, sel);
+        }
+
+        boolean singleEmpty = st != null
+                && ((st.splitSlot0Pkg == null || st.splitSlot0Pkg.isEmpty())
+                        != (st.splitSlot1Pkg == null || st.splitSlot1Pkg.isEmpty()));
+        boolean hasTwoOrSlot = active && (!mIsOnLauncherHome || singleEmpty);
+        if (mSplitDividerRoot != null) {
+            if (hasTwoOrSlot) {
+                float targetRatio = Math.max(25, Math.min(75, curPct)) / 100f;
+                boolean wasHidden = mSplitDividerRoot.getVisibility() != View.VISIBLE;
+                if (wasHidden) {
+                    mSplitDividerRoot.animate().cancel();
+                    mSplitDividerRoot.setVisibility(View.VISIBLE);
+                    positionSplitDividerAt(targetRatio, false);
+                    mSplitDividerRoot.setAlpha(0f);
+                    mSplitDividerRoot.setScaleX(0.55f);
+                    mSplitDividerRoot.setScaleY(0.55f);
+                    mSplitDividerRoot.animate()
+                            .alpha(1f)
+                            .scaleX(1f)
+                            .scaleY(1f)
+                            .setDuration(230L)
+                            .setInterpolator(new OvershootInterpolator(1.5f))
+                            .start();
+                } else if (!mSplitDragging && !transitions.dividerAnimating()) {
+                    positionSplitDividerAt(targetRatio, false);
+                }
+            } else {
+                if (mSplitDividerRoot.getVisibility() == View.VISIBLE) {
+                    mSplitDividerRoot.animate().cancel();
+                    mSplitDividerRoot.setVisibility(View.GONE);
+                    mSplitDividerRoot.setAlpha(1f);
+                    mSplitDividerRoot.setScaleX(1f);
+                    mSplitDividerRoot.setScaleY(1f);
+                }
+                if (mSplitMenuOpen) setSplitMenuOpen(false);
+            }
+        }
+        bringCursorToFront();
+    }
+
+    private void repositionSplitDivider() {
+        int pct = (mLastStatus != null && mLastStatus.splitRatioPct > 0) ? mLastStatus.splitRatioPct : 50;
+        positionSplitDividerAt(Math.max(25, Math.min(75, pct)) / 100f, mSplitDragging);
+    }
+
+    private void positionSplitDividerAt(float ratio, boolean dragging) {
+        if (mSplitDividerRoot == null || mSplitDividerLp == null || mExtCtx == null) return;
+        int surfW = Math.max(600, mOverlayW);
+        int surfH = Math.max(600, mOverlayH);
+        if (mInLauncherHost && deps.launcherHost.state().host != null && deps.launcherHost.state().host.getWidth() > 0 && deps.launcherHost.state().host.getHeight() > 0) {
+            surfW = deps.launcherHost.state().host.getWidth();
+            surfH = deps.launcherHost.state().host.getHeight();
+        }
+        boolean port = surfH > surfW;
+        int w = port ? dp(mExtCtx, 80) : dp(mExtCtx, 26);
+        int h = port ? dp(mExtCtx, 26) : dp(mExtCtx, 80);
+        float r = Math.max(0.25f, Math.min(0.75f, ratio));
+        transitions.setDisplayedRatio(r);
+        int pct = Math.round(r * 100f);
+
+        int x = port ? (surfW - w) / 2 : Math.max(0, Math.min(surfW - w, Math.round(surfW * r) - w / 2));
+        int y = port ? Math.max(0, Math.min(surfH - h, Math.round(surfH * r) - h / 2)) : (surfH - h) / 2;
+
+        if (mSplitDividerPill != null) {
+            mSplitDividerPill.setText(port ? ("⋯ " + pct + "%") : ("⋮\n" + pct));
+            Drawable bg = mSplitDividerPill.getBackground();
+            if (bg instanceof GradientDrawable) {
+                ((GradientDrawable) bg).setStroke(dp(mExtCtx, dragging ? 2 : 1), dragging ? 0xFF38BDF8 : 0x8838BDF8);
+                ((GradientDrawable) bg).setColor(dragging ? 0xF50284C7 : 0xE00F172A);
+            }
+        }
+
+        mSplitDividerLp.width = w;
+        mSplitDividerLp.height = h;
+        mSplitDividerLp.x = x;
+        mSplitDividerLp.y = y;
+        mSplitDividerPortrait = port;
+
+        if (mInLauncherHost) {
+            ViewGroup.LayoutParams raw = mSplitDividerRoot.getLayoutParams();
+            if (raw instanceof FrameLayout.LayoutParams) {
+                FrameLayout.LayoutParams flp = (FrameLayout.LayoutParams) raw;
+                flp.gravity = Gravity.TOP | Gravity.LEFT;
+                flp.width = w;
+                flp.height = h;
+                flp.leftMargin = x;
+                flp.topMargin = y;
+                mSplitDividerRoot.setLayoutParams(flp);
+            }
+        } else if (mExtWm != null) {
+            try { mExtWm.updateViewLayout(mSplitDividerRoot, mSplitDividerLp); } catch (Throwable ignored) {}
+        }
+    }
+
+    private void repositionSplitMenu() {
+        if (mSplitMenuRoot == null || mSplitMenuLp == null || mExtCtx == null) return;
+        int surfW = Math.max(600, mOverlayW);
+        int surfH = Math.max(600, mOverlayH);
+        if (mInLauncherHost && deps.launcherHost.state().host != null && deps.launcherHost.state().host.getWidth() > 0 && deps.launcherHost.state().host.getHeight() > 0) {
+            surfW = deps.launcherHost.state().host.getWidth();
+            surfH = deps.launcherHost.state().host.getHeight();
+        }
+        int fixedMenuW = dp(mExtCtx, 296);
+        mSplitMenuRoot.measure(
+                View.MeasureSpec.makeMeasureSpec(fixedMenuW, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(surfH, View.MeasureSpec.AT_MOST));
+        int mw = fixedMenuW;
+        int mh = Math.max(dp(mExtCtx, 96), mSplitMenuRoot.getMeasuredHeight());
+        int pct = (mLastStatus != null && mLastStatus.splitRatioPct > 0) ? mLastStatus.splitRatioPct : 50;
+        float r = Math.max(0.25f, Math.min(0.75f, pct / 100f));
+        boolean port = surfH > surfW;
+        int x = port ? (surfW - mw) / 2 : Math.max(dp(mExtCtx, 12), Math.min(surfW - mw - dp(mExtCtx, 12), Math.round(surfW * r) - mw / 2));
+        int y = port ? Math.max(dp(mExtCtx, 12), Math.min(surfH - mh - dp(mExtCtx, 80), Math.round(surfH * r) - mh - dp(mExtCtx, 22)))
+                     : Math.max(dp(mExtCtx, 12), (surfH - mh) / 2 - dp(mExtCtx, 90));
+        mSplitMenuLp.x = x;
+        mSplitMenuLp.y = y;
+        if (mInLauncherHost) {
+            ViewGroup.LayoutParams raw = mSplitMenuRoot.getLayoutParams();
+            if (raw instanceof FrameLayout.LayoutParams) {
+                FrameLayout.LayoutParams flp = (FrameLayout.LayoutParams) raw;
+                flp.gravity = Gravity.TOP | Gravity.LEFT;
+                flp.leftMargin = x;
+                flp.topMargin = y;
+                mSplitMenuRoot.setLayoutParams(flp);
+            }
+        } else if (mExtWm != null) {
+            try { mExtWm.updateViewLayout(mSplitMenuRoot, mSplitMenuLp); } catch (Throwable ignored) {}
+        }
+    }
+
+    private void bringCursorToFront() {
+        if (mCursorView == null) return;
+        try {
+            if (mInLauncherHost) {
+                mCursorView.bringToFront();
+            } else if (mExtWm != null && mCursorView.getParent() != null) {
+                mCursorView.setElevation(dp(mExtCtx != null ? mExtCtx : this, 48));
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    private void buildCursorOverlay(Context ctx, LegacyStatusRecord st) {
+        mCursorView = new CursorView(ctx);
+        mCursorView.setElevation(dp(ctx, 48));
+        mCursorView.setTranslationZ(dp(ctx, 48));
+        mCursorLp = new WindowManager.LayoutParams(
+                44, 44,
+                mWinType,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                        | WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+                        | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+                        | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                PixelFormat.TRANSLUCENT);
+        mCursorLp.gravity = Gravity.TOP | Gravity.LEFT;
+        mCursorLp.x = Math.round(st.cursorX) - 6;
+        mCursorLp.y = Math.round(st.cursorY) - 4;
+        mCursorView.setVisibility(View.GONE);
+    }
+
+    private void addGridTile(LinearLayout row, View tileRoot, boolean marginRight) {
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        if (marginRight && mExtCtx != null) lp.rightMargin = dp(mExtCtx, 10);
+        row.addView(tileRoot, lp);
+    }
+
+    private TextView makeFooterChip(Context ctx, String txt) {
+        TextView tv = new TextView(ctx);
+        tv.setText(txt);
+        tv.setTextColor(0xFFD8DEE9);
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+        tv.setGravity(Gravity.CENTER_VERTICAL);
+        tv.setPadding(dp(ctx, 11), dp(ctx, 6), dp(ctx, 11), dp(ctx, 6));
+        HyperUi.styleHyperChip(tv, false);
+        return tv;
+    }
+
+    private void setPanelOpen(boolean open) {
+        mHandler.removeCallbacks(mOutsideDismissTask);
+        if (mPanelOpen == open && (mPanelRoot == null || (open && mPanelRoot.getVisibility() == View.VISIBLE))) {
+            return;
+        }
+        mPanelOpen = open;
+        updateTrayPillBackground(open);
+        if (open) {
+            setSplitMenuOpen(false);
+            setTaskBubbleOpen(false);
+            cancelAutoHideTimer();
+            if (mDockHidden) applyDockHiddenAnimated(false);
+        } else {
+            evaluateDockAutoHide(false);
+        }
+        if (mPanelRoot == null || mPanelCard == null || mExtCtx == null) return;
+
+        mPanelCard.animate().cancel();
+        if (open) {
+            mPanelRoot.setVisibility(View.VISIBLE);
+            repositionPanel();
+            refreshLocalHardwareViews();
+            pollRemoteStateAsync();
+            mPanelCard.setAlpha(0f);
+            mPanelCard.setTranslationY(dp(mExtCtx, 18));
+            mPanelCard.setScaleX(0.94f);
+            mPanelCard.setScaleY(0.94f);
+            mPanelCard.post(() -> {
+                if (!mPanelOpen || mPanelCard == null) return;
+                int w = mPanelCard.getWidth();
+                int h = mPanelCard.getHeight();
+                if (w > 0 && h > 0) {
+                    mPanelCard.setPivotX(w * 0.85f);
+                    mPanelCard.setPivotY(h);
+                }
+                mPanelCard.animate()
+                        .alpha(1f)
+                        .translationY(0f)
+                        .scaleX(1f)
+                        .scaleY(1f)
+                        .setDuration(200L)
+                        .setInterpolator(new DecelerateInterpolator(1.6f))
+                        .withEndAction(this::bringCursorToFront)
+                        .start();
+            });
+        } else {
+            int w = mPanelCard.getWidth();
+            int h = mPanelCard.getHeight();
+            if (w > 0 && h > 0) {
+                mPanelCard.setPivotX(w * 0.85f);
+                mPanelCard.setPivotY(h);
+            }
+            mPanelCard.animate()
+                    .alpha(0f)
+                    .translationY(dp(mExtCtx, 14))
+                    .scaleX(0.95f)
+                    .scaleY(0.95f)
+                    .setDuration(150L)
+                    .setInterpolator(new AccelerateInterpolator(1.3f))
+                    .withEndAction(() -> {
+                        if (!mPanelOpen && mPanelRoot != null) {
+                            mPanelRoot.setVisibility(View.GONE);
+                        }
+                    })
+                    .start();
+        }
+    }
+
+    private void buildTaskBubbleOverlay(Context ctx) {
+        mTaskBubbleRoot = new LinearLayout(ctx);
+        mTaskBubbleRoot.setOrientation(LinearLayout.VERTICAL);
+        mTaskBubbleRoot.setGravity(Gravity.LEFT);
+        mTaskBubbleRoot.setClipChildren(false);
+        mTaskBubbleRoot.setClipToPadding(false);
+        mTaskBubbleRoot.setVisibility(View.GONE);
+
+        mTaskBubbleCard = new LinearLayout(ctx);
+        mTaskBubbleCard.setOrientation(LinearLayout.VERTICAL);
+        mTaskBubbleCard.setPadding(dp(ctx, 8), dp(ctx, 8), dp(ctx, 8), dp(ctx, 8));
+        mTaskBubbleCard.setElevation(dp(ctx, 18));
+        GradientDrawable cardBg = new GradientDrawable();
+        cardBg.setColor(0xF20F172A);
+        cardBg.setCornerRadius(dp(ctx, 16));
+        cardBg.setStroke(1, 0x55FFFFFF);
+        mTaskBubbleCard.setBackground(cardBg);
+
+        // Header: icon + app title + current state chip
+        LinearLayout header = new LinearLayout(ctx);
+        header.setOrientation(LinearLayout.HORIZONTAL);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        header.setPadding(dp(ctx, 6), dp(ctx, 3), dp(ctx, 6), dp(ctx, 7));
+
+        mBubbleIcon = new ImageView(ctx);
+        mBubbleIcon.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        LinearLayout.LayoutParams icLp = new LinearLayout.LayoutParams(dp(ctx, 20), dp(ctx, 20));
+        icLp.rightMargin = dp(ctx, 8);
+        header.addView(mBubbleIcon, icLp);
+
+        mBubbleTitle = new TextView(ctx);
+        mBubbleTitle.setTextColor(0xFFF8FAFC);
+        mBubbleTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        mBubbleTitle.getPaint().setFakeBoldText(true);
+        mBubbleTitle.setSingleLine(true);
+        mBubbleTitle.setEllipsize(TextUtils.TruncateAt.END);
+        mBubbleTitle.setMaxWidth(dp(ctx, 130));
+        LinearLayout.LayoutParams ttLp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        ttLp.rightMargin = dp(ctx, 6);
+        header.addView(mBubbleTitle, ttLp);
+
+        mBubbleModeTag = new TextView(ctx);
+        mBubbleModeTag.setTextSize(TypedValue.COMPLEX_UNIT_SP, 9.5f);
+        mBubbleModeTag.setTextColor(0xFFBAE6FD);
+        mBubbleModeTag.setPadding(dp(ctx, 6), dp(ctx, 2), dp(ctx, 6), dp(ctx, 2));
+        GradientDrawable tagBg = new GradientDrawable();
+        tagBg.setColor(0x440284C7);
+        tagBg.setCornerRadius(dp(ctx, 8));
+        mBubbleModeTag.setBackground(tagBg);
+        header.addView(mBubbleModeTag);
+        mTaskBubbleCard.addView(header);
+
+        View sep = new View(ctx);
+        sep.setBackgroundColor(0x22FFFFFF);
+        LinearLayout.LayoutParams sepLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 1);
+        sepLp.bottomMargin = dp(ctx, 5);
+        mTaskBubbleCard.addView(sep, sepLp);
+
+        // Action 1: Exit accidental Freeform small window back to fullscreen (enabling Freeform is disabled in DeX)
+        mBubbleFreeformBtn = makeBubbleRowBtn(ctx, "退出小窗（恢复全屏）", 0xFFE2E8F0, HyperUi.CHIP_ACTIVE_BG);
+        HyperUi.setStartIcon(mBubbleFreeformBtn, HyperUi.ICON_WINDOW, 0xFFE2E8F0, 13f, 5f);
+        mBubbleFreeformBtn.setVisibility(View.GONE);
+        mBubbleFreeformBtn.setOnClickListener(v -> {
+            LegacyTaskRecord target = mBubbleTask;
+            String targetLbl = mBubbleLabel;
+            setTaskBubbleOpen(false);
+            if (target == null || !target.isFreeform()) return;
+            safeBgExecute(() -> {
+                int res = deps.client.toggleTaskFreeform(target.taskId, target.pkg, 0);
+                safePost(() -> {
+                    Toast.makeText(BridgeOverlayEntry.this,
+                            res == 0 ? ("已恢复全屏：" + targetLbl) : ("恢复全屏失败：" + targetLbl),
+                            Toast.LENGTH_SHORT).show();
+                    pollRemoteStateAsync();
+                });
+            });
+        });
+        mTaskBubbleCard.addView(mBubbleFreeformBtn);
+
+        // Action 2: Quick split left/top or right/bottom
+        LinearLayout splitRow = new LinearLayout(ctx);
+        splitRow.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams srLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        srLp.topMargin = dp(ctx, 4);
+
+        mBubbleSplit0Btn = makeBubbleRowBtn(ctx, "放入左屏", 0xFFBAE6FD, HyperUi.CHIP_ACTIVE_BG);
+        mBubbleSplit0Btn.setGravity(Gravity.CENTER);
+        mBubbleSplit0Btn.setPadding(dp(ctx, 8), dp(ctx, 6), dp(ctx, 8), dp(ctx, 6));
+        HyperUi.setStartIcon(mBubbleSplit0Btn, HyperUi.ICON_SPLIT, 0xFFBAE6FD, 12.5f, 4f);
+        mBubbleSplit0Btn.setOnClickListener(v -> {
+            LegacyTaskRecord target = mBubbleTask;
+            setTaskBubbleOpen(false);
+            if (target == null) return;
+            transitions.performEnterOrAssignSplitAnimated(LegacyUiModes.SPLIT_ASSIGN_LEFT_TOP, 0, target.taskId, target.pkg, null);
+        });
+        LinearLayout.LayoutParams s0Lp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        s0Lp.rightMargin = dp(ctx, 5);
+        splitRow.addView(mBubbleSplit0Btn, s0Lp);
+
+        mBubbleSplit1Btn = makeBubbleRowBtn(ctx, "放入右屏", 0xFFBAE6FD, HyperUi.CHIP_ACTIVE_BG);
+        mBubbleSplit1Btn.setGravity(Gravity.CENTER);
+        mBubbleSplit1Btn.setPadding(dp(ctx, 8), dp(ctx, 6), dp(ctx, 8), dp(ctx, 6));
+        HyperUi.setStartIcon(mBubbleSplit1Btn, HyperUi.ICON_SPLIT, 0xFFBAE6FD, 12.5f, 4f);
+        mBubbleSplit1Btn.setOnClickListener(v -> {
+            LegacyTaskRecord target = mBubbleTask;
+            setTaskBubbleOpen(false);
+            if (target == null) return;
+            transitions.performEnterOrAssignSplitAnimated(LegacyUiModes.SPLIT_ASSIGN_RIGHT_BOTTOM, 1, target.taskId, target.pkg, null);
+        });
+        splitRow.addView(mBubbleSplit1Btn, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        mTaskBubbleCard.addView(splitRow, srLp);
+
+        // Action 3: Close app
+        mBubbleCloseBtn = makeBubbleRowBtn(ctx, "关闭应用", 0xFFFCA5A5, 0x36EF4444);
+        HyperUi.setStartIcon(mBubbleCloseBtn, HyperUi.ICON_CLOSE, 0xFFFCA5A5, 12.5f, 5f);
+        LinearLayout.LayoutParams clLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        clLp.topMargin = dp(ctx, 4);
+        mBubbleCloseBtn.setOnClickListener(v -> {
+            LegacyTaskRecord target = mBubbleTask;
+            String targetLbl = mBubbleLabel;
+            setTaskBubbleOpen(false);
+            if (target == null) return;
+            safeBgExecute(() -> {
+                boolean ok = target.taskId > 0 && deps.client.removeTask(target.taskId);
+                safePost(() -> {
+                    Toast.makeText(BridgeOverlayEntry.this,
+                            ok ? ("已关闭：" + targetLbl) : ("暂无运行任务：" + targetLbl),
+                            Toast.LENGTH_SHORT).show();
+                    pollRemoteStateAsync();
+                });
+            });
+        });
+        mTaskBubbleCard.addView(mBubbleCloseBtn, clLp);
+
+        mTaskBubbleRoot.addView(mTaskBubbleCard, new LinearLayout.LayoutParams(
+                dp(ctx, 214), LinearLayout.LayoutParams.WRAP_CONTENT));
+
+        // Downward pointer triangle like Android launcher shortcut bubble
+        mBubbleTriangle = new View(ctx) {
+            private final Paint mFill = new Paint(Paint.ANTI_ALIAS_FLAG);
+            private final Paint mStroke = new Paint(Paint.ANTI_ALIAS_FLAG);
+            private final Path mPath = new Path();
+            {
+                mFill.setColor(0xF20F172A);
+                mFill.setStyle(Paint.Style.FILL);
+                mStroke.setColor(0x55FFFFFF);
+                mStroke.setStyle(Paint.Style.STROKE);
+                mStroke.setStrokeWidth(1.5f);
+            }
+            @Override
+            protected void onDraw(Canvas canvas) {
+                float w = getWidth();
+                float h = getHeight();
+                mPath.reset();
+                mPath.moveTo(0f, 0f);
+                mPath.lineTo(w, 0f);
+                mPath.lineTo(w * 0.5f, h);
+                mPath.close();
+                canvas.drawPath(mPath, mFill);
+                canvas.drawLine(0f, 0f, w * 0.5f, h, mStroke);
+                canvas.drawLine(w, 0f, w * 0.5f, h, mStroke);
+            }
+        };
+        mTaskBubbleRoot.addView(mBubbleTriangle, new LinearLayout.LayoutParams(dp(ctx, 18), dp(ctx, 9)));
+
+        mTaskBubbleLp = new WindowManager.LayoutParams(
+                WindowManager.LayoutParams.WRAP_CONTENT,
+                WindowManager.LayoutParams.WRAP_CONTENT,
+                mWinType,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                        | WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH
+                        | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+                        | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                PixelFormat.TRANSLUCENT);
+        mTaskBubbleLp.gravity = Gravity.TOP | Gravity.LEFT;
+        mTaskBubbleRoot.setOnTouchListener((v, ev) -> {
+            if (ev.getActionMasked() == MotionEvent.ACTION_OUTSIDE && mTaskBubbleOpen) {
+                setTaskBubbleOpen(false);
+            }
+            return false;
+        });
+    }
+
+    private TextView makeBubbleRowBtn(Context ctx, String text, int textColor, int hoverColor) {
+        TextView tv = new TextView(ctx);
+        tv.setText(text);
+        tv.setTextColor(textColor);
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        tv.setSingleLine(true);
+        tv.setPadding(dp(ctx, 10), dp(ctx, 7), dp(ctx, 10), dp(ctx, 7));
+
+        GradientDrawable hi = new GradientDrawable();
+        hi.setColor(hoverColor);
+        hi.setCornerRadius(dp(ctx, 10));
+        GradientDrawable normal = new GradientDrawable();
+        normal.setColor(0x16FFFFFF);
+        normal.setCornerRadius(dp(ctx, 10));
+        android.graphics.drawable.StateListDrawable sld = new android.graphics.drawable.StateListDrawable();
+        sld.addState(new int[]{android.R.attr.state_pressed}, hi);
+        sld.addState(new int[]{android.R.attr.state_hovered}, hi);
+        sld.addState(new int[]{}, normal);
+        tv.setBackground(sld);
+        return tv;
+    }
+
+    private void showTaskBubble(View anchor, LegacyTaskRecord t, String label, Drawable icon) {
+        if (mTaskBubbleRoot == null || mExtCtx == null || t == null) return;
+        mLastBubbleOpenMs = SystemClock.uptimeMillis();
+        mBubbleTask = t;
+        mBubbleLabel = (label != null && !label.isEmpty()) ? label : t.pkg;
+        setPanelOpen(false);
+        setSplitMenuOpen(false);
+
+        if (mBubbleIcon != null) mBubbleIcon.setImageDrawable(cloneDrawable(icon));
+        if (mBubbleTitle != null) mBubbleTitle.setText(mBubbleLabel);
+        if (mBubbleModeTag != null) {
+            mBubbleModeTag.setText(t.isFreeform() ? "小窗" : (t.isInSplit() ? "分屏" : (t.isRunning() ? "运行中" : "后台")));
+        }
+        if (mBubbleFreeformBtn != null) {
+            mBubbleFreeformBtn.setVisibility(t.isFreeform() ? View.VISIBLE : View.GONE);
+            mBubbleFreeformBtn.setText("退出小窗（恢复全屏）");
+        }
+        boolean port = mOverlayH > mOverlayW;
+        if (mBubbleSplit0Btn != null) mBubbleSplit0Btn.setText(port ? "放入上屏" : "放入左屏");
+        if (mBubbleSplit1Btn != null) mBubbleSplit1Btn.setText(port ? "放入下屏" : "放入右屏");
+        if (mBubbleCloseBtn != null) {
+            mBubbleCloseBtn.setEnabled(t.taskId > 0);
+            mBubbleCloseBtn.setAlpha(t.taskId > 0 ? 1f : 0.45f);
+        }
+
+        // Compute anchor horizontal center on virtual display
+        int surfW = Math.max(600, mOverlayW);
+        if (mInLauncherHost && deps.launcherHost.state().host != null && deps.launcherHost.state().host.getWidth() > 0) {
+            surfW = deps.launcherHost.state().host.getWidth();
+        }
+        int anchorCx = surfW / 2;
+        if (anchor != null && mDockRoot != null && mDockRoot.getWidth() > 0) {
+            int[] dockLoc = new int[2];
+            int[] slotLoc = new int[2];
+            mDockRoot.getLocationOnScreen(dockLoc);
+            anchor.getLocationOnScreen(slotLoc);
+            int relX = slotLoc[0] - dockLoc[0];
+            int dockLeft = mInLauncherHost ? mDockRoot.getLeft() : (surfW - mDockRoot.getWidth()) / 2;
+            anchorCx = dockLeft + relX + anchor.getWidth() / 2;
+        }
+        mBubbleAnchorCenterX = anchorCx;
+        setTaskBubbleOpen(true);
+    }
+
+    private void setTaskBubbleOpen(boolean open) {
+        if (open && mBubbleTask == null) open = false;
+        if (mTaskBubbleOpen == open && (mTaskBubbleRoot == null || (open && mTaskBubbleRoot.getVisibility() == View.VISIBLE))) {
+            return;
+        }
+        mTaskBubbleOpen = open;
+        if (mTaskBubbleRoot != null) {
+            if (open) {
+                mTaskBubbleRoot.setVisibility(View.VISIBLE);
+                repositionTaskBubble();
+                mHandler.removeCallbacks(mAutoHideDockTask);
+                if (mTaskBubbleCard != null) {
+                    mTaskBubbleCard.animate().cancel();
+                    mTaskBubbleCard.setAlpha(0f);
+                    mTaskBubbleCard.setTranslationY(dp(mExtCtx, 10));
+                    mTaskBubbleCard.setScaleX(0.92f);
+                    mTaskBubbleCard.setScaleY(0.92f);
+                    mTaskBubbleCard.animate()
+                            .alpha(1f)
+                            .translationY(0f)
+                            .scaleX(1f)
+                            .scaleY(1f)
+                            .setDuration(155L)
+                            .setInterpolator(new DecelerateInterpolator(1.5f))
+                            .withEndAction(this::bringCursorToFront)
+                            .start();
+                }
+            } else {
+                evaluateDockAutoHide(false);
+                if (mTaskBubbleCard != null && mTaskBubbleRoot.getVisibility() == View.VISIBLE && mExtCtx != null) {
+                    mTaskBubbleCard.animate().cancel();
+                    mTaskBubbleCard.animate()
+                            .alpha(0f)
+                            .translationY(dp(mExtCtx, 8))
+                            .scaleX(0.93f)
+                            .scaleY(0.93f)
+                            .setDuration(125L)
+                            .setInterpolator(new AccelerateInterpolator(1.3f))
+                            .withEndAction(() -> {
+                                if (!mTaskBubbleOpen && mTaskBubbleRoot != null) {
+                                    mTaskBubbleRoot.setVisibility(View.GONE);
+                                    if (mTaskBubbleCard != null) {
+                                        mTaskBubbleCard.setAlpha(1f);
+                                        mTaskBubbleCard.setTranslationY(0f);
+                                        mTaskBubbleCard.setScaleX(1f);
+                                        mTaskBubbleCard.setScaleY(1f);
+                                    }
+                                }
+                            })
+                            .start();
+                } else {
+                    mTaskBubbleRoot.setVisibility(View.GONE);
+                }
+            }
+        }
+        bringCursorToFront();
+    }
+
+    private void repositionTaskBubble() {
+        if (mTaskBubbleRoot == null || mTaskBubbleLp == null || mExtCtx == null) return;
+        int surfW = Math.max(600, mOverlayW);
+        int surfH = Math.max(600, mOverlayH);
+        if (mInLauncherHost && deps.launcherHost.state().host != null && deps.launcherHost.state().host.getWidth() > 0 && deps.launcherHost.state().host.getHeight() > 0) {
+            surfW = deps.launcherHost.state().host.getWidth();
+            surfH = deps.launcherHost.state().host.getHeight();
+        }
+        mTaskBubbleRoot.measure(
+                View.MeasureSpec.makeMeasureSpec(surfW, View.MeasureSpec.AT_MOST),
+                View.MeasureSpec.makeMeasureSpec(surfH, View.MeasureSpec.AT_MOST));
+        int bw = Math.max(dp(mExtCtx, 214), mTaskBubbleRoot.getMeasuredWidth());
+        int bh = Math.max(dp(mExtCtx, 140), mTaskBubbleRoot.getMeasuredHeight());
+
+        int dockH = (mDockRoot != null && mDockRoot.getHeight() > 0) ? mDockRoot.getHeight() : dp(mExtCtx, 46);
+        int anchorTop = (mInLauncherHost && mDockRoot != null && mDockRoot.getHeight() > 0)
+                ? mDockRoot.getTop()
+                : (surfH - dp(mExtCtx, 10) - dockH);
+
+        int margin = dp(mExtCtx, 12);
+        int x = Math.max(margin, Math.min(surfW - bw - margin, mBubbleAnchorCenterX - bw / 2));
+        int y = Math.max(margin, anchorTop - bh - dp(mExtCtx, 4));
+
+        if (mBubbleTriangle != null) {
+            int triW = dp(mExtCtx, 18);
+            int triX = Math.max(dp(mExtCtx, 16), Math.min(bw - triW - dp(mExtCtx, 16), (mBubbleAnchorCenterX - x) - triW / 2));
+            mBubbleTriangle.setTranslationX(triX);
+        }
+
+        mTaskBubbleLp.x = x;
+        mTaskBubbleLp.y = y;
+        if (mInLauncherHost) {
+            ViewGroup.LayoutParams raw = mTaskBubbleRoot.getLayoutParams();
+            if (raw instanceof FrameLayout.LayoutParams) {
+                FrameLayout.LayoutParams flp = (FrameLayout.LayoutParams) raw;
+                flp.gravity = Gravity.TOP | Gravity.LEFT;
+                flp.leftMargin = x;
+                flp.topMargin = y;
+                mTaskBubbleRoot.setLayoutParams(flp);
+            }
+        } else if (mExtWm != null) {
+            try { mExtWm.updateViewLayout(mTaskBubbleRoot, mTaskBubbleLp); } catch (Throwable ignored) {}
+        }
+    }
+
+    private void updateTrayPillBackground(boolean active) {
+        if (mTrayBtn == null || mExtCtx == null) return;
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(active ? 0x45A6D8E8 : 0x1EFFFFFF);
+        bg.setCornerRadius(dp(mExtCtx, 14));
+        if (active) bg.setStroke(1, 0x80A6D8E8);
+        mTrayBtn.setBackground(bg);
+    }
+
+    private void repositionDock() {
+        if (mDockRoot == null || mDockLp == null || mExtCtx == null) return;
+        try {
+            int surfW = mOverlayW;
+            if (mInLauncherHost && deps.launcherHost.state().host != null && deps.launcherHost.state().host.getWidth() > 0) {
+                surfW = deps.launcherHost.state().host.getWidth();
+            }
+            int dw = mDockRoot.getWidth();
+            int maxW = Math.max(200, surfW - dp(mExtCtx, 20));
+            int targetW = dw > maxW ? maxW : WindowManager.LayoutParams.WRAP_CONTENT;
+            int bottomMargin = dp(mExtCtx, 10);
+            mDockLp.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
+            mDockLp.width = targetW;
+            mDockLp.x = 0;
+            mDockLp.y = bottomMargin;
+            if (mInLauncherHost) {
+                ViewGroup.LayoutParams raw = mDockRoot.getLayoutParams();
+                if (raw instanceof FrameLayout.LayoutParams) {
+                    FrameLayout.LayoutParams flp = (FrameLayout.LayoutParams) raw;
+                    int wantGravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
+                    if (flp.width != targetW || flp.gravity != wantGravity
+                            || flp.leftMargin != 0 || flp.topMargin != 0 || flp.bottomMargin != bottomMargin) {
+                        flp.gravity = wantGravity;
+                        flp.width = targetW;
+                        flp.leftMargin = 0;
+                        flp.topMargin = 0;
+                        flp.bottomMargin = bottomMargin;
+                        mDockRoot.setLayoutParams(flp);
+                    }
+                }
+            } else if (mExtWm != null) {
+                mExtWm.updateViewLayout(mDockRoot, mDockLp);
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    private void repositionPanel() {
+        if (mPanelRoot == null || mPanelLp == null || mExtCtx == null) return;
+        try {
+            int surfW = mOverlayW;
+            int surfH = mOverlayH;
+            if (mInLauncherHost && deps.launcherHost.state().host != null) {
+                if (deps.launcherHost.state().host.getWidth() > 0) surfW = deps.launcherHost.state().host.getWidth();
+                if (deps.launcherHost.state().host.getHeight() > 0) surfH = deps.launcherHost.state().host.getHeight();
+            }
+            int pw = mPanelRoot.getWidth();
+            int ph = mPanelRoot.getHeight();
+            if (pw <= 0) pw = dp(mExtCtx, 338);
+            if (ph <= 0) ph = dp(mExtCtx, 320);
+
+            int dockW = (mDockRoot != null && mDockRoot.getWidth() > 0) ? mDockRoot.getWidth() : dp(mExtCtx, 520);
+            int dockH = (mDockRoot != null && mDockRoot.getHeight() > 0) ? mDockRoot.getHeight() : dp(mExtCtx, 46);
+            int dockBottomMargin = dp(mExtCtx, 10);
+            int anchorRight = (mInLauncherHost && mDockRoot != null && mDockRoot.getWidth() > 0)
+                    ? mDockRoot.getRight()
+                    : ((surfW + dockW) / 2);
+            int anchorTop = (mInLauncherHost && mDockRoot != null && mDockRoot.getHeight() > 0)
+                    ? mDockRoot.getTop()
+                    : (surfH - dockBottomMargin - dockH);
+
+            int x = Math.min(surfW - pw - dp(mExtCtx, 14), Math.max(dp(mExtCtx, 14), anchorRight - pw));
+            int y = Math.max(dp(mExtCtx, 14), anchorTop - ph - dp(mExtCtx, 10));
+            mPanelLp.x = x;
+            mPanelLp.y = y;
+            if (mInLauncherHost) {
+                ViewGroup.LayoutParams raw = mPanelRoot.getLayoutParams();
+                if (raw instanceof FrameLayout.LayoutParams) {
+                    FrameLayout.LayoutParams flp = (FrameLayout.LayoutParams) raw;
+                    if (flp.leftMargin != x || flp.topMargin != y) {
+                        flp.gravity = Gravity.TOP | Gravity.LEFT;
+                        flp.leftMargin = x;
+                        flp.topMargin = y;
+                        mPanelRoot.setLayoutParams(flp);
+                    }
+                }
+            } else if (mExtWm != null) {
+                mExtWm.updateViewLayout(mPanelRoot, mPanelLp);
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    private void updateInputToggleUi(int inputToExt) {
+        if (mBtnToggle != null) {
+            mBtnToggle.setText(inputToExt == 1 ? "外接" : "本机");
+            HyperUi.setStartIcon(mBtnToggle, HyperUi.ICON_SWAP, Color.WHITE, 12.5f, 4f);
+            GradientDrawable gd = (GradientDrawable) mBtnToggle.getBackground();
+            gd.setColor(inputToExt == 1 ? HyperUi.HYPER_BLUE : 0xCC3B4252);
+        }
+        if (mTileInput != null) {
+            mTileInput.setActive(inputToExt == 1, inputToExt == 1 ? "外接扩展屏" : "本机内屏");
+        }
+    }
+
+    private void updateTaskStrip(List<LegacyTaskRecord> tasks) {
+        if (mTaskStrip == null || mExtCtx == null) return;
+        int surfW = mOverlayW;
+        if (mInLauncherHost && deps.launcherHost.state().host != null && deps.launcherHost.state().host.getWidth() > 0) {
+            surfW = deps.launcherHost.state().host.getWidth();
+        }
+        int fixedW = dp(mExtCtx, 390);
+        int slotW = Math.max(1, dp(mExtCtx, 42));
+        int availW = Math.max(0, surfW - dp(mExtCtx, 28) - fixedW);
+        int maxShown = Math.max(2, Math.min(9, availW / slotW));
+        int limit = Math.min(maxShown, tasks.size());
+
+        StringBuilder sig = new StringBuilder();
+        for (int i = 0; i < limit; i++) {
+            LegacyTaskRecord t = tasks.get(i);
+            sig.append(t.taskId).append(':').append(t.pkg).append(':').append(t.flags).append(';');
+        }
+        String s = sig.toString();
+        if (s.equals(mLastTaskSig)) return;
+        mLastTaskSig = s;
+
+        mTaskStrip.removeAllViews();
+        if (mTaskDivider != null) {
+            mTaskDivider.setVisibility(limit > 0 ? View.VISIBLE : View.GONE);
+        }
+
+        PackageManager pm = getPackageManager();
+        for (int i = 0; i < limit; i++) {
+            LegacyTaskRecord t = tasks.get(i);
+            Drawable icon = getCachedIcon(pm, t.pkg);
+            String label = getCachedLabel(pm, t.pkg);
+
+            LinearLayout slot = new LinearLayout(mExtCtx);
+            slot.setTag(t.pkg);
+            slot.setOrientation(LinearLayout.VERTICAL);
+            slot.setGravity(Gravity.CENTER);
+            slot.setPadding(dp(mExtCtx, 6), dp(mExtCtx, 3), dp(mExtCtx, 6), dp(mExtCtx, 3));
+            GradientDrawable slotBg = new GradientDrawable();
+            slotBg.setCornerRadius(dp(mExtCtx, 10));
+            if (t.isTopExt()) {
+                slotBg.setColor(0x36FFFFFF);
+            } else if (t.onExt()) {
+                slotBg.setColor(0x18FFFFFF);
+            } else {
+                slotBg.setColor(Color.TRANSPARENT);
+            }
+            slot.setBackground(slotBg);
+
+            ImageView iv = new ImageView(mExtCtx);
+            iv.setScaleType(ImageView.ScaleType.FIT_CENTER);
+            if (icon != null) iv.setImageDrawable(icon);
+            LinearLayout.LayoutParams ivLp = new LinearLayout.LayoutParams(dp(mExtCtx, 28), dp(mExtCtx, 28));
+            slot.addView(iv, ivLp);
+
+            View dot = new View(mExtCtx);
+            GradientDrawable dotBg = new GradientDrawable();
+            dotBg.setCornerRadius(dp(mExtCtx, 2));
+            if (t.isTopExt()) {
+                dotBg.setColor(0xFF38BDF8);
+            } else if (t.onExt()) {
+                dotBg.setColor(0xFF94A3B8);
+            } else if (t.isRunning()) {
+                dotBg.setColor(0x7794A3B8);
+            } else {
+                dotBg.setColor(Color.TRANSPARENT);
+            }
+            dot.setBackground(dotBg);
+            LinearLayout.LayoutParams dotLp = new LinearLayout.LayoutParams(
+                    t.isTopExt() ? dp(mExtCtx, 14) : dp(mExtCtx, 6), dp(mExtCtx, 3));
+            dotLp.topMargin = dp(mExtCtx, 2);
+            slot.addView(dot, dotLp);
+
+            final boolean[] secDown = {false};
+            final Runnable openBubble = () -> {
+                long now = SystemClock.uptimeMillis();
+                if (now - mLastBubbleOpenMs < 240L) return;
+                showTaskBubble(slot, t, label, icon);
+            };
+            slot.setOnClickListener(v -> {
+                setPanelOpen(false);
+                setTaskBubbleOpen(false);
+                boolean shouldMinimize = t.isTopExt() && !t.isInSplit()
+                        && mLastStatus != null && mLastStatus.mirrorMode == LegacyUiModes.MIRROR_MODE_DEX;
+                if (shouldMinimize) {
+                    transitions.performMinimizeTaskAnimated(slot, t, label, icon);
+                } else {
+                    transitions.performRestoreTaskAnimated(slot, t, label, icon);
+                }
+            });
+            slot.setOnTouchListener((v, ev) -> {
+                if (ev == null) return false;
+                int act = ev.getActionMasked();
+                if (act == MotionEvent.ACTION_DOWN
+                        && (ev.getButtonState() & MotionEvent.BUTTON_SECONDARY) != 0) {
+                    secDown[0] = true;
+                    openBubble.run();
+                    return true;
+                }
+                if (secDown[0]) {
+                    if (act == MotionEvent.ACTION_UP || act == MotionEvent.ACTION_CANCEL) {
+                        secDown[0] = false;
+                    }
+                    return true;
+                }
+                if (act == MotionEvent.ACTION_DOWN) {
+                    v.animate().cancel();
+                    v.animate().scaleX(0.86f).scaleY(0.86f).setDuration(80L).start();
+                } else if (act == MotionEvent.ACTION_UP || act == MotionEvent.ACTION_CANCEL) {
+                    v.animate().cancel();
+                    v.animate().scaleX(1f).scaleY(1f).setDuration(170L)
+                            .setInterpolator(new OvershootInterpolator(1.9f)).start();
+                }
+                return false;
+            });
+            slot.setOnGenericMotionListener((v, ev) -> {
+                if (ev != null && ev.getActionMasked() == MotionEvent.ACTION_BUTTON_PRESS
+                        && ev.getActionButton() == MotionEvent.BUTTON_SECONDARY) {
+                    openBubble.run();
+                    return true;
+                }
+                return false;
+            });
+            if (Build.VERSION.SDK_INT >= 23) {
+                slot.setOnContextClickListener(v -> {
+                    openBubble.run();
+                    return true;
+                });
+            }
+            slot.setOnLongClickListener(v -> {
+                openBubble.run();
+                return true;
+            });
+
+            LinearLayout.LayoutParams sLp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+            sLp.leftMargin = dp(mExtCtx, 2);
+            sLp.rightMargin = dp(mExtCtx, 2);
+            mTaskStrip.addView(slot, sLp);
+        }
+    }
+
+    // --- HyperOS 2.0 Window Minimize / Restore & Split-Screen Choreography ---
+
+    private static void attachTactilePress(View v, float pressedScale) {
+        if (v == null) return;
+        v.setOnTouchListener((view, ev) -> {
+            if (ev == null) return false;
+            int act = ev.getActionMasked();
+            if (act == MotionEvent.ACTION_DOWN) {
+                view.animate().cancel();
+                view.animate().scaleX(pressedScale).scaleY(pressedScale).setDuration(80L).start();
+            } else if (act == MotionEvent.ACTION_UP || act == MotionEvent.ACTION_CANCEL) {
+                view.animate().cancel();
+                view.animate().scaleX(1f).scaleY(1f).setDuration(165L)
+                        .setInterpolator(new OvershootInterpolator(1.8f)).start();
+            }
+            return false;
+        });
+    }
+
+    private Rect getFullStageRect() {
+        int sw = Math.max(600, mOverlayW);
+        int sh = Math.max(600, mOverlayH);
+        return new Rect(0, 0, sw, sh);
+    }
+
+    private Rect computeLocalSplitRect(int slot, float ratio) {
+        int sw = Math.max(600, mOverlayW);
+        int sh = Math.max(600, mOverlayH);
+        boolean portrait = sh > sw;
+        float r = Math.max(0.25f, Math.min(0.75f, ratio));
+        int halfGap = 4;
+        if (!portrait) {
+            int div = Math.max(Math.round(sw * 0.25f), Math.min(Math.round(sw * 0.75f), Math.round(sw * r)));
+            return slot == 0
+                    ? new Rect(0, 0, Math.max(240, div - halfGap), sh)
+                    : new Rect(Math.min(sw - 240, div + halfGap), 0, sw, sh);
+        } else {
+            int div = Math.max(Math.round(sh * 0.25f), Math.min(Math.round(sh * 0.75f), Math.round(sh * r)));
+            return slot == 0
+                    ? new Rect(0, 0, sw, Math.max(240, div - halfGap))
+                    : new Rect(0, Math.min(sh - 240, div + halfGap), sw, sh);
+        }
+    }
+
+    private View findDockSlotByPkg(String pkg) {
+        if (mTaskStrip == null || pkg == null || pkg.isEmpty()) return null;
+        int n = mTaskStrip.getChildCount();
+        for (int i = 0; i < n; i++) {
+            View child = mTaskStrip.getChildAt(i);
+            if (child != null && pkg.equals(child.getTag())) {
+                return child;
+            }
+        }
+        return null;
+    }
+
+    private RectF resolveDockIconRectOnScreen(View preferredSlot, String pkg) {
+        int sw = Math.max(600, mOverlayW);
+        int sh = Math.max(600, mOverlayH);
+        View slot = preferredSlot != null ? preferredSlot : findDockSlotByPkg(pkg);
+        View target = slot;
+        if (slot instanceof ViewGroup && ((ViewGroup) slot).getChildCount() > 0) {
+            target = ((ViewGroup) slot).getChildAt(0);
+        }
+        if (target != null && target.isShown() && target.getWidth() > 0 && target.getHeight() > 0) {
+            int[] loc = new int[2];
+            target.getLocationOnScreen(loc);
+            if (loc[0] >= 0 && loc[1] >= 0 && loc[0] < sw && loc[1] < sh) {
+                return new RectF(loc[0], loc[1], loc[0] + target.getWidth(), loc[1] + target.getHeight());
+            }
+        }
+        int sz = mExtCtx != null ? dp(mExtCtx, 28) : 36;
+        int bottomPad = mExtCtx != null ? dp(mExtCtx, 18) : 24;
+        float cx = sw * 0.5f;
+        float cy = sh - bottomPad - sz * 0.5f;
+        return new RectF(cx - sz * 0.5f, cy - sz * 0.5f, cx + sz * 0.5f, cy + sz * 0.5f);
+    }
+
+    private void bounceDockSlot(String pkg, View fallbackView, boolean downwardCushion) {
+        View v = findDockSlotByPkg(pkg);
+        if (v == null) v = fallbackView;
+        if (v == null || mExtCtx == null) return;
+        final View target = v;
+        float dy = downwardCushion ? dp(mExtCtx, 4.5f) : -dp(mExtCtx, 4f);
+        float sc = downwardCushion ? 0.85f : 1.12f;
+        target.animate().cancel();
+        target.animate()
+                .translationY(dy)
+                .scaleX(sc)
+                .scaleY(sc)
+                .setDuration(85L)
+                .setInterpolator(new DecelerateInterpolator())
+                .withEndAction(() -> target.animate()
+                        .translationY(0f)
+                        .scaleX(1f)
+                        .scaleY(1f)
+                        .setDuration(190L)
+                        .setInterpolator(new OvershootInterpolator(2.1f))
+                        .start())
+                .start();
+    }
+
+    private void refreshLocalHardwareViews() {
+        refreshTrayIconsOnly();
+        if (localAudio!=null&&localAudio.available() && mVolSeekBar != null && !mSeekingVol) {
+            int max = localAudio.maximum();
+            int cur = localAudio.volume();
+            if (mVolSeekBar.getMax() != max) mVolSeekBar.setMax(max);
+            mVolSeekBar.setProgress(cur);
+        }
+        if (mTrayBattView != null) mTrayBattView.setBattery(mBattPct, mBattCharging);
+        if (mTrayBattPct != null) mTrayBattPct.setText(mBattPct + "%");
+        if (mPanelBattView != null) mPanelBattView.setBattery(mBattPct, mBattCharging);
+        if (mPanelBattText != null) {
+            mPanelBattText.setText(mBattPct + "%" + (mBattCharging ? " · 充电中" : ""));
+        }
+    }
+
+    private void refreshTrayIconsOnly() {
+        boolean muted = false;
+        int volPct = 50;
+        if (localAudio!=null&&localAudio.available()) {
+            int max = localAudio.maximum();
+            int cur = localAudio.volume();
+            try { muted = localAudio.muted() || cur == 0; } catch (Throwable ignored) {}
+            volPct = Math.round(cur * 100f / max);
+        }
+        if (mTrayVolIcon != null) mTrayVolIcon.setVolumeLevel(muted ? 0 : (volPct > 50 ? 2 : 1));
+        if (mVolSpeakerIcon != null) mVolSpeakerIcon.setVolumeLevel(muted ? 0 : (volPct > 50 ? 2 : 1));
+    }
+
+    private void refreshSysViews() {
+        if (!mLastSys.valid) return;
+        if (mTrayWifiIcon != null) {
+            mTrayWifiIcon.setActiveState(mLastSys.wifiOn);
+        }
+        if (mTileWifi != null) {
+            String sub = mLastSys.wifiOn
+                    ? (mLastSys.wifiSsid.isEmpty() ? "已开启" : mLastSys.wifiSsid)
+                    : "Wi-Fi";
+            mTileWifi.setActive(mLastSys.wifiOn, sub);
+        }
+        if (mTileBt != null) {
+            String sub = mLastSys.btOn
+                    ? (mLastSys.btName.isEmpty() ? "未连接" : mLastSys.btName)
+                    : "蓝牙";
+            mTileBt.setActive(mLastSys.btOn, sub);
+        }
+        if (mTileAirplane != null) {
+            mTileAirplane.setActive(mLastSys.airplaneOn, "飞行模式");
+        }
+        if (mTilePowerSave != null) {
+            mTilePowerSave.setActive(mLastSys.powerSaveOn, "节能模式");
+        }
+    }
+
+    private void execSysAndRefresh(int act, int arg, String str) {
+        safeBgExecute(() -> {
+            deps.client.execSysAction(act, arg, str);
+            safePost(() -> mHandler.postDelayed(() -> safeBgExecute(() -> {
+                LegacySystemRecord sys = deps.client.getSysStatus(new LegacySystemRecord());
+                safePost(() -> {
+                    if (sys != null && sys.valid) mLastSys = sys;
+                    refreshSysViews();
+                    sidebar.refreshMirrorSideViews(mLastStatus);
+                });
+            }), 220L));
+        });
+    }
+
+    private void openExtSettings(String action) {
+        setPanelOpen(false);
+        if (mUsingA11yOverlay) {
+            // Scheme B: accessibility overlay remains visible inside Settings on external display
+            safeBgExecute(() -> deps.client.execSysAction(LegacyUiModes.SYS_OPEN_SETTINGS, -1, action));
+        } else {
+            // Scheme A fallback: open Settings on tablet Display 0 so external screen isn't trapped
+            Toast.makeText(this, "未开启无障碍：已在平板打开系统设置", Toast.LENGTH_SHORT).show();
+            safeBgExecute(() -> deps.client.execSysAction(LegacyUiModes.SYS_OPEN_SETTINGS, 0, action));
+        }
+    }
+
+    private void openTabletMain() {
+        setPanelOpen(false);
+        try {
+            Intent mi = new Intent().setClassName(BridgeOverlayEntry.this,ManifestComponents.MAIN_ACTIVITY)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            ActivityOptions o0 = ActivityOptions.makeBasic();
+            o0.setLaunchDisplayId(0);
+            startActivity(mi, o0.toBundle());
+        } catch (Throwable ignored) {}
+    }
+
+    private void openTabletTouchpad() {
+        setPanelOpen(false);
+        try {
+            Intent ti = new Intent().setClassName(BridgeOverlayEntry.this,ManifestComponents.TOUCHPAD)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            ActivityOptions o0 = ActivityOptions.makeBasic();
+            o0.setLaunchDisplayId(0);
+            startActivity(ti, o0.toBundle());
+        } catch (Throwable ignored) {}
+    }
+
+    private final com.extbridge.helper.sky0458.service.PackagePresentationService<PackageManager,Drawable> packagePresentation =
+            deps.packages.apply(this);
+    private Drawable cloneDrawable(Drawable d){return packagePresentation.cloneDrawable(d);}
+
+    private Drawable getCachedIcon(PackageManager pm, String pkg){return packagePresentation.getCachedIcon(pm, pkg);}
+
+    private String getCachedLabel(PackageManager pm, String pkg){return packagePresentation.getCachedLabel(pm, pkg);}
+
+    private void updateCursorOnExt(float x, float y, boolean pressing) {
+        if (mCursorView == null || mCursorLp == null) return;
+        try {
+            if (!mCursorVisible) {
+                mCursorVisible = true;
+                mCursorView.setVisibility(View.VISIBLE);
+            }
+            mCursorView.setPressing(pressing);
+            mCursorLp.x = Math.round(x) - 6;
+            mCursorLp.y = Math.round(y) - 4;
+            if (mInLauncherHost) {
+                mCursorView.setTranslationX(mCursorLp.x);
+                mCursorView.setTranslationY(mCursorLp.y);
+                mCursorView.bringToFront();
+            } else if (mExtWm != null) {
+                mExtWm.updateViewLayout(mCursorView, mCursorLp);
+            }
+            mHandler.removeCallbacks(mHideCursorTask);
+            mHandler.postDelayed(mHideCursorTask, 7000);
+            if (mExtCtx != null && mDockAutoHide && !mIsOnLauncherHome && mOverlayH > 0) {
+                int edgeZone = dp(mExtCtx, 18);
+                int dockZone = dp(mExtCtx, 82);
+                if (mDockHidden && y >= (mOverlayH - edgeZone)
+                        && Math.abs(x - mOverlayW * 0.5f) <= dp(mExtCtx, 190)) {
+                    wakeDockFromEdge();
+                } else if (!mDockHidden && y >= (mOverlayH - dockZone)) {
+                    mHandler.removeCallbacks(mAutoHideDockTask);
+                    evaluateDockAutoHide(true);
+                }
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    private void setCursorVisible(boolean vis) {
+        mCursorVisible = vis;
+        if (mCursorView != null) {
+            mCursorView.setVisibility(vis ? View.VISIBLE : View.GONE);
+        }
+    }
+
+    private void toggleDexBlackout() {
+        boolean next = !mBlackoutActive;
+        setDexBlackout(next);
+        if (next) {
+            setPanelOpen(false);
+        }
+    }
+
+    private final com.extbridge.helper.sky0458.service.BlackoutService blackout =
+            deps.blackout.apply(new BlackoutViewEffects(){
+                public boolean active(){return mBlackoutActive;}
+                public boolean viewPresent(){return blackoutWindow.present();}
+                public LegacyStatusRecord status(){return mLastStatus;}
+                public boolean attachView(){return attachBlackoutOverlay();}
+                public void setActive(boolean active){mBlackoutActive=active;}
+                public void removeView(){removeBlackoutOverlay();}
+                public void updateUi(){updateBlackoutUi();}
+                public void notifyUnavailable(){Toast.makeText(BridgeOverlayEntry.this,"仅在 DeX 扩展桌面已连接外接屏时可用",Toast.LENGTH_SHORT).show();}
+                public void notifyPermissionRequired(){Toast.makeText(BridgeOverlayEntry.this,"请开启无障碍或悬浮窗权限后使用一键黑屏",Toast.LENGTH_SHORT).show();}
+                public void scheduleDim(boolean on,java.util.function.Consumer<Boolean> resultOnUi){
+                    safeBgExecute(()->{
+                        boolean accepted=deps.client.execSysAction(LegacyUiModes.SYS_SCREEN_DIM,on?1:0,null);
+                        safePost(()->resultOnUi.accept(accepted));
+                    });
+                }
+                public void requestPoll(){pollRemoteStateAsync();}
+            });
+    private void setDexBlackout(boolean on){blackout.set(on);}
+
+    private final BlackoutWindowHandle blackoutWindow =
+            deps.blackoutWindow.create(this,()->deps.nav.context(),()->mDm,()->mHandler,()->setDexBlackout(false));
+    private boolean attachBlackoutOverlay(){return blackoutWindow.attach();}
+    private void removeBlackoutOverlay(){blackoutWindow.remove();}
+
+    private void updateBlackoutUi() {
+        if (mBtnPanelBlackout != null) {
+            mBtnPanelBlackout.setText(mBlackoutActive ? "主屏已黑屏 · 点此恢复亮屏" : "一键黑屏 (主屏最低亮度)");
+            HyperUi.styleHyperChip(mBtnPanelBlackout, mBlackoutActive);
+            HyperUi.setStartIcon(mBtnPanelBlackout,
+                    mBlackoutActive ? HyperUi.ICON_SUN : HyperUi.ICON_MOON,
+                    mBlackoutActive ? Color.WHITE : 0xFFD8DEE9, 13.5f, 5f);
+        }
+    }
+
+    private void detachExtOverlays(boolean keepBlackout) {
+        cancelAutoHideTimer();
+        if (!keepBlackout) {
+            if (mBlackoutActive) {
+                setDexBlackout(false);
+            } else {
+                removeBlackoutOverlay();
+            }
+        }
+        transitions.cancelDividerAnimation();
+        if (mStageAnimView != null) {
+            mStageAnimView.cancelActiveAnimation();
+        }
+        mForceWindowOverlaysDuringAnim = false;
+        removeOverlayView(mStageAnimView);
+        removeOverlayView(mSplitDividerRoot);
+        removeOverlayView(mSplitMenuRoot);
+        removeOverlayView(mTaskBubbleRoot);
+        removeOverlayView(mDockEdgeTrigger);
+        removeOverlayView(mDockRoot);
+        removeOverlayView(mPanelRoot);
+        removeOverlayView(mCursorView);
+        mInLauncherHost = false;
+        mExtImeVisible = false;
+        mExtWm = null;
+        mExtCtx = null;
+        mUsingA11yOverlay = false;
+        mWinType = WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY;
+        mStageAnimView = null;
+        mStageAnimLp = null;
+        mDockRoot = null;
+        mDockEdgeTrigger = null;
+        mDockEdgePill = null;
+        mDockEdgeLp = null;
+        mDockHidden = false;
+        mDockHovered = false;
+        mSplitDividerRoot = null;
+        mSplitDividerPill = null;
+        mSplitDividerLp = null;
+        mSplitDragging = false;
+        mSplitMenuRoot = null;
+        mSplitMenuLp = null;
+        mSplitMenuOpen = false;
+        mTaskBubbleRoot = null;
+        mTaskBubbleCard = null;
+        mBubbleTriangle = null;
+        mTaskBubbleLp = null;
+        mTaskBubbleOpen = false;
+        mBubbleIcon = null;
+        mBubbleTitle = null;
+        mBubbleModeTag = null;
+        mBubbleFreeformBtn = null;
+        mBubbleSplit0Btn = null;
+        mBubbleSplit1Btn = null;
+        mBubbleCloseBtn = null;
+        mBubbleTask = null;
+        mSplitSwapBtn = null;
+        java.util.Arrays.fill(mSplitRatioBtns, null);
+        mBtnDockSplit = null;
+        mBtnPanelSplit = null;
+        mPanelRoot = null;
+        mPanelCard = null;
+        mPanelOpen = false;
+        mTrayPressed = false;
+        mHandler.removeCallbacks(mOutsideDismissTask);
+        mBtnToggle = null;
+        mBtnPanelFullscreen = null;
+        mBtnPanelDex = null;
+        mBtnPanelMirror = null;
+        mBtnPanelHideDock = null;
+        mBtnPanelBlackout = null;
+        mTaskStrip = null;
+        mTaskDivider = null;
+        mTrayBtn = null;
+        mTrayWifiIcon = null;
+        mTrayVolIcon = null;
+        mTrayBattView = null;
+        mTrayBattPct = null;
+        mTileWifi = null;
+        mTileBt = null;
+        mTileInput = null;
+        mTileAirplane = null;
+        mTileTouchpad = null;
+        mTilePowerSave = null;
+        mVolSpeakerIcon = null;
+        mVolSeekBar = null;
+        mPanelBattView = null;
+        mPanelBattText = null;
+        mCursorView = null;
+        mCursorVisible = false;
+        mAttachedVdId = -1;
+        mOverlayW = 0;
+        mOverlayH = 0;
+        mOverlayDpi = 0;
+        mLastTaskSig = "";
+    }
+
+    private static int dp(Context ctx, float dpVal) {
+        return Math.round(TypedValue.applyDimension(
+                TypedValue.COMPLEX_UNIT_DIP, dpVal, ctx.getResources().getDisplayMetrics()));
+    }
+
+    private static View makeVerticalDivider(Context ctx) {
+        View div = new View(ctx);
+        div.setBackgroundColor(0x38FFFFFF);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(1, dp(ctx, 22));
+        lp.leftMargin = dp(ctx, 7);
+        lp.rightMargin = dp(ctx, 7);
+        div.setLayoutParams(lp);
+        return div;
+    }
+
+    private static void enforceSingleLine(TextView tv) {
+        tv.setSingleLine(true);
+        tv.setMaxLines(1);
+        tv.setIncludeFontPadding(false);
+        tv.setEllipsize(TextUtils.TruncateAt.END);
+    }
+
+    private static TextView makeDockBtn(Context ctx, String txt, int color, int textColor) {
+        TextView tv = new TextView(ctx);
+        tv.setText(txt);
+        tv.setTextColor(textColor);
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11.5f);
+        tv.setPadding(dp(ctx, 10), dp(ctx, 5), dp(ctx, 10), dp(ctx, 5));
+        enforceSingleLine(tv);
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(color);
+        bg.setCornerRadius(dp(ctx, 13));
+        tv.setBackground(bg);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        lp.setMargins(dp(ctx, 3), 0, dp(ctx, 3), 0);
+        tv.setLayoutParams(lp);
+        return tv;
+    }
+
+
+
+
+
+
+
+
+
+    private static com.extbridge.helper.sky0458.service.MirrorPreferencesService mirrorPrefs(Context ctx) {
+        return deps.prefs.apply(ctx);
+    }
+
+
+
+    public static List<String> getMirrorPresetSlots(Context ctx){return deps.mirror.getMirrorPresetSlots(ctx);}
+    public static String getMirrorPresetSlotsRaw(Context ctx){return deps.mirror.getMirrorPresetSlotsRaw(ctx);}
+    public static void setMirrorPresetSlots(Context ctx,List<String> slots){deps.mirror.setMirrorPresetSlots(ctx,slots);}
+    public static String getMirrorMemoText(Context ctx){return deps.mirror.getMirrorMemoText(ctx);}
+    public static void setMirrorMemoText(Context ctx,String txt){deps.mirror.setMirrorMemoText(ctx,txt);}
+    public static int getMirrorWidgetId(Context ctx,int slot){return deps.mirror.getMirrorWidgetId(ctx,slot);}
+    public static void setMirrorWidgetId(Context ctx,int slot,int widgetId){deps.mirror.setMirrorWidgetId(ctx,slot,widgetId);}
+    public static String getMirrorThemeId(Context ctx){return deps.mirror.getMirrorThemeId(ctx);}
+    public static void setMirrorThemeId(Context ctx,String id){deps.mirror.setMirrorThemeId(ctx,id);}
+    public static int getMirrorCustomBg(Context ctx){return deps.mirror.getMirrorCustomBg(ctx);}
+    public static void setMirrorCustomBg(Context ctx,int color){deps.mirror.setMirrorCustomBg(ctx,color);}
+    public static int getMirrorCursorSpeedIdx(Context ctx){return deps.mirror.getMirrorCursorSpeedIdx(ctx);}
+    public static void setMirrorCursorSpeedIdx(Context ctx,int idx){deps.mirror.setMirrorCursorSpeedIdx(ctx,idx);}
+    public static int getMirrorWidgetRatio(Context ctx,int slot){return deps.mirror.getMirrorWidgetRatio(ctx,slot);}
+    public static void setMirrorWidgetRatio(Context ctx,int slot,int mode){deps.mirror.setMirrorWidgetRatio(ctx,slot,mode);}
+    public static DisplayUiText.MirrorTheme getActiveMirrorTheme(Context ctx){return DisplayUiText.resolveMirrorTheme(getMirrorThemeId(ctx),getMirrorCustomBg(ctx));}
+    public static float getMirrorCursorSpeedMult(Context ctx){return DisplayUiText.MIRROR_SPEED_MULTS[getMirrorCursorSpeedIdx(ctx)];}
+
+    private void ensureWidgetHost() { widgetHost.ensure(); }
+
+    private void attachMirrorSidebars(LegacyStatusRecord st, int leftWidgetId, int rightWidgetId) {
+        if (!attachMirrorSidebarsInternal(st, leftWidgetId, rightWidgetId, true)
+                && Settings.canDrawOverlays(this)) {
+            attachMirrorSidebarsInternal(st, leftWidgetId, rightWidgetId, false);
+        }
+    }
+
+    private boolean attachMirrorSidebarsInternal(
+            LegacyStatusRecord st, int leftWidgetId, int rightWidgetId, boolean preferA11y) {
+        Display target = null;
+        for (Display d : mDm.getDisplays()) {
+            if (d != null && d.getDisplayId() == st.sideVdId) {
+                target = d;
+                break;
+            }
+        }
+        if (target == null) {
+            if (mSideAttachedVdId != -1 && mSideAttachedVdId != st.sideVdId) {
+                detachMirrorSidebars();
+            }
+            return true;
+        }
+
+        int leftW = Math.max(0, st.mirX);
+        int rightW = Math.max(0, st.physW - (st.mirX + st.mirW));
+        int topH = Math.max(0, st.mirY);
+        int bottomH = Math.max(0, st.physH - (st.mirY + st.mirH));
+
+        final int minWing = 48;
+        boolean hasHoriz = (leftW >= minWing || rightW >= minWing);
+        boolean hasVert = !hasHoriz && (topH >= minWing || bottomH >= minWing);
+        if (!hasHoriz && !hasVert) {
+            detachMirrorSidebars();
+            return true;
+        }
+
+        boolean singleWing = hasHoriz
+                ? ((leftW < minWing && rightW >= minWing) || (rightW < minWing && leftW >= minWing))
+                : ((topH < minWing && bottomH >= minWing) || (bottomH < minWing && topH >= minWing));
+
+        Context a11y = deps.nav.context();
+        boolean displayTrusted = (target.getFlags() & 0x80 /* Display.FLAG_TRUSTED */) != 0;
+        int winType;
+        Context dispCtx;
+        if (preferA11y) {
+            if (!displayTrusted || a11y == null) {
+                return false;
+            }
+            winType = WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY;
+            dispCtx = a11y.createDisplayContext(target);
+        } else if (Settings.canDrawOverlays(this)) {
+            winType = WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY;
+            dispCtx = createDisplayContext(target);
+        } else {
+            return true;
+        }
+
+        // Resolution-agnostic DPI scaling across 720p/1080p/2K/4K, 16:9/16:10/3:2/21:9 & portrait monitors
+        float resScale = Math.max(0.50f, Math.min(1.65f, Math.min(st.physW, st.physH) / 1440f));
+        float baseDpi;
+        if (hasVert) {
+            int refH = Math.max(topH, bottomH);
+            float normH = refH / resScale;
+            baseDpi = (normH >= 700f) ? 265f : Math.max(145f, Math.min(235f, normH * 190f / 400f));
+        } else {
+            int refW = Math.max(leftW, rightW);
+            float normW = refW / resScale;
+            if (singleWing) {
+                if (normW >= 700f) baseDpi = 270f;
+                else if (normW >= 380f) baseDpi = 220f;
+                else baseDpi = Math.max(145f, Math.min(190f, normW * 164f / 256f));
+            } else {
+                baseDpi = (normW >= 400f) ? 235f : Math.max(115f, Math.min(155f, normW * 132f / 128f));
+            }
+        }
+        int sideDpi = Math.max(120, Math.min(360, Math.round(baseDpi * resScale)));
+
+        Context uiCtx = dispCtx;
+        try {
+            android.content.res.Configuration cfg = new android.content.res.Configuration(
+                    dispCtx.getResources().getConfiguration());
+            cfg.densityDpi = sideDpi;
+            cfg.fontScale = 1.0f;
+            uiCtx = dispCtx.createConfigurationContext(cfg);
+        } catch (Throwable ignored) {}
+
+        List<String> presetKeys = getMirrorPresetSlots(this);
+        String presetSig = getMirrorPresetSlotsRaw(this);
+        String memoTxt = getMirrorMemoText(this);
+        String themeId = getMirrorThemeId(this);
+        int customBg = getMirrorCustomBg(this);
+        mSideTheme = DisplayUiText.resolveMirrorTheme(themeId, customBg);
+        String themeSig = themeId + ":" + Integer.toHexString(customBg);
+        String ratioSig = getMirrorWidgetRatio(this, 0) + ":" + getMirrorWidgetRatio(this, 1);
+
+        final LinearLayout oldLeftRoot = mMirLeftRoot;
+        final LinearLayout oldRightRoot = mMirRightRoot;
+        final WindowManager oldWm = mSideWm;
+        sidebar.stopTimer();
+        sidebar.resetMirrorSideChildRefs();
+
+        WindowManager newWm = (WindowManager) dispCtx.getSystemService(WINDOW_SERVICE);
+        ensureWidgetHost();
+        widgetHost.startIfNeeded(leftWidgetId,rightWidgetId);
+
+        int baseFlags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
+                | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+                | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
+                | WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED;
+
+        LinearLayout newLeftRoot = null;
+        LinearLayout newRightRoot = null;
+        int nLx = 0, nLy = 0, nLw = 0, nLh = 0;
+        int nRx = 0, nRy = 0, nRw = 0, nRh = 0;
+
+        try {
+            if (singleWing) {
+                int sx = hasHoriz ? ((leftW < minWing) ? (st.mirX + st.mirW) : 0) : 0;
+                int sy = hasVert ? ((topH < minWing) ? (st.mirY + st.mirH) : 0) : 0;
+                int sw = hasHoriz ? ((leftW < minWing) ? rightW : leftW) : st.physW;
+                int sh = hasVert ? ((topH < minWing) ? bottomH : topH) : st.physH;
+                newLeftRoot = sidebar.buildMirrorUnifiedSidebar(uiCtx, sw, sh, leftWidgetId, rightWidgetId, presetKeys);
+                nLx = sx; nLy = sy; nLw = sw; nLh = sh;
+                WindowManager.LayoutParams lpU = new WindowManager.LayoutParams(
+                        sw, sh, winType, baseFlags, PixelFormat.OPAQUE);
+                lpU.gravity = Gravity.TOP | Gravity.LEFT;
+                lpU.x = sx;
+                lpU.y = sy;
+                lpU.setTitle("ExtMirrorUnified");
+                newWm.addView(newLeftRoot, lpU);
+            } else {
+                int mid = (presetKeys.size() + 1) / 2;
+                List<String> firstHalf = new ArrayList<>(presetKeys.subList(0, Math.min(mid, presetKeys.size())));
+                List<String> secondHalf = new ArrayList<>(presetKeys.subList(Math.min(mid, presetKeys.size()), presetKeys.size()));
+                if (hasHoriz) {
+                    if (leftW >= minWing) {
+                        newLeftRoot = sidebar.buildMirrorDualWing(uiCtx, leftW, st.physH, leftWidgetId, true, firstHalf);
+                        nLx = 0; nLy = 0; nLw = leftW; nLh = st.physH;
+                        WindowManager.LayoutParams lpL = new WindowManager.LayoutParams(
+                                leftW, st.physH, winType, baseFlags, PixelFormat.OPAQUE);
+                        lpL.gravity = Gravity.TOP | Gravity.LEFT;
+                        lpL.x = 0;
+                        lpL.y = 0;
+                        lpL.setTitle("ExtMirrorLeft");
+                        newWm.addView(newLeftRoot, lpL);
+                    }
+                    if (rightW >= minWing) {
+                        newRightRoot = sidebar.buildMirrorDualWing(uiCtx, rightW, st.physH, rightWidgetId, false, secondHalf);
+                        nRx = st.mirX + st.mirW; nRy = 0; nRw = rightW; nRh = st.physH;
+                        WindowManager.LayoutParams lpR = new WindowManager.LayoutParams(
+                                rightW, st.physH, winType, baseFlags, PixelFormat.OPAQUE);
+                        lpR.gravity = Gravity.TOP | Gravity.LEFT;
+                        lpR.x = st.mirX + st.mirW;
+                        lpR.y = 0;
+                        lpR.setTitle("ExtMirrorRight");
+                        newWm.addView(newRightRoot, lpR);
+                    }
+                } else {
+                    if (topH >= minWing) {
+                        newLeftRoot = sidebar.buildMirrorDualWing(uiCtx, st.physW, topH, leftWidgetId, true, firstHalf);
+                        nLx = 0; nLy = 0; nLw = st.physW; nLh = topH;
+                        WindowManager.LayoutParams lpT = new WindowManager.LayoutParams(
+                                st.physW, topH, winType, baseFlags, PixelFormat.OPAQUE);
+                        lpT.gravity = Gravity.TOP | Gravity.LEFT;
+                        lpT.x = 0;
+                        lpT.y = 0;
+                        lpT.setTitle("ExtMirrorTop");
+                        newWm.addView(newLeftRoot, lpT);
+                    }
+                    if (bottomH >= minWing) {
+                        newRightRoot = sidebar.buildMirrorDualWing(uiCtx, st.physW, bottomH, rightWidgetId, false, secondHalf);
+                        nRx = 0; nRy = st.mirY + st.mirH; nRw = st.physW; nRh = bottomH;
+                        WindowManager.LayoutParams lpB = new WindowManager.LayoutParams(
+                                st.physW, bottomH, winType, baseFlags, PixelFormat.OPAQUE);
+                        lpB.gravity = Gravity.TOP | Gravity.LEFT;
+                        lpB.x = 0;
+                        lpB.y = st.mirY + st.mirH;
+                        lpB.setTitle("ExtMirrorBottom");
+                        newWm.addView(newRightRoot, lpB);
+                    }
+                }
+            }
+
+            if (oldLeftRoot != null && oldWm != null) {
+                try { oldWm.removeViewImmediate(oldLeftRoot); } catch (Throwable ignored) {}
+            }
+            if (oldRightRoot != null && oldWm != null) {
+                try { oldWm.removeViewImmediate(oldRightRoot); } catch (Throwable ignored) {}
+            }
+
+            mLastObservedA11y = (a11y != null);
+            mSideCtx = uiCtx;
+            mSideWm = newWm;
+            mMirLeftRoot = newLeftRoot;
+            mMirRightRoot = newRightRoot;
+            mSideLeftX = nLx; mSideLeftY = nLy; mSideLeftW = nLw; mSideLeftH = nLh;
+            mSideRightX = nRx; mSideRightY = nRy; mSideRightW = nRw; mSideRightH = nRh;
+            mSideAttachedVdId = st.sideVdId;
+            mSidePhysW = st.physW;
+            mSidePhysH = st.physH;
+            mSideMirX = st.mirX;
+            mSideMirY = st.mirY;
+            mSideMirW = st.mirW;
+            mSideMirH = st.mirH;
+            mSideModeAttached = st.mirrorSideMode;
+            mSideAttachedLeftWidgetId = leftWidgetId;
+            mSideAttachedRightWidgetId = rightWidgetId;
+            mSidePresetSigAttached = presetSig;
+            mSideMemoAttached = memoTxt;
+            mSideThemeSigAttached = themeSig;
+            mSideWidgetRatioSigAttached = ratioSig;
+            return true;
+        } catch (Throwable t) {
+            t.printStackTrace();
+            if (newLeftRoot != null && newWm != null) {
+                try { newWm.removeViewImmediate(newLeftRoot); } catch (Throwable ignored) {}
+            }
+            if (newRightRoot != null && newWm != null) {
+                try { newWm.removeViewImmediate(newRightRoot); } catch (Throwable ignored) {}
+            }
+            if (!preferA11y) {
+                detachMirrorSidebars();
+                mLastObservedA11y = (a11y != null);
+            }
+            return false;
+        }
+    }
+
+    private void detachMirrorSidebars() {
+        sidebar.stopTimer();
+        if (mMirLeftRoot != null && mSideWm != null) {
+            try { mSideWm.removeViewImmediate(mMirLeftRoot); } catch (Throwable ignored) {}
+        }
+        if (mMirRightRoot != null && mSideWm != null) {
+            try { mSideWm.removeViewImmediate(mMirRightRoot); } catch (Throwable ignored) {}
+        }
+        widgetHost.stop();
+        mMirLeftRoot = null;
+        mMirRightRoot = null;
+        mSideLeftX = 0; mSideLeftY = 0; mSideLeftW = 0; mSideLeftH = 0;
+        mSideRightX = 0; mSideRightY = 0; mSideRightW = 0; mSideRightH = 0;
+        detachMirrorEdgeSensor();
+        mSideWm = null;
+        mSideCtx = null;
+        mSideAttachedVdId = -1;
+        mSidePhysW = 0;
+        mSidePhysH = 0;
+        mSideMirX = 0;
+        mSideMirY = 0;
+        mSideMirW = 0;
+        mSideMirH = 0;
+        mSideModeAttached = -1;
+        mSideAttachedLeftWidgetId = -1;
+        mSideAttachedRightWidgetId = -1;
+        mSidePresetSigAttached = "";
+        mSideMemoAttached = "";
+        mSideThemeSigAttached = "";
+        mSideWidgetRatioSigAttached = "";
+        sidebar.resetMirrorSideChildRefs();
+    }
+
+    // ---- Live Mirror Sidebar Reflection & Touch Control API (used by SideControlActivity) ----
+
+    public static int[] getMirrorWingMeta(int wingSlot) { return deps.wing.meta(wingSlot); }
+
+    public static boolean renderMirrorWingToCanvas(Canvas canvas, int dstW, int dstH, int wingSlot) { return deps.wing.render(canvas,dstW,dstH,wingSlot); }
+
+    // ---- Physical Mouse Edge-Crossing Sensor & Pointer Capture on Display 0 ----
+
+    public static void onEdgeCaptureFromDaemon(boolean enter) { deps.runtime.edgeCapture(enter); }
+
+    private WindowManager.LayoutParams buildEdgeSensorLp(int ex, int ey, int ew, int eh, int winType, String title) {
+        int flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
+                | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+                | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS;
+        WindowManager.LayoutParams lp = new WindowManager.LayoutParams(ew, eh, winType, flags, PixelFormat.TRANSLUCENT);
+        lp.gravity = Gravity.TOP | Gravity.LEFT;
+        lp.x = ex;
+        lp.y = ey;
+        lp.setTitle(title);
+        return lp;
+    }
+
+    private void attachEdgeHoverListener(View view, WindowManager.LayoutParams lp) {
+        view.setOnGenericMotionListener((v, ev) -> {
+            if (!mDestroyed && !mEdgeCapturing && ev != null
+                    && ev.getActionMasked() == MotionEvent.ACTION_HOVER_MOVE
+                    && (ev.getSource() & InputDevice.SOURCE_CLASS_POINTER) != 0
+                    && mEdgeHoverInFlight.compareAndSet(false, true)) {
+                final float px = lp.x + ev.getX();
+                final float py = lp.y + ev.getY();
+                safeInputExecute(() -> {
+                    try {
+                        int[] res = deps.client.notifyMirrorEdgeHover(px, py);
+                        if (res[0] == 1) {
+                            safePost(this::enterSidePointerCapture);
+                        }
+                    } finally {
+                        mEdgeHoverInFlight.set(false);
+                    }
+                });
+            }
+            return false;
+        });
+    }
+
+    private void syncMirrorEdgeSensor(LegacyStatusRecord st) {
+        if (st == null || st.mirrorMode != 1 || st.sideVdId <= 0 || st.mirrorSideMode <= 0
+                || st.d0W <= 0 || st.d0H <= 0 || st.mirW <= 0 || st.mirH <= 0) {
+            detachMirrorEdgeSensor();
+            return;
+        }
+        boolean hasLeft = st.mirX >= 48;
+        boolean hasRight = (st.physW - (st.mirX + st.mirW)) >= 48;
+        boolean hasTop = (st.physW - st.mirW < 48) && st.mirY >= 48;
+        boolean hasBottom = (st.physW - st.mirW < 48) && (st.physH - (st.mirY + st.mirH)) >= 48;
+        if (!hasLeft && !hasRight && !hasTop && !hasBottom) {
+            detachMirrorEdgeSensor();
+            return;
+        }
+        if (mEdgeCapturing) return;
+
+        int ex, ey, ew, eh;
+        int ex2 = -1, ey2 = -1, ew2 = 0, eh2 = 0;
+        if (hasLeft && hasRight) {
+            ex = 0; ey = 0; ew = 5; eh = st.d0H;
+            ex2 = Math.max(0, st.d0W - 5); ey2 = 0; ew2 = 5; eh2 = st.d0H;
+        } else if (hasLeft) {
+            ex = 0; ey = 0; ew = 5; eh = st.d0H;
+        } else if (hasRight) {
+            ex = Math.max(0, st.d0W - 5); ey = 0; ew = 5; eh = st.d0H;
+        } else if (hasTop && hasBottom) {
+            ex = 0; ey = 0; ew = st.d0W; eh = 5;
+            ex2 = 0; ey2 = Math.max(0, st.d0H - 5); ew2 = st.d0W; eh2 = 5;
+        } else if (hasTop) {
+            ex = 0; ey = 0; ew = st.d0W; eh = 5;
+        } else {
+            ex = 0; ey = Math.max(0, st.d0H - 5); ew = st.d0W; eh = 5;
+        }
+
+        Context a11y = deps.nav.context();
+        int edgeWinType;
+        Context edgeCtx;
+        if (a11y != null) {
+            edgeWinType = WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY;
+            Display d0 = (mDm != null) ? mDm.getDisplay(Display.DEFAULT_DISPLAY) : null;
+            edgeCtx = (d0 != null) ? a11y.createDisplayContext(d0) : a11y;
+        } else if (Settings.canDrawOverlays(this)) {
+            edgeWinType = WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY;
+            edgeCtx = this;
+        } else {
+            detachMirrorEdgeSensor();
+            return;
+        }
+
+        String key = ex + "," + ey + "," + ew + "," + eh + ";" + ex2 + "," + ey2 + "," + ew2 + "," + eh2 + "," + edgeWinType;
+        if (mEdgeSensorView != null && key.equals(mEdgeSensorKey)) return;
+
+        detachMirrorEdgeSensor();
+        try {
+            WindowManager wm0 = (WindowManager) edgeCtx.getSystemService(WINDOW_SERVICE);
+            if (wm0 == null && a11y != null) wm0 = (WindowManager) a11y.getSystemService(WINDOW_SERVICE);
+            if (wm0 == null) wm0 = (WindowManager) getSystemService(WINDOW_SERVICE);
+            if (wm0 == null) return;
+            mEdgeD0Wm = wm0;
+            mEdgeLp = buildEdgeSensorLp(ex, ey, ew, eh, edgeWinType, "ExtMirEdgeSensor");
+
+            mEdgeSensorView = new FrameLayout(edgeCtx) {
+                @Override
+                public void onWindowFocusChanged(boolean hasFocus) {
+                    super.onWindowFocusChanged(hasFocus);
+                    if (hasFocus && mEdgeCapturing && Build.VERSION.SDK_INT >= 26) {
+                        if (mHandler != null) mHandler.removeCallbacks(mEdgeReacquireTask);
+                        post(() -> {
+                            if (mEdgeCapturing) {
+                                try {
+                                    requestPointerCapture();
+                                    if (hasPointerCapture()) {
+                                        mEdgePointerCaptured = true;
+                                        mOverlayPointerCaptureSupported = true;
+                                        mEdgeReacquireAttempts = 0;
+                                    }
+                                } catch (Throwable ignored) {}
+                            }
+                        });
+                    } else if (!hasFocus && mEdgeCapturing) {
+                        // Transient focus blip (e.g. AppWidget trampoline Activity): seamlessly reacquire!
+                        mEdgePointerCaptured = false;
+                        scheduleEdgePointerReacquire();
+                    }
+                }
+
+                @Override
+                public void onPointerCaptureChange(boolean hasCapture) {
+                    super.onPointerCaptureChange(hasCapture);
+                    if (hasCapture) {
+                        mEdgePointerCaptured = true;
+                        mOverlayPointerCaptureSupported = true;
+                        mEdgeReacquireAttempts = 0;
+                        if (mHandler != null) {
+                            mHandler.removeCallbacks(mEdgeCaptureFallbackTask);
+                            mHandler.removeCallbacks(mEdgeReacquireTask);
+                        }
+                    } else if (mEdgeCapturing) {
+                        // Do not drop sidebar capture or jump cursor when an AppWidget steals focus momentarily
+                        mEdgePointerCaptured = false;
+                        scheduleEdgePointerReacquire();
+                    }
+                }
+
+                @Override
+                public boolean dispatchKeyEvent(KeyEvent event) {
+                    if (mEdgeCapturing && event != null && event.getAction() == KeyEvent.ACTION_DOWN) {
+                        int kc = event.getKeyCode();
+                        if (kc == KeyEvent.KEYCODE_ESCAPE || kc == KeyEvent.KEYCODE_BACK) {
+                            safePost(BridgeOverlayEntry.this::exitSidePointerCapture);
+                            return true;
+                        }
+                    }
+                    return super.dispatchKeyEvent(event);
+                }
+            };
+            mEdgeSensorView.setBackgroundColor(Color.TRANSPARENT);
+            mEdgeSensorView.setOnTouchListener((v, ev) -> {
+                if (mEdgeCapturing && ev != null) {
+                    int act = ev.getActionMasked();
+                    boolean outside = (act == MotionEvent.ACTION_OUTSIDE);
+                    boolean finger = (ev.getSource() & InputDevice.SOURCE_TOUCHSCREEN) == InputDevice.SOURCE_TOUCHSCREEN
+                            || (ev.getPointerCount() > 0 && ev.getToolType(0) != MotionEvent.TOOL_TYPE_MOUSE);
+                    if (outside || finger) {
+                        exitSidePointerCapture();
+                        return false;
+                    }
+                }
+                return false;
+            });
+            attachEdgeHoverListener(mEdgeSensorView, mEdgeLp);
+            if (Build.VERSION.SDK_INT >= 26) {
+                mEdgeSensorView.setOnCapturedPointerListener((v, ev) ->
+                        handleCapturedPointerEventStatic(ev, mInputBg, token -> safePost(() -> { if(isCaptureGenerationCurrent(token))revertEdgeOverlayToSensor(); })));
+            }
+            mEdgeD0Wm.addView(mEdgeSensorView, mEdgeLp);
+
+            if (ex2 >= 0 && ew2 > 0 && eh2 > 0) {
+                mEdgeLp2 = buildEdgeSensorLp(ex2, ey2, ew2, eh2, edgeWinType, "ExtMirEdgeSensor2");
+                mEdgeSensorView2 = new FrameLayout(edgeCtx);
+                mEdgeSensorView2.setBackgroundColor(Color.TRANSPARENT);
+                attachEdgeHoverListener(mEdgeSensorView2, mEdgeLp2);
+                mEdgeD0Wm.addView(mEdgeSensorView2, mEdgeLp2);
+            }
+            mEdgeSensorKey = key;
+        } catch (Throwable ignored) {
+            detachMirrorEdgeSensor();
+        }
+    }
+
+    private void scheduleEdgePointerReacquire() {
+        if (mDestroyed || !mEdgeCapturing || mHandler == null) return;
+        mEdgeReacquireAttempts = 0;
+        mHandler.removeCallbacks(mEdgeReacquireTask);
+        mHandler.postDelayed(mEdgeReacquireTask, 18L);
+    }
+
+    private void notifyDaemonCaptureExitIfNeeded() {
+        if (mEdgeCapturing || mEdgePointerCaptured) {
+            safeInputExecute(() -> deps.client.sendCapturedMirrorMouse(5, 0f, 0f, 0f));
+        }
+    }
+
+    private void enterSidePointerCapture() {
+        if (mDestroyed || mEdgeCapturing) return;
+        if (Build.VERSION.SDK_INT < 26 || mEdgeSensorView == null || mEdgeD0Wm == null || mEdgeLp == null) {
+            deps.side.launch(this);
+            return;
+        }
+        mEdgeCapturing = true;
+        mEdgePointerCaptured = false;
+        mEdgeReacquireAttempts = 0;
+        if (mHandler != null) mHandler.removeCallbacks(mEdgeReacquireTask);
+        try {
+            mEdgeLp.flags = WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
+                    | WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH
+                    | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+                    | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS;
+            mEdgeLp.width = 1;
+            mEdgeLp.height = 1;
+            mEdgeLp.x = 0;
+            mEdgeLp.y = 0;
+            mEdgeD0Wm.updateViewLayout(mEdgeSensorView, mEdgeLp);
+            mEdgeSensorView.setFocusable(true);
+            mEdgeSensorView.setFocusableInTouchMode(true);
+            mEdgeSensorView.requestFocus();
+            mEdgeSensorView.post(() -> {
+                if (!mEdgeCapturing || mEdgeSensorView == null) return;
+                try {
+                    mEdgeSensorView.requestPointerCapture();
+                    if (mEdgeSensorView.hasPointerCapture()) {
+                        mEdgePointerCaptured = true;
+                        mOverlayPointerCaptureSupported = true;
+                    }
+                } catch (Throwable ignored) {}
+            });
+            mHandler.removeCallbacks(mEdgeCaptureFallbackTask);
+            if (!mOverlayPointerCaptureSupported) {
+                mHandler.postDelayed(mEdgeCaptureFallbackTask, 280L);
+            } else {
+                mHandler.postDelayed(mEdgeReacquireTask, 65L);
+            }
+        } catch (Throwable ignored) {
+            notifyDaemonCaptureExitIfNeeded();
+            revertEdgeOverlayToSensor();
+            deps.side.launch(this);
+        }
+    }
+
+    private void revertEdgeOverlayToSensor() {
+        mEdgeCapturing = false;
+        mEdgePointerCaptured = false;
+        mEdgeReacquireAttempts = 0;
+        resetCapturedMouseMoveState();
+        if (mHandler != null) {
+            mHandler.removeCallbacks(mEdgeCaptureFallbackTask);
+            mHandler.removeCallbacks(mEdgeReacquireTask);
+        }
+        if (mEdgeSensorView != null && mEdgeD0Wm != null && mEdgeLp != null) {
+            try {
+                if (Build.VERSION.SDK_INT >= 26) mEdgeSensorView.releasePointerCapture();
+            } catch (Throwable ignored) {}
+            try {
+                mEdgeSensorView.setFocusable(false);
+                mEdgeSensorView.setFocusableInTouchMode(false);
+                mEdgeLp.flags |= WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE;
+                mEdgeD0Wm.updateViewLayout(mEdgeSensorView, mEdgeLp);
+            } catch (Throwable ignored) {}
+            try {
+                mEdgeSensorKey = "";
+                if (mLastStatus != null) syncMirrorEdgeSensor(mLastStatus);
+            } catch (Throwable ignored) {}
+        }
+    }
+
+    private void exitSidePointerCapture() {
+        notifyDaemonCaptureExitIfNeeded();
+        deps.side.finishActive();
+        revertEdgeOverlayToSensor();
+    }
+
+    private void detachMirrorEdgeSensor() {
+        notifyDaemonCaptureExitIfNeeded();
+        deps.side.finishActive();
+        resetCapturedMouseMoveState();
+        mEdgeCapturing = false;
+        mEdgePointerCaptured = false;
+        mEdgeReacquireAttempts = 0;
+        mEdgeSensorKey = "";
+        mEdgeHoverInFlight.set(false);
+        if (mHandler != null) {
+            mHandler.removeCallbacks(mEdgeCaptureFallbackTask);
+            mHandler.removeCallbacks(mEdgeReacquireTask);
+        }
+        if (mEdgeSensorView2 != null && mEdgeD0Wm != null) {
+            try { mEdgeD0Wm.removeViewImmediate(mEdgeSensorView2); } catch (Throwable ignored) {}
+        }
+        mEdgeSensorView2 = null;
+        mEdgeLp2 = null;
+        if (mEdgeSensorView != null && mEdgeD0Wm != null) {
+            try {
+                if (Build.VERSION.SDK_INT >= 26) mEdgeSensorView.releasePointerCapture();
+            } catch (Throwable ignored) {}
+            try { mEdgeD0Wm.removeViewImmediate(mEdgeSensorView); } catch (Throwable ignored) {}
+        }
+        mEdgeSensorView = null;
+        mEdgeLp = null;
+        mEdgeD0Wm = null;
+    }
+
+    public static void resetCapturedMouseMoveState(){deps.pointer.reset();}
+    public static boolean isCaptureGenerationCurrent(long token){return deps.pointer.current(token);}
+    public static boolean handleCapturedPointerEventStatic(MotionEvent ev,ExecutorService exec,java.util.function.LongConsumer onExitToMain){ return deps.pointer.handle(ev,exec,onExitToMain); }
+}

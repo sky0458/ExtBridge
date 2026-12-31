@@ -49,7 +49,17 @@ public final class HelperApplication extends Application {
                     public void toggleBlackout(Context ctx){runtime.toggleBlackout(ctx);}
                 }))));
 
-        com.extbridge.helper.sky0458.controller.CapturedPointerEntry.install(CapturedInputGraph.create(runtime::captureSettings),runtime::noteCapturedPointer);
+        com.extbridge.helper.sky0458.controller.CapturedPointerController pointer=CapturedInputGraph.create(runtime::captureSettings);
+        com.extbridge.helper.sky0458.controller.CapturedPointerEntry.install(pointer,runtime::noteCapturedPointer);
+        com.extbridge.helper.sky0458.controller.ui.OverlayCaptureHandle overlayCapture=new com.extbridge.helper.sky0458.controller.ui.OverlayCaptureHandle(){
+            public void reset(){pointer.reset();}
+            public boolean current(long token){return pointer.current(token);}
+            public boolean handle(android.view.MotionEvent event,java.util.concurrent.ExecutorService io,java.util.function.LongConsumer exit){
+                if(event==null||io==null||io.isShutdown())return false;
+                runtime.noteCapturedPointer();return pointer.handle(event,io,exit);
+            }
+        };
+
         SideCaptureService<Context> side=new SideCaptureService<>(new com.extbridge.helper.sky0458.domain.SideCaptureDomain<>(
             new com.extbridge.helper.sky0458.repo.manager.AndroidSideCaptureRepository(()->client.sendCapturedMirrorMouse(5,0f,0f,0f))));
         com.extbridge.helper.sky0458.controller.SideMouseCaptureEntry.install(side);
@@ -131,6 +141,8 @@ public final class HelperApplication extends Application {
             new com.extbridge.helper.sky0458.repo.manager.AndroidAppRulesRepository(client::getAllAppModes)));
         WidgetCatalogService<Context,android.appwidget.AppWidgetProviderInfo,android.graphics.drawable.Drawable,android.appwidget.AppWidgetHost> widgets=
             new WidgetCatalogService<>(new com.extbridge.helper.sky0458.domain.WidgetCatalogDomain<>(new com.extbridge.helper.sky0458.repo.manager.AndroidWidgetCatalogRepository()));
+        com.extbridge.helper.sky0458.controller.BridgeOverlayEntry.install(OverlayUiGraph.create(
+            client,runtime,dock,exit,mirrorSettings,wing,side,nav,launcherHost,overlayCapture));
         com.extbridge.helper.sky0458.controller.MainEntry.install(new com.extbridge.helper.sky0458.controller.ui.MainUiDependencies(
             client,runtime,dock,exit,mirrorSettings,activation,shizuku,onboarding,appRules,widgets,new MonitorRecommendationService(),UiThemeGraph::create,
             activity->{

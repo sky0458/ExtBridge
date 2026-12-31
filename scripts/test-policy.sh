@@ -111,3 +111,4 @@ python3 scripts/check-touchpad.py
 python3 scripts/check-launcher-entry.py
 python3 scripts/check-main-console.py
 python3 scripts/check-sidebar-owner.py
+python3 scripts/check-desktop-transition-owner.py
