@@ -29,6 +29,7 @@ public final class AndroidScreenRepository implements ScreenRepository {
                 presentation.add(d.getDisplayId());
             }
         } catch (RuntimeException denied) { return Collections.emptyList(); }
+        owned.reconcileVisible(all.keySet());
         List<Screen> out = new ArrayList<>();
         for (Display d : all.values()) {
             try {
@@ -46,14 +47,15 @@ public final class AndroidScreenRepository implements ScreenRepository {
                 out.add(new Screen(id, name, identity, d.isValid(), presentation.contains(id),
                         legacyType(d), owned.contains(id), owned.pending() || suspect,
                         logical.x, logical.y, d.getRotation(), metrics.densityDpi,
-                        d.getRefreshRate(), 0));
+                        d.getRefreshRate(), 0,d.getState(),d.getFlags()));
             } catch (RuntimeException inaccessible) { /* inaccessible: never target */ }
         }
         return out;
     }
     public static boolean matchesLegacy(Display d, Screen target) {
         return d!=null && target!=null && d.isValid() && d.getDisplayId()==target.id
-                && legacyType(d)==2 && target.identity.equals(identity(d));
+                && legacyType(d)==2 && (d.getState()==Display.STATE_UNKNOWN||d.getState()==Display.STATE_ON)
+                && target.identity.equals(identity(d));
     }
     private static int legacyType(Display d) {
         try { return (Integer) Display.class.getMethod("getType").invoke(d); }

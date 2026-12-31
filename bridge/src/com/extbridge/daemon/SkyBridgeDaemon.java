@@ -3,6 +3,13 @@ package com.extbridge.daemon;
 import android.app.ActivityManager;
 import com.extbridge.common.domain.MirrorGeometry;
 import com.extbridge.common.domain.DisplaySettings;
+import com.extbridge.daemon.domain.SettingsDomain;
+import com.extbridge.daemon.service.SettingsService;
+import com.extbridge.daemon.app.SettingsGraph;
+import com.extbridge.daemon.app.BrightnessGraph;
+import com.extbridge.daemon.service.BrightnessService;
+import com.extbridge.daemon.model.BrightnessRecord;
+import com.extbridge.daemon.domain.BrightnessDomain;
 import android.app.ActivityOptions;
 import android.app.WallpaperManager;
 import android.bluetooth.BluetoothAdapter;
@@ -95,11 +102,15 @@ import java.util.regex.Pattern;
 
 public class SkyBridgeDaemon implements Runnable {
     private static final com.extbridge.common.repo.manager.OwnedDisplays OWNED = new com.extbridge.common.repo.manager.OwnedDisplays();
+    private static final com.extbridge.common.repo.manager.VirtualDisplayResources VIRTUALS = new com.extbridge.common.repo.manager.VirtualDisplayResources(OWNED);
     private static com.extbridge.common.service.DisplaySessionService displaySession;
     private static com.extbridge.daemon.controller.DisplayEvents displayEvents;
+    private static com.extbridge.daemon.controller.DisplayWireController displayWire;
     private static volatile com.extbridge.common.model.Screen legacyTarget;
     private static final long DISPLAY_EPOCH = new java.security.SecureRandom().nextLong();
     private static volatile boolean legacySuspended;
+    private static volatile long resourceGeneration;
+    private static volatile boolean legacyProjectionAccepted;
     private static com.extbridge.common.model.Screen lastLegacyGeometry;
 
     private static final String BINDER_DESC = "com.extbridge.daemon.IBridgeControl";
@@ -108,6 +119,7 @@ public class SkyBridgeDaemon implements Runnable {
     private static final Pattern CLS_NAME_PATTERN = Pattern.compile("^[a-zA-Z0-9_$]+(\\.[a-zA-Z0-9_$]+)+$");
     private static final String CONF_PATH = "/data/local/tmp/extbridge_sky0458.conf";
     private static final String APP_CONF_PATH = "/data/local/tmp/extbridge_sky0458_apps.conf";
+    private static final SettingsService SETTINGS = SettingsGraph.create(CONF_PATH, APP_CONF_PATH);
     private static final int VD_FLAGS_COMPAT = 0x44CB; // includes ROTATES_WITH_CONTENT (0x0080)
     private static final int VD_FLAGS_DEX_FIXED = 0x444B; // strips ROTATES_WITH_CONTENT -> lock landscape desktop!
     private static final Object sDisplayLock = new Object();
@@ -184,7 +196,7 @@ public class SkyBridgeDaemon implements Runnable {
     private static volatile int sInputToExt = 1;
     private static volatile int sLastExtInputCnt = -1;
     private static volatile String sLastExtInputSig = "";
-    private static final ArrayList<String> sBoundDescs = new ArrayList<>();
+    private static final com.extbridge.daemon.domain.InputAssociationLease INPUT_ASSOC = new com.extbridge.daemon.domain.InputAssociationLease();
 
     private static volatile float sCursorX = 1280f;
     private static volatile float sCursorY = 720f;
@@ -317,12 +329,14 @@ public class SkyBridgeDaemon implements Runnable {
     private static volatile String sCachedWifiSsid = "";
     private static volatile String sCachedBtName = "";
     private static final String DIM_BACKUP_PATH = "/data/local/tmp/extbridge_sky0458_dim.bak";
+    private static final BrightnessService BRIGHTNESS = BrightnessGraph.create(DIM_BACKUP_PATH);
     private static final String CTL_SOCKET_NAME = "com.extbridge.daemon.sky0458.ctl";
     private static LocalServerSocket sCtlServerSocket;
     private static volatile boolean sScreenDimmed = false;
     private static int sSavedBrightMode = 0;
     private static int sSavedBrightInt = 100;
     private static float sSavedBrightFloat = -1f;
+    private static int sDimAppliedLevel=-1;
 
     private static boolean isTrustedDaemonServerUid(int uid) {
         return uid == 0 || uid == 1000 || uid == 2000;
@@ -510,6 +524,10 @@ public class SkyBridgeDaemon implements Runnable {
                 return;
             }
             sDm = (DisplayManager) sCtx.getSystemService(Context.DISPLAY_SERVICE);
+            if(hasUpstreamVirtualDisplay()) {
+                System.err.println("EXTBRIDGE_CONFLICT: upstream display name quarantined; stop competing controller");
+                System.exit(4);return;
+            }
             sIm = (InputManager) sCtx.getSystemService(Context.INPUT_SERVICE);
 
             Class<?> smCls = Class.forName("android.os.ServiceManager");
@@ -532,9 +550,25 @@ public class SkyBridgeDaemon implements Runnable {
 
             sCtlBinder = new BridgeBinder();
             sHandler = new Handler(Looper.getMainLooper());
-            displaySession = new com.extbridge.common.service.DisplaySessionService(
-                new com.extbridge.common.domain.DisplayCatalog(
-                    new com.extbridge.common.repo.manager.AndroidScreenRepository(sDm, OWNED, 0)));
+            com.extbridge.daemon.app.DisplayGraph graph=new com.extbridge.daemon.app.DisplayGraph(sDm,OWNED,DISPLAY_EPOCH,
+                new com.extbridge.daemon.repo.LegacyOutputRepository(){
+                    public int activeId(){return sExtId;}
+                    public boolean suspended(){return legacySuspended;}
+                    public int[] ownedIds(){return OWNED.ids();}
+                    public boolean selectionAllowed(){return !hasUpstreamVirtualDisplay();}
+                    public void requestSelectedLegacy(){
+                        legacySuspended=false;
+                        sHandler.post(()->{try{tick();}catch(Throwable ignored){}});
+                    }
+                    public void suspendLegacy(){
+                        legacySuspended=true;
+                        if(sExtId>0||sVd!=null||sSideVd!=null)cleanupDisplay(true);
+                        legacyTarget=null;
+                        notifyHelperSync();
+                    }
+                });
+            displaySession=graph.session;
+            displayWire=graph.wire;
             displayEvents = new com.extbridge.daemon.controller.DisplayEvents(sDm, displaySession,
                 id -> {
                     synchronized (sDisplayLock) {
@@ -610,8 +644,8 @@ public class SkyBridgeDaemon implements Runnable {
                     try { runCmdOut("appops", "set", "com.extbridge.helper.sky0458", "SYSTEM_ALERT_WINDOW", "allow"); } catch (Throwable ignored) {}
                 }
                 grantAppWidgetBind();
-                healStrayCompatOverrides(false);
-                sanitizeSystemHomeTasks(true);
+                // Only a selected legacy output may trigger display/task sanitization.
+                if(sExtId>0 && !legacySuspended) sanitizeSystemHomeTasks(true);
             });
             sHandler.post(new SkyBridgeDaemon());
             Looper.loop();
@@ -802,95 +836,32 @@ public class SkyBridgeDaemon implements Runnable {
                 + "' >/dev/null 2>&1 || am compat reset-all '" + qp + "' >/dev/null 2>&1");
     }
 
+    private static SettingsDomain.Config configSnapshot() {
+        return new SettingsDomain.Config(sVirtW,sVirtH,sVirtDpi,sVirtFps,sFullscreenPolicy,sVirtRot,sMirrorSideMode,sHasUserConf);
+    }
+
     private static void loadConf() {
-        try {
-            File f = new File(CONF_PATH);
-            if (!f.exists()) return;
-            try (BufferedReader br = new BufferedReader(new FileReader(f))) {
-                String line = br.readLine();
-                if (line == null) return;
-                String[] parts = line.trim().split(",");
-                if (parts.length >= 4) {
-                    int w = Integer.parseInt(parts[0].trim());
-                    int h = Integer.parseInt(parts[1].trim());
-                    int d = Integer.parseInt(parts[2].trim());
-                    float fps = Float.parseFloat(parts[3].trim());
-                    if (isValidDims(w, h) && d >= 80 && d <= 640) {
-                        sVirtW = w;
-                        sVirtH = h;
-                        sVirtDpi = d;
-                        sVirtFps = clampFps(fps, 60f);
-                        sCursorX = sVirtW * 0.5f;
-                        sCursorY = sVirtH * 0.5f;
-                        sHasUserConf = true;
-                    }
-                    if (parts.length >= 5) {
-                        sFullscreenPolicy = Integer.parseInt(parts[4].trim()) != 0 ? 1 : 0;
-                    }
-                    if (parts.length >= 6) {
-                        sVirtRot = normalizeRot(Integer.parseInt(parts[5].trim()));
-                    }
-                    if (parts.length >= 7) {
-                        sMirrorMode = 0; // never boot into mirror lock or hijack Display 0 launcher
-                    }
-                    if (parts.length >= 8) {
-                        int sm = Integer.parseInt(parts[7].trim());
-                        if (sm >= 0 && sm <= 3) sMirrorSideMode = sm;
-                    }
-                }
-            }
-        } catch (Throwable ignored) {}
+        SettingsDomain.Config loaded=SETTINGS.load(configSnapshot());
+        if(loaded==null) return;
+        sVirtW=loaded.w; sVirtH=loaded.h; sVirtDpi=loaded.dpi; sVirtFps=loaded.fps;
+        sFullscreenPolicy=loaded.fullscreen; sVirtRot=loaded.rotation; sMirrorSideMode=loaded.sideMode;
+        sHasUserConf=loaded.hasUserConf; sMirrorMode=0;
+        if(sHasUserConf){sCursorX=sVirtW*.5f;sCursorY=sVirtH*.5f;}
         loadAppModes();
     }
 
-    private static final String HEAL_MARKER_PATH = "/data/local/tmp/extbridge_sky0458_healed_v2";
-
     private static void loadAppModes() {
-        File f = new File(APP_CONF_PATH);
-        boolean firstConf = !f.exists();
-        boolean prunedLegacyFreeform = false;
         synchronized (sAppModes) {
+            SettingsDomain.Rules loaded=SETTINGS.loadRules();
             sAppModes.clear();
-            if (firstConf) {
-                sAppModes.put("com.phoenix.read", 1);
-                saveAppModesLocked();
-            } else {
-                try (BufferedReader br = new BufferedReader(new FileReader(f))) {
-                    String line;
-                    while ((line = br.readLine()) != null) {
-                        try {
-                            String t = line.trim();
-                            int eq = t.indexOf('=');
-                            if (eq <= 0) continue;
-                            String pkg = t.substring(0, eq).trim();
-                            if (!isValidPackageName(pkg)) continue;
-                            int m = Integer.parseInt(t.substring(eq + 1).trim());
-                            if (m == 1 || m == 2) {
-                                if (sAppModes.size() < 512 || sAppModes.containsKey(pkg)) {
-                                    sAppModes.put(pkg, m);
-                                }
-                            } else if (m == 3) {
-                                prunedLegacyFreeform = true;
-                            }
-                        } catch (Throwable ignoredLine) {}
-                    }
-                } catch (Throwable ignored) {}
-                if (prunedLegacyFreeform) {
-                    saveAppModesLocked();
-                }
-            }
+            sAppModes.putAll(loaded.entries);
+            if(loaded.rewrite)saveAppModesLocked();
         }
-        if (firstConf || !new File(HEAL_MARKER_PATH).exists()) {
-            // Run stray compat healing asynchronously on sBgIoExec so first-boot startup never blocks Binder handshake
-            sBgIoExec.execute(() -> {
-                healStrayCompatOverrides(false);
-                try (FileWriter fw = new FileWriter(HEAL_MARKER_PATH, false)) {
-                    fw.write("1\n");
-                } catch (Throwable ignored) {}
-            });
-        }
+        // A new fork cannot infer ownership of old/global compatibility overrides.
+        // Do not reset unrelated applications merely because the daemon was started.
     }
 
+    // Explicit user reset-all (v1 transaction 33) retains legacy recovery behavior.
     private static void healStrayCompatOverrides(boolean resetConfiguredToo) {
         try {
             HashSet<String> toReset = new HashSet<>();
@@ -932,15 +903,7 @@ public class SkyBridgeDaemon implements Runnable {
     }
 
     private static void saveAppModesLocked() {
-        try (FileWriter fw = new FileWriter(APP_CONF_PATH, false)) {
-            for (Map.Entry<String, Integer> e : sAppModes.entrySet()) {
-                String k = e.getKey();
-                int m = e.getValue() == null ? 0 : e.getValue();
-                if (isValidPackageName(k) && (m == 1 || m == 2)) {
-                    fw.write(k + "=" + m + "\n");
-                }
-            }
-        } catch (Throwable ignored) {}
+        SETTINGS.saveRules(sAppModes);
     }
 
     private static int getAppMode(String pkg) {
@@ -952,10 +915,7 @@ public class SkyBridgeDaemon implements Runnable {
     }
 
     private static void saveConf() {
-        try (FileWriter fw = new FileWriter(CONF_PATH, false)) {
-            int persistMode = 0;
-            fw.write(sVirtW + "," + sVirtH + "," + sVirtDpi + "," + sVirtFps + "," + sFullscreenPolicy + "," + sVirtRot + "," + persistMode + "," + sMirrorSideMode + "\n");
-        } catch (Throwable ignored) {}
+        SETTINGS.save(configSnapshot());
     }
 
     @Override
@@ -978,10 +938,22 @@ public class SkyBridgeDaemon implements Runnable {
         } catch (java.io.IOException unavailable) { return false; }
     }
 
+    private static boolean hasUpstreamVirtualDisplay() {
+        if(sDm==null)return false;
+        try{
+            for(Display display:sDm.getDisplays()){
+                String name=display.getName();
+                if("RedmiKPad-Extended".equals(name)||"RedmiKPad-MirrorSide".equals(name))return true;
+            }
+        }catch(RuntimeException ignored){}
+        return false;
+    }
+
     /** Existing privileged users may only resolve the already-selected display. */
     private static Display findExternalDisplay() {
         com.extbridge.common.model.Screen target = legacyTarget;
-        if (target == null || sDm == null || legacySuspended) return null;
+        if (target == null || sDm == null || legacySuspended || displaySession==null
+                || !displaySession.matches(target.id,target.generation)) return null;
         Display d = sDm.getDisplay(target.id);
         return com.extbridge.common.repo.manager.AndroidScreenRepository.matchesLegacy(d,target) ? d : null;
     }
@@ -1039,6 +1011,15 @@ public class SkyBridgeDaemon implements Runnable {
         }
         synchronized (sDisplayLock) {
             if (sShuttingDown) return;
+            if (!VIRTUALS.retryFailed()) {System.err.println("EXTBRIDGE_RELEASE_PENDING");return;}
+            if (!legacySuspended && hasUpstreamVirtualDisplay()) {
+                legacySuspended=true;
+                displaySession.suspend();
+                if(sExtId>0 || sVd!=null || sSideVd!=null)cleanupDisplay(true);
+                legacyTarget=null;
+                notifyHelperSync();
+                return;
+            }
             Display ext = refreshLegacyTarget();
             if (ext == null) {
                 sLastPushedExtId = -1;
@@ -1091,10 +1072,15 @@ public class SkyBridgeDaemon implements Runnable {
                     boolean geomUpdated = false;
                     if (!stockFallback) {
                         geomUpdated = updateMirrorGeometry(true);
-                        reassert();
+                        if(!reassert()){failedLegacyAttach("MIRROR_REASSERT_REJECTED");return;}
                         if (sSideVdId > 0) {
                             final int svd = sSideVdId;
-                            sBgIoExec.execute(() -> rescueStrayTasksOnSideVd(svd));
+                            final long lease=resourceGeneration;
+                            sBgIoExec.execute(() -> {
+                                synchronized(sDisplayLock) {
+                                    if(lease==resourceGeneration&&!legacySuspended)rescueStrayTasksOnSideVd(svd);
+                                }
+                            });
                         }
                     }
                     if ((physSizeChanged || physFpsChanged) && !geomUpdated) {
@@ -1131,7 +1117,7 @@ public class SkyBridgeDaemon implements Runnable {
                 if (physSizeChanged || physFpsChanged) {
                     notifyHelperSync();
                 }
-                reassert();
+                if(!reassert()){failedLegacyAttach("DESKTOP_REASSERT_REJECTED");return;}
                 checkInput();
                 enforceRunningExtTasksFullscreen(sFullscreenPolicy == 1);
                 if (extId != sLastPushedExtId) {
@@ -1198,6 +1184,7 @@ public class SkyBridgeDaemon implements Runnable {
     }
 
     private static void attachDisplay(int extId) {
+        if(sVd!=null||sSideVd!=null){System.err.println("EXTBRIDGE_RELEASE_PENDING");return;}
         sForceRebuild = false;
         try {
             if (!sHasUserConf) {
@@ -1304,18 +1291,13 @@ public class SkyBridgeDaemon implements Runnable {
             vdcBCls.getMethod("setSurface", Surface.class).invoke(vdcB, sSurf);
             Object vdc = vdcBCls.getMethod("build").invoke(vdcB);
 
-            OWNED.begin();
-            try {
-                sVd = (VirtualDisplay) DisplayManager.class
-                        .getMethod("createVirtualDisplay", Class.forName("android.hardware.display.VirtualDisplayConfig"))
-                        .invoke(sDm, vdc);
-            } finally {
-                OWNED.finish(sVd != null && sVd.getDisplay() != null ? sVd.getDisplay().getDisplayId() : -1);
-            }
+            sVd=VIRTUALS.create(()->(VirtualDisplay) DisplayManager.class
+                    .getMethod("createVirtualDisplay",Class.forName("android.hardware.display.VirtualDisplayConfig"))
+                    .invoke(sDm,vdc));
 
             if (sVd == null || sVd.getDisplay() == null) {
                 System.out.println("EXTBRIDGE_CREATE_VD_FAILED");
-                cleanupDisplay(false);
+                failedLegacyAttach("CREATE_VD_FAILED");
                 return;
             }
             Display vdDisp = sVd.getDisplay();
@@ -1344,8 +1326,7 @@ public class SkyBridgeDaemon implements Runnable {
             }
 
             sExtId = extId;
-            applySurfaceTransform();
-            reassert();
+            if(!applySurfaceTransform()||!reassert()){failedLegacyAttach("DESKTOP_REQUEST_REJECTED");return;}
             sCursorX = sVirtW * 0.5f;
             sCursorY = sVirtH * 0.5f;
             syncInput();
@@ -1353,17 +1334,16 @@ public class SkyBridgeDaemon implements Runnable {
             sBgIoExec.execute(() -> sanitizeSystemHomeTasks(false));
             enqueuePushBinderToHelper(true);
             if (sSplitActive && sHandler != null) {
-                sHandler.postDelayed(() -> relayoutSplitTasks(false), 220L);
+                postForLease(() -> relayoutSplitTasks(false), 220L);
             } else if (sHandler != null) {
-                sHandler.postDelayed(SkyBridgeDaemon::ensureLauncherTaskFullscreenInBg, 220L);
+                postForLease(SkyBridgeDaemon::ensureLauncherTaskFullscreenInBg, 220L);
             }
             notifyHelperSync();
 
             System.out.println("EXTBRIDGE_ATTACHED_OK vdId=" + sVdId + " render=" + sRenderMode);
             System.out.flush();
         } catch (Throwable t) {
-            t.printStackTrace();
-            cleanupDisplay(false);
+            failedLegacyAttach("DESKTOP_EXCEPTION_"+t.getClass().getSimpleName());
         }
     }
 
@@ -1396,7 +1376,7 @@ public class SkyBridgeDaemon implements Runnable {
                         }
                     };
                     sHandler.post(syncGeom);
-                    sHandler.postDelayed(syncGeom, 120L);
+                    postForLease(syncGeom, 120L);
                 }
             }
         };
@@ -1415,6 +1395,7 @@ public class SkyBridgeDaemon implements Runnable {
     }
 
     private static void attachMirrorDisplay(int extId) {
+        if(sVd!=null||sSideVd!=null){System.err.println("EXTBRIDGE_RELEASE_PENDING");return;}
         sForceRebuild = false;
         try {
             Class<?> scCls = Class.forName("android.view.SurfaceControl");
@@ -1427,6 +1408,7 @@ public class SkyBridgeDaemon implements Runnable {
                 sVdId = -1;
                 sSideVdId = -1;
                 sRenderMode = "NATIVE_MIRROR_STOCK";
+                legacyProjectionAccepted=false;
                 try {
                     if (sWm != null && sMReplaceContent != null) {
                         sMReplaceContent.invoke(sWm, extId, null);
@@ -1513,12 +1495,7 @@ public class SkyBridgeDaemon implements Runnable {
                                 try { vdcBCls.getMethod("setRequestedRefreshRate", float.class).invoke(vdcB, clampFps(sPhysFps, 60f)); } catch (Throwable ignored) {}
                                 vdcBCls.getMethod("setSurface", Surface.class).invoke(vdcB, sSideSurf);
                                 Object vdc = vdcBCls.getMethod("build").invoke(vdcB);
-                                OWNED.begin();
-                                try {
-                                    sSideVd = (VirtualDisplay) createVdM.invoke(sDm, vdc);
-                                } finally {
-                                    OWNED.finish(sSideVd != null && sSideVd.getDisplay() != null ? sSideVd.getDisplay().getDisplayId() : -1);
-                                }
+                                sSideVd=VIRTUALS.create(()->(VirtualDisplay)createVdM.invoke(sDm,vdc));
                                 if (sSideVd != null && sSideVd.getDisplay() != null) {
                                     chosenFlags = vdFlags;
                                     break;
@@ -1538,7 +1515,7 @@ public class SkyBridgeDaemon implements Runnable {
                     t.printStackTrace();
                 }
                 if (!sideReady) {
-                    try { if (sSideVd != null) { sSideVd.release(); sSideVd = null; } } catch (Throwable ignored) {}
+                    try { if (sSideVd != null) { VIRTUALS.release(sSideVd,sSideVdId); sSideVd = null; } } catch (Throwable ignored) {}
                     try { if (sSideBbq != null) { sSideBbq.getClass().getMethod("destroy").invoke(sSideBbq); sSideBbq = null; } } catch (Throwable ignored) {}
                     try { if (sSideSurf != null) { sSideSurf.release(); sSideSurf = null; } } catch (Throwable ignored) {}
                     if (sSideMirSc != null) {
@@ -1568,7 +1545,7 @@ public class SkyBridgeDaemon implements Runnable {
             initMirrorCursorOverlay(scCls, bCls);
             registerMirrorDisplayListener();
             updateMirrorGeometry(false);
-            reassert();
+            if(sMirW<=0||sMirH<=0||!reassert()){failedLegacyAttach("MIRROR_REQUEST_REJECTED");return;}
             grantAppWidgetBind();
             startMirrorCursorPoller();
             enqueuePushBinderToHelper(true);
@@ -1577,8 +1554,7 @@ public class SkyBridgeDaemon implements Runnable {
                     + " d0=" + sD0W + "x" + sD0H + " mir=" + sMirW + "x" + sMirH + "@" + sMirX + "," + sMirY);
             System.out.flush();
         } catch (Throwable t) {
-            t.printStackTrace();
-            cleanupDisplay(false);
+            failedLegacyAttach("MIRROR_EXCEPTION_"+t.getClass().getSimpleName());
         }
     }
 
@@ -2023,10 +1999,10 @@ public class SkyBridgeDaemon implements Runnable {
         }
     }
 
-    private static void applySurfaceTransform() {
+    private static boolean applySurfaceTransform() {
         Object tx = null;
         try {
-            if (sMirrorSc == null || sBgSc == null || sRootSc == null) return;
+            if (sMirrorSc == null || sBgSc == null || sRootSc == null) return false;
             tx = newSurfaceTx();
 
             sTxSetLayer.invoke(tx, sBgSc, 0);
@@ -2066,27 +2042,43 @@ public class SkyBridgeDaemon implements Runnable {
             sTxSetWindowCrop.invoke(tx, sRootSc, sPhysW, sPhysH);
             sTxApply.invoke(tx);
             System.out.println("EXTBRIDGE_TRANSFORM virt=" + sVirtW + "x" + sVirtH + " rot=" + (rot * 90) + " phys=" + sPhysW + "x" + sPhysH + " scale=" + scale + " pos=" + posX + "," + posY);
+            return true;
         } catch (Throwable t) {
             t.printStackTrace();
+            return false;
         } finally {
             closeSurfaceTx(tx);
         }
     }
 
-    private static void reassert() {
+    private static boolean reassert() {
         Object tx = null;
         try {
-            if (sExtId <= 0 || sRootSc == null || sWm == null || sMReplaceContent == null) return;
-            sMReplaceContent.invoke(sWm, sExtId, sRootSc);
+            if (sExtId <= 0 || sRootSc == null || sWm == null || sMReplaceContent == null
+                    || findExternalDisplay()==null) return legacyProjectionAccepted=false;
+            Object result=sMReplaceContent.invoke(sWm,sExtId,sRootSc);
+            if(result instanceof Boolean && !((Boolean)result)) return legacyProjectionAccepted=false;
             tx = newSurfaceTx();
             sTxSetLayer.invoke(tx, sRootSc, Integer.MAX_VALUE);
             sTxSetPosition.invoke(tx, sRootSc, 0f, 0f);
             sTxShow.invoke(tx, sRootSc);
             sTxApply.invoke(tx);
-        } catch (Throwable ignored) {
+            return legacyProjectionAccepted=true;
+        } catch (Throwable failure) {
+            return legacyProjectionAccepted=false;
         } finally {
             closeSurfaceTx(tx);
         }
+    }
+
+    /** Fail closed and require the user to select a fresh legacy attempt, not an endless hidden-API retry. */
+    private static void failedLegacyAttach(String code) {
+        System.err.println("EXTBRIDGE_LEGACY_ATTACH_FAILED "+code);
+        legacySuspended=true;
+        if(displaySession!=null)displaySession.suspend();
+        cleanupDisplay(true);
+        legacyTarget=null;
+        notifyHelperSync();
     }
 
     private static void cleanupDisplay(boolean unbindWm) {
@@ -2097,6 +2089,8 @@ public class SkyBridgeDaemon implements Runnable {
             if (unbindWm && sShuttingDown) {
                 sCleanupDoneOnShutdown = true;
             }
+            ++resourceGeneration;
+            legacyProjectionAccepted=false;
             unregisterMirrorDisplayListener();
             boolean extUnplugged = (findExternalDisplay() == null);
             if (extUnplugged) {
@@ -2105,7 +2099,7 @@ public class SkyBridgeDaemon implements Runnable {
 
             // 1. Restore main screen brightness FIRST so persistent low brightness can never survive a kill!
             if (unbindWm || sShuttingDown || extUnplugged) {
-                if (sScreenDimmed || new File(DIM_BACKUP_PATH).exists()) {
+                if (sScreenDimmed || BRIGHTNESS.exists()) {
                     setMainScreenDim(0);
                 }
             }
@@ -2139,12 +2133,12 @@ public class SkyBridgeDaemon implements Runnable {
                 }
             } catch (Throwable ignored) {}
             try {
-                if (sVd != null) { sVd.release(); sVd = null; }
+                if (sVd != null) { VIRTUALS.release(sVd,sVdId); sVd = null; }
             } catch (Throwable ignored) {}
             sCreatedVdW = 0;
             sCreatedVdH = 0;
             try {
-                if (sSideVd != null) { sSideVd.release(); sSideVd = null; }
+                if (sSideVd != null) { VIRTUALS.release(sSideVd,sSideVdId); sSideVd = null; }
             } catch (Throwable ignored) {}
             try {
                 if (sBbq != null) {
@@ -2371,8 +2365,8 @@ public class SkyBridgeDaemon implements Runnable {
                                             && Math.abs(cur.getRefreshRate() - chosenMode.getRefreshRate()) <= 2.5f);
                                 sLastPhysResult = curMatched ? 1 : -3;
                                 if (sHandler != null) {
-                                    sHandler.postDelayed(SkyBridgeDaemon::syncPhysicalModeIfChanged, 250);
-                                    sHandler.postDelayed(SkyBridgeDaemon::syncPhysicalModeIfChanged, 700);
+                                    postForLease(SkyBridgeDaemon::syncPhysicalModeIfChanged, 250);
+                                    postForLease(SkyBridgeDaemon::syncPhysicalModeIfChanged, 700);
                                 }
                                 System.out.println("EXTBRIDGE_PHYS_REQ mode=" + chosenMode.getModeId()
                                         + " target=" + chosenMode.getPhysicalWidth() + "x" + chosenMode.getPhysicalHeight() + "@" + chosenMode.getRefreshRate()
@@ -2488,15 +2482,15 @@ public class SkyBridgeDaemon implements Runnable {
                 if (oldBbq != null) try { bbqCls.getMethod("destroy").invoke(oldBbq); } catch (Throwable ignored) {}
 
                 applySurfaceTransform();
-                if (sHandler != null) sHandler.postDelayed(SkyBridgeDaemon::applySurfaceTransform, 150);
+                if (sHandler != null) postForLease(SkyBridgeDaemon::applySurfaceTransform, 150);
                 sCursorX = Math.min(sCursorX, sVirtW - 1f);
                 sCursorY = Math.min(sCursorY, sVirtH - 1f);
                 reassert();
                 if (sSplitActive) {
                     if (sHandler != null) {
-                        sHandler.postDelayed(() -> relayoutSplitTasks(false), 300L);
-                        sHandler.postDelayed(() -> relayoutSplitTasks(false), 900L);
-                        sHandler.postDelayed(() -> relayoutSplitTasks(false), 1850L);
+                        postForLease(() -> relayoutSplitTasks(false), 300L);
+                        postForLease(() -> relayoutSplitTasks(false), 900L);
+                        postForLease(() -> relayoutSplitTasks(false), 1850L);
                     } else {
                         relayoutSplitTasks(false);
                     }
@@ -2520,10 +2514,10 @@ public class SkyBridgeDaemon implements Runnable {
         synchronized (sInputLock) {
             try {
                 if (sIm == null || sMRemAssoc == null) return;
-                for (String desc : sBoundDescs) {
-                    try { sMRemAssoc.invoke(sIm, desc); } catch (Throwable ignored) {}
-                }
-                sBoundDescs.clear();
+                INPUT_ASSOC.clear(desc->{
+                    try {sMRemAssoc.invoke(sIm,desc);return true;}
+                    catch(Throwable failed) {System.err.println("EXTBRIDGE_ASSOC_RESTORE_REQUIRED");return false;}
+                });
             } catch (Throwable ignored) {}
         }
     }
@@ -2532,7 +2526,7 @@ public class SkyBridgeDaemon implements Runnable {
         synchronized (sInputLock) {
             try {
                 unbindInput();
-                if (sExtId < 0 || sVdUniqueId == null || sIm == null) return;
+                if (sExtId < 0 || !legacyProjectionAccepted || legacySuspended || findExternalDisplay()==null || sVdUniqueId == null || sIm == null) return;
                 int[] ids = sIm.getInputDeviceIds();
                 int extCnt = 0;
                 ArrayList<String> descs = new ArrayList<>();
@@ -2543,15 +2537,10 @@ public class SkyBridgeDaemon implements Runnable {
                     String desc = dev.getDescriptor();
                     if (desc != null) descs.add(desc);
                     if (sInputToExt != 0 && sMAddAssoc != null && desc != null) {
-                        try {
-                            if (sMRemAssoc != null) {
-                                try { sMRemAssoc.invoke(sIm, desc); } catch (Throwable ignored) {}
-                            }
-                            sMAddAssoc.invoke(sIm, desc, sVdUniqueId);
-                            sBoundDescs.add(desc);
-                        } catch (Throwable t) {
-                            System.err.println("EXTBRIDGE_ASSOC_ERR desc=" + desc + " err=" + t);
-                        }
+                        INPUT_ASSOC.bind(desc, descriptor->{
+                            try {sMAddAssoc.invoke(sIm,descriptor,sVdUniqueId);return true;}
+                            catch(Throwable failed) {System.err.println("EXTBRIDGE_ASSOC_ERR "+failed.getClass().getSimpleName());return false;}
+                        });
                     }
                 }
                 java.util.Collections.sort(descs);
@@ -2665,7 +2654,18 @@ public class SkyBridgeDaemon implements Runnable {
     }
 
     private static void injectKey(int keyCode, int metaState) {
-        if (sExtId <= 0 || legacySuspended || findExternalDisplay() == null) return;
+        long lease=resourceGeneration;
+        synchronized(sDisplayLock) {
+            if(lease!=resourceGeneration||!legacyProjectionAccepted||legacySuspended||sExtId<=0||findExternalDisplay()==null) {
+                sLastInjectStatus=-2;
+                return;
+            }
+            injectKeyLocked(keyCode,metaState);
+        }
+    }
+
+    private static void injectKeyLocked(int keyCode, int metaState) {
+        if (sExtId <= 0 || !legacyProjectionAccepted || legacySuspended || findExternalDisplay() == null) return;
         try {
             int dispId = (sMirrorMode == 1) ? 0 : sVdId;
             if (dispId < 0 || sIIm == null || sMInjectInput == null) return;
@@ -2692,7 +2692,18 @@ public class SkyBridgeDaemon implements Runnable {
     }
 
     private static void injectAscii(String text) {
-        if (sExtId <= 0 || legacySuspended || findExternalDisplay() == null) return;
+        long lease=resourceGeneration;
+        synchronized(sDisplayLock) {
+            if(lease!=resourceGeneration||!legacyProjectionAccepted||legacySuspended||sExtId<=0||findExternalDisplay()==null) {
+                sLastInjectStatus=-2;
+                return;
+            }
+            injectAsciiLocked(text);
+        }
+    }
+
+    private static void injectAsciiLocked(String text) {
+        if (sExtId <= 0 || !legacyProjectionAccepted || legacySuspended || findExternalDisplay() == null) return;
         try {
             int dispId = (sMirrorMode == 1) ? 0 : sVdId;
             if (dispId < 0 || sIIm == null || sMInjectInput == null || text == null || text.isEmpty()) return;
@@ -2716,12 +2727,10 @@ public class SkyBridgeDaemon implements Runnable {
         return (sSideVdId > 0) ? sSideVdId : 0;
     }
 
-    private static float mapMirrorX(int targetDisp, float cx) {
-        return sMirGeom.mapX(targetDisp,cx,sPhysW);
-    }
-
-    private static float mapMirrorY(int targetDisp, float cy) {
-        return sMirGeom.mapY(targetDisp,cy,sPhysH);
+    private static float[] mapPointer(boolean mirror,int target,float cx,float cy) {
+        MirrorGeometry geometry=sMirGeom;
+        return mirror ? new float[]{geometry.mapX(target,cx,sPhysW),geometry.mapY(target,cy,sPhysH)}
+                : new float[]{cx,cy};
     }
 
     private static void releaseStaleMouseDragOnHelperDeath() {
@@ -2738,8 +2747,8 @@ public class SkyBridgeDaemon implements Runnable {
                     sMirDragDisplayId = -1;
                     sMouseDownTime = 0L;
                     if (disp >= 0 && sIIm != null && sMInjectInput != null) {
-                        float tx = mirror ? mapMirrorX(disp, sCursorX) : sCursorX;
-                        float ty = mirror ? mapMirrorY(disp, sCursorY) : sCursorY;
+                        float[] mapped=mapPointer(mirror,disp,sCursorX,sCursorY);
+                        float tx=mapped[0],ty=mapped[1];
                         if (mirror && disp == sSideVdId && sSideVdId > 0 && (prevBtns & MotionEvent.BUTTON_PRIMARY) != 0) {
                             dispatchTouchMotion(MotionEvent.ACTION_UP, now, tx, ty, disp);
                         } else {
@@ -2764,7 +2773,18 @@ public class SkyBridgeDaemon implements Runnable {
     }
 
     private static void injectMouseAction(int type, float a1, float a2) {
-        if (sExtId <= 0 || legacySuspended || findExternalDisplay() == null) return;
+        long lease=resourceGeneration;
+        synchronized(sDisplayLock) {
+            if(lease!=resourceGeneration||!legacyProjectionAccepted||legacySuspended||sExtId<=0||findExternalDisplay()==null) {
+                sLastInjectStatus=-2;
+                return;
+            }
+            injectMouseActionLocked(type,a1,a2);
+        }
+    }
+
+    private static void injectMouseActionLocked(int type, float a1, float a2) {
+        if (sExtId <= 0 || !legacyProjectionAccepted || legacySuspended || findExternalDisplay() == null) return;
         if (!Float.isFinite(a1) || !Float.isFinite(a2)) return;
         boolean triggerBackAfterLock = false;
         synchronized (sCursorLock) {
@@ -2785,8 +2805,8 @@ public class SkyBridgeDaemon implements Runnable {
                         int disp = mirror
                                 ? (sMirDragDisplayId >= 0 ? sMirDragDisplayId : resolveMirrorTargetDisplay(sCursorX, sCursorY))
                                 : sVdId;
-                        float tx = mirror ? mapMirrorX(disp, sCursorX) : sCursorX;
-                        float ty = mirror ? mapMirrorY(disp, sCursorY) : sCursorY;
+                        float[] mapped=mapPointer(mirror,disp,sCursorX,sCursorY);
+                        float tx=mapped[0],ty=mapped[1];
                         if (mirror && disp == sSideVdId && sSideVdId > 0 && sMouseButtons != 0) {
                             dispatchTouchMotion(MotionEvent.ACTION_MOVE, now, tx, ty, disp);
                         } else {
@@ -2797,8 +2817,8 @@ public class SkyBridgeDaemon implements Runnable {
                     }
                     case 1: { // LEFT_CLICK
                         int disp = mirror ? resolveMirrorTargetDisplay(sCursorX, sCursorY) : sVdId;
-                        float tx = mirror ? mapMirrorX(disp, sCursorX) : sCursorX;
-                        float ty = mirror ? mapMirrorY(disp, sCursorY) : sCursorY;
+                        float[] mapped=mapPointer(mirror,disp,sCursorX,sCursorY);
+                        float tx=mapped[0],ty=mapped[1];
                         if (mirror && disp == sSideVdId && sSideVdId > 0) {
                             sMouseDownTime = now - 20;
                             dispatchTouchMotion(MotionEvent.ACTION_DOWN, now - 20, tx, ty, disp);
@@ -2814,7 +2834,7 @@ public class SkyBridgeDaemon implements Runnable {
                             dispatchMouseMotion(MotionEvent.ACTION_HOVER_MOVE, now, tx, ty, 0, 0, 0f, 0f, disp);
                             if (!mirror && disp == sVdId && sHandler != null) {
                                 final int targetVd = disp;
-                                sHandler.postDelayed(() -> {
+                                postForLease(() -> {
                                     if (sMirrorMode == 0 && sVdId == targetVd) {
                                         focusDisplayForKey(targetVd);
                                     }
@@ -2829,8 +2849,8 @@ public class SkyBridgeDaemon implements Runnable {
                                 || (mirror && disp == sSideVdId && sSideVdId > 0)
                                 || (mirror && disp == 0 && isHelperTopOnDisplay0());
                         if (forceContextButton) {
-                            float tx = mirror ? mapMirrorX(disp, sCursorX) : sCursorX;
-                            float ty = mirror ? mapMirrorY(disp, sCursorY) : sCursorY;
+                            float[] mapped=mapPointer(mirror,disp,sCursorX,sCursorY);
+                            float tx=mapped[0],ty=mapped[1];
                             dispatchMouseMotion(MotionEvent.ACTION_HOVER_MOVE, now - 25, tx, ty, 0, 0, 0f, 0f, disp);
                             sMouseDownTime = now - 20;
                             dispatchMouseMotion(MotionEvent.ACTION_DOWN, now - 20, tx, ty, MotionEvent.BUTTON_SECONDARY, 0, 0f, 0f, disp);
@@ -2848,8 +2868,8 @@ public class SkyBridgeDaemon implements Runnable {
                         sMouseButtons = MotionEvent.BUTTON_PRIMARY;
                         int disp = mirror ? resolveMirrorTargetDisplay(sCursorX, sCursorY) : sVdId;
                         sMirDragDisplayId = mirror ? disp : -1;
-                        float tx = mirror ? mapMirrorX(disp, sCursorX) : sCursorX;
-                        float ty = mirror ? mapMirrorY(disp, sCursorY) : sCursorY;
+                        float[] mapped=mapPointer(mirror,disp,sCursorX,sCursorY);
+                        float tx=mapped[0],ty=mapped[1];
                         if (mirror && disp == sSideVdId && sSideVdId > 0) {
                             dispatchTouchMotion(MotionEvent.ACTION_DOWN, now, tx, ty, disp);
                         } else {
@@ -2862,8 +2882,8 @@ public class SkyBridgeDaemon implements Runnable {
                         int disp = mirror ? (sMirDragDisplayId >= 0 ? sMirDragDisplayId : resolveMirrorTargetDisplay(sCursorX, sCursorY)) : sVdId;
                         sMirDragDisplayId = -1;
                         sMouseButtons = 0;
-                        float tx = mirror ? mapMirrorX(disp, sCursorX) : sCursorX;
-                        float ty = mirror ? mapMirrorY(disp, sCursorY) : sCursorY;
+                        float[] mapped=mapPointer(mirror,disp,sCursorX,sCursorY);
+                        float tx=mapped[0],ty=mapped[1];
                         if (mirror && disp == sSideVdId && sSideVdId > 0) {
                             dispatchTouchMotion(MotionEvent.ACTION_UP, now, tx, ty, disp);
                             scheduleMirrorSideClickPostChecks();
@@ -2873,7 +2893,7 @@ public class SkyBridgeDaemon implements Runnable {
                             dispatchMouseMotion(MotionEvent.ACTION_HOVER_MOVE, now + 5, tx, ty, 0, 0, 0f, 0f, disp);
                             if (!mirror && disp == sVdId && sHandler != null) {
                                 final int targetVd = disp;
-                                sHandler.postDelayed(() -> {
+                                postForLease(() -> {
                                     if (sMirrorMode == 0 && sVdId == targetVd) {
                                         focusDisplayForKey(targetVd);
                                     }
@@ -2884,8 +2904,8 @@ public class SkyBridgeDaemon implements Runnable {
                     }
                     case 5: { // SCROLL (hscroll=a1, vscroll=a2)
                         int disp = mirror ? resolveMirrorTargetDisplay(sCursorX, sCursorY) : sVdId;
-                        float tx = mirror ? mapMirrorX(disp, sCursorX) : sCursorX;
-                        float ty = mirror ? mapMirrorY(disp, sCursorY) : sCursorY;
+                        float[] mapped=mapPointer(mirror,disp,sCursorX,sCursorY);
+                        float tx=mapped[0],ty=mapped[1];
                         dispatchMouseMotion(MotionEvent.ACTION_SCROLL, now, tx, ty, sMouseButtons, 0, a1, a2, disp);
                         break;
                     }
@@ -2895,8 +2915,8 @@ public class SkyBridgeDaemon implements Runnable {
                         int disp = mirror
                                 ? (sMirDragDisplayId >= 0 ? sMirDragDisplayId : resolveMirrorTargetDisplay(sCursorX, sCursorY))
                                 : sVdId;
-                        float tx = mirror ? mapMirrorX(disp, sCursorX) : sCursorX;
-                        float ty = mirror ? mapMirrorY(disp, sCursorY) : sCursorY;
+                        float[] mapped=mapPointer(mirror,disp,sCursorX,sCursorY);
+                        float tx=mapped[0],ty=mapped[1];
                         if (mirror && disp == sSideVdId && sSideVdId > 0 && sMouseButtons != 0) {
                             dispatchTouchMotion(MotionEvent.ACTION_MOVE, now, tx, ty, disp);
                         } else {
@@ -2926,20 +2946,40 @@ public class SkyBridgeDaemon implements Runnable {
         } catch (Throwable ignored) {}
     }
 
+    private static void postForLease(Runnable action,long delay) {
+        Handler handler=sHandler;
+        if(handler==null)return;
+        long lease=resourceGeneration;
+        handler.postDelayed(()->{
+            synchronized(sDisplayLock) {
+                if(lease==resourceGeneration&&!sShuttingDown&&!legacySuspended&&sExtId>0)action.run();
+            }
+        },delay);
+    }
+
+    private static void scheduleForLease(Runnable action,long delay) {
+        long lease=resourceGeneration;
+        sBgSchedExec.schedule(()->{
+            synchronized(sDisplayLock) {
+                if(lease==resourceGeneration&&!sShuttingDown&&!legacySuspended&&sExtId>0)action.run();
+            }
+        },delay,TimeUnit.MILLISECONDS);
+    }
+
     private static void scheduleMirrorSideClickPostChecks() {
         if (sHandler == null || sShuttingDown) return;
-        sHandler.postDelayed(SkyBridgeDaemon::reassertDisplay0FocusForMirrorCapture, 22L);
-        sHandler.postDelayed(SkyBridgeDaemon::reassertDisplay0FocusForMirrorCapture, 85L);
+        postForLease(SkyBridgeDaemon::reassertDisplay0FocusForMirrorCapture, 22L);
+        postForLease(SkyBridgeDaemon::reassertDisplay0FocusForMirrorCapture, 85L);
         final int checkSideVdId = sSideVdId;
         if (checkSideVdId > 0) {
-            sBgSchedExec.schedule(() -> rescueStrayTasksOnSideVd(checkSideVdId), 35L, TimeUnit.MILLISECONDS);
-            sBgSchedExec.schedule(() -> rescueStrayTasksOnSideVd(checkSideVdId), 110L, TimeUnit.MILLISECONDS);
-            sBgSchedExec.schedule(() -> rescueStrayTasksOnSideVd(checkSideVdId), 280L, TimeUnit.MILLISECONDS);
+            scheduleForLease(() -> rescueStrayTasksOnSideVd(checkSideVdId), 35L);
+            scheduleForLease(() -> rescueStrayTasksOnSideVd(checkSideVdId), 110L);
+            scheduleForLease(() -> rescueStrayTasksOnSideVd(checkSideVdId), 280L);
         }
     }
 
     private static void rescueStrayTasksOnSideVd(int sideVdId) {
-        if (sideVdId <= 0 || sMirrorMode != 1 || sAtm == null) return;
+        if (sideVdId <= 0 || sideVdId!=sSideVdId || legacySuspended || sMirrorMode != 1 || sAtm == null) return;
         try {
             List<?> infos = (List<?>) sAtm.getClass()
                     .getMethod("getAllRootTaskInfosOnDisplay", int.class)
@@ -2965,7 +3005,18 @@ public class SkyBridgeDaemon implements Runnable {
     }
 
     private static void handleSideDirectTouch(int action, float sx, float sy) {
-        if (sExtId <= 0 || legacySuspended || findExternalDisplay() == null) return;
+        long lease=resourceGeneration;
+        synchronized(sDisplayLock) {
+            if(lease!=resourceGeneration||!legacyProjectionAccepted||legacySuspended||sExtId<=0||findExternalDisplay()==null) {
+                sLastInjectStatus=-2;
+                return;
+            }
+            handleSideDirectTouchLocked(action,sx,sy);
+        }
+    }
+
+    private static void handleSideDirectTouchLocked(int action, float sx, float sy) {
+        if (sExtId <= 0 || !legacyProjectionAccepted || legacySuspended || findExternalDisplay() == null) return;
         if (!Float.isFinite(sx) || !Float.isFinite(sy)) return;
         synchronized (sCursorLock) {
             try {
@@ -2993,6 +3044,18 @@ public class SkyBridgeDaemon implements Runnable {
     }
 
     private static boolean handleCapturedMirrorMouse(int actionType, float a1, float a2, float a3) {
+        long lease=resourceGeneration;
+        synchronized(sDisplayLock) {
+            if(lease!=resourceGeneration||!legacyProjectionAccepted||legacySuspended||sExtId<=0||findExternalDisplay()==null) {
+                sLastInjectStatus=-2;
+                return false;
+            }
+            return handleCapturedMirrorMouseLocked(actionType,a1,a2,a3);
+        }
+    }
+
+    private static boolean handleCapturedMirrorMouseLocked(int actionType, float a1, float a2, float a3) {
+        if (sExtId<=0 || !legacyProjectionAccepted || legacySuspended || findExternalDisplay()==null) return false;
         if (!Float.isFinite(a1) || !Float.isFinite(a2) || !Float.isFinite(a3)) return false;
         synchronized (sCursorLock) {
             try {
@@ -3281,7 +3344,7 @@ public class SkyBridgeDaemon implements Runnable {
                         }
                     }, 120L);
                 }
-                sHandler.postDelayed(() -> enforceRunningExtTasksFullscreen(sFullscreenPolicy == 1), 180L);
+                postForLease(() -> enforceRunningExtTasksFullscreen(sFullscreenPolicy == 1), 180L);
             }
             return !(rc instanceof Integer) || (Integer) rc >= 0;
         } catch (Throwable t) {
@@ -3687,7 +3750,7 @@ public class SkyBridgeDaemon implements Runnable {
                         Object rc = m.invoke(sAtm, lTid, b);
                         if (!(rc instanceof Integer) || (Integer) rc >= 0) {
                             if (sHandler != null) {
-                                sHandler.postDelayed(() -> enforceRunningExtTasksFullscreen(sFullscreenPolicy == 1), 180L);
+                                postForLease(() -> enforceRunningExtTasksFullscreen(sFullscreenPolicy == 1), 180L);
                             }
                             notifyHelperSync();
                             return true;
@@ -3995,56 +4058,10 @@ public class SkyBridgeDaemon implements Runnable {
                 throw new SecurityException("Untrusted ExtBridge caller uid=" + Binder.getCallingUid());
             }
             if (code >= 100 && code <= 102) {
-                if (data == null || reply == null) return false;
+                if(data==null||reply==null)return false;
                 data.enforceInterface(BINDER_DESC);
-                synchronized (sDisplayLock) {
-                    if (displaySession == null || sShuttingDown) return false;
-                    if (code == com.extbridge.common.protocol.DisplayProtocol.CATALOG) {
-                        if (data.dataAvail() != 0) return false;
-                        displaySession.refresh();
-                        reply.writeInt(com.extbridge.common.protocol.DisplayProtocol.VERSION);
-                        reply.writeLong(DISPLAY_EPOCH);
-                        reply.writeInt(sExtId);
-                        reply.writeInt(legacySuspended ? 1 : 0);
-                        int[] ids = OWNED.ids();
-                        reply.writeIntArray(ids);
-                        java.util.List<com.extbridge.common.model.Screen> items = displaySession.list();
-                        int n = Math.min(items.size(), com.extbridge.common.protocol.DisplayProtocol.MAX_DISPLAYS);
-                        reply.writeInt(n);
-                        for (int i = 0; i < n; i++) {
-                            com.extbridge.common.model.Screen item = items.get(i);
-                            reply.writeInt(item.id);
-                            reply.writeLong(item.generation);
-                            reply.writeInt(item.legacyEligible() ? 1 : 0);
-                            reply.writeInt(item.presentation ? 1 : 0);
-                        }
-                        return true;
-                    }
-                    if (code == com.extbridge.common.protocol.DisplayProtocol.SELECT_LEGACY) {
-                        if (data.dataAvail() != 20) return false;
-                        long epoch = data.readLong();
-                        int id = data.readInt();
-                        long generation = data.readLong();
-                        displaySession.refresh();
-                        boolean accepted = epoch == DISPLAY_EPOCH && displaySession.selectLegacy(id, generation);
-                        if (accepted) {
-                            legacySuspended = false;
-                            sHandler.post(() -> { try { tick(); } catch (Throwable ignored) {} });
-                        }
-                        reply.writeInt(accepted ? 1 : 0);
-                        return true;
-                    }
-                    if (data.dataAvail() != 8) return false;
-                    boolean accepted = data.readLong() == DISPLAY_EPOCH;
-                    if (accepted) {
-                        legacySuspended = true;
-                        displaySession.suspend();
-                        if (sExtId > 0 || sVd != null || sSideVd != null) cleanupDisplay(true);
-                        legacyTarget = null;
-                        notifyHelperSync();
-                    }
-                    reply.writeInt(accepted ? 1 : 0);
-                    return true;
+                synchronized(sDisplayLock) {
+                    return !sShuttingDown&&displayWire!=null&&displayWire.transact(code,data,reply);
                 }
             }
             if (code >= 10 && code <= 99) {
@@ -4996,7 +5013,7 @@ public class SkyBridgeDaemon implements Runnable {
                         Object rc = m.invoke(sAtm, safeTid, b);
                         if (!(rc instanceof Integer) || (Integer) rc >= 0) {
                             if (sHandler != null) {
-                                sHandler.postDelayed(() -> enforceRunningExtTasksFullscreen(sFullscreenPolicy == 1), 180L);
+                                postForLease(() -> enforceRunningExtTasksFullscreen(sFullscreenPolicy == 1), 180L);
                             }
                             return true;
                         }
@@ -5324,7 +5341,7 @@ public class SkyBridgeDaemon implements Runnable {
                 if (bringSplitTaskFront(tid, bounds)) {
                     ensureTaskResizeableAndMultiWindow(tid, bounds, true);
                     if (sHandler != null) {
-                        sHandler.postDelayed(() -> verifySplitSlotAsync(slot, pkg), 180L);
+                        postForLease(() -> verifySplitSlotAsync(slot, pkg), 180L);
                     }
                     return;
                 }
@@ -5351,10 +5368,10 @@ public class SkyBridgeDaemon implements Runnable {
             } catch (Throwable ignored) {}
             sMStartActivity.invoke(sAtm, null, "com.android.shell", null, intent, null, null, null, 0, 0, null, opts.toBundle());
             if (sHandler != null) {
-                sHandler.postDelayed(() -> verifySplitSlotAsync(slot, pkg), 220L);
-                sHandler.postDelayed(() -> verifySplitSlotAsync(slot, pkg), 600L);
-                sHandler.postDelayed(() -> verifySplitSlotAsync(slot, pkg), 1200L);
-                sHandler.postDelayed(() -> verifySplitSlotAsync(slot, pkg), 1850L);
+                postForLease(() -> verifySplitSlotAsync(slot, pkg), 220L);
+                postForLease(() -> verifySplitSlotAsync(slot, pkg), 600L);
+                postForLease(() -> verifySplitSlotAsync(slot, pkg), 1200L);
+                postForLease(() -> verifySplitSlotAsync(slot, pkg), 1850L);
             }
         } catch (Throwable ignored) {}
     }
@@ -5449,7 +5466,7 @@ public class SkyBridgeDaemon implements Runnable {
                 bringSplitTaskFront(lTid, bounds);
                 ensureTaskResizeableAndMultiWindow(lTid, bounds, true);
                 if (sHandler != null) {
-                    sHandler.postDelayed(() -> verifySplitLauncherAsync(emptySlot), 180L);
+                    postForLease(() -> verifySplitLauncherAsync(emptySlot), 180L);
                 }
             }
             return;
@@ -5468,8 +5485,8 @@ public class SkyBridgeDaemon implements Runnable {
             } catch (Throwable ignored) {}
             sMStartActivity.invoke(sAtm, null, "com.android.shell", null, intent, null, null, null, 0, 0, null, opts.toBundle());
             if (sHandler != null) {
-                sHandler.postDelayed(() -> verifySplitLauncherAsync(emptySlot), 220L);
-                sHandler.postDelayed(() -> verifySplitLauncherAsync(emptySlot), 600L);
+                postForLease(() -> verifySplitLauncherAsync(emptySlot), 220L);
+                postForLease(() -> verifySplitLauncherAsync(emptySlot), 600L);
             }
         } catch (Throwable ignored) {}
     }
@@ -6030,70 +6047,41 @@ public class SkyBridgeDaemon implements Runnable {
 
     private static final Object sScreenDimLock = new Object();
 
-    private static boolean writeDimBackupAtomic(int mode, int brightInt, float brightFloat) {
-        File bak = new File(DIM_BACKUP_PATH);
-        File tmp = new File(DIM_BACKUP_PATH + ".tmp");
-        try {
-            if (tmp.exists()) tmp.delete();
-            byte[] payload = (mode + "|" + brightInt + "|" + brightFloat + "\n")
-                    .getBytes(java.nio.charset.StandardCharsets.UTF_8);
-            try (FileOutputStream fos = new FileOutputStream(tmp, false)) {
-                fos.write(payload);
-                fos.flush();
-                fos.getFD().sync();
-            }
-            tmp.setReadable(false, false);
-            tmp.setReadable(true, true);
-            tmp.setWritable(false, false);
-            tmp.setWritable(true, true);
-            if (bak.exists() && !tmp.renameTo(bak)) {
-                bak.delete();
-                if (!tmp.renameTo(bak)) return false;
-            } else if (!bak.exists() && !tmp.renameTo(bak)) {
-                return false;
-            }
-            return bak.exists() && bak.length() > 0;
-        } catch (Throwable t) {
-            try { tmp.delete(); } catch (Throwable ignored) {}
-            return false;
-        }
+    private static boolean writeDimBackupAtomic(int mode,int brightInt,float brightFloat) {
+        return BRIGHTNESS.write(new BrightnessRecord(mode,brightInt,brightFloat));
     }
 
     private static void restoreOrphanScreenDimBackup() {
-        synchronized (sScreenDimLock) {
-            File bak = new File(DIM_BACKUP_PATH);
-            if (!bak.exists()) return;
-            sSavedBrightMode = 0;
-            sSavedBrightInt = 800;
-            sSavedBrightFloat = 0.35f;
-            try (BufferedReader br = new BufferedReader(new FileReader(bak))) {
-                String ln = br.readLine();
-                if (ln != null && !ln.trim().isEmpty()) {
-                    String[] p = ln.trim().split("\\|");
-                    if (p.length >= 1) sSavedBrightMode = Integer.parseInt(p[0].trim());
-                    if (p.length >= 2) sSavedBrightInt = Integer.parseInt(p[1].trim());
-                    if (p.length >= 3) {
-                        float parsedF = Float.parseFloat(p[2].trim());
-                        if (Float.isFinite(parsedF)) sSavedBrightFloat = parsedF;
-                    }
-                }
-            } catch (Throwable parseErr) {
-                // Corrupt backup: never delete without restoring safe visible brightness first!
-                System.err.println("EXTBRIDGE_DIM_BACKUP_CORRUPT restoring safe default: " + parseErr);
-            }
-            sScreenDimmed = true;
+        synchronized(sScreenDimLock) {
+            if(!BRIGHTNESS.exists())return;
+            BrightnessRecord saved=BRIGHTNESS.read();
+            sSavedBrightMode=saved.mode; sSavedBrightInt=saved.level; sSavedBrightFloat=saved.fraction;sDimAppliedLevel=saved.appliedLevel;
+            sScreenDimmed=true;
             setMainScreenDim(0);
         }
+    }
+
+    private static int readCurrentBrightnessSetting() {
+        int value=-1;
+        try {
+            if(sCtx!=null)value=Settings.System.getInt(sCtx.getContentResolver(),Settings.System.SCREEN_BRIGHTNESS,-1);
+        } catch(Throwable ignored) {}
+        if(value<=1) {
+            String raw=runCmdOut("settings","get","system","screen_brightness");
+            try {if(raw!=null)value=Integer.parseInt(raw.trim());} catch(RuntimeException ignored){}
+        }
+        return value;
     }
 
     private static boolean setMainScreenDim(int arg) {
         synchronized (sScreenDimLock) {
             try {
                 boolean wantDim = (arg < 0) ? !sScreenDimmed : (arg == 1);
-                if (!wantDim && !sScreenDimmed && !new File(DIM_BACKUP_PATH).exists()) {
+                if (!wantDim && !sScreenDimmed && !BRIGHTNESS.exists()) {
                     return true;
                 }
                 if (wantDim) {
+                    if (legacySuspended || !legacyProjectionAccepted || sExtId<=0 || findExternalDisplay()==null) return false;
                     float minFloat = 0.00171f;
                     float curFloatFromBi = -1f;
                     try {
@@ -6143,10 +6131,14 @@ public class SkyBridgeDaemon implements Runnable {
                             + "settings put system screen_brightness 1; "
                             + "cmd display set-brightness " + String.format(java.util.Locale.US, "%.6f", minFloat) + " 2>/dev/null || true");
                     sScreenDimmed = true;
+                    sDimAppliedLevel=readCurrentBrightnessSetting();
+                    // First journal is durable before dim; optional fourth column records actual applied setting.
+                    // A failed second write leaves the original journal usable for emergency restore.
+                    BRIGHTNESS.write(new BrightnessRecord(sSavedBrightMode,sSavedBrightInt,sSavedBrightFloat,sDimAppliedLevel));
                     if (sMirrorMode == 0 && sVdId > 0 && sInputToExt != 0) {
                         final int targetVd = sVdId;
                         if (sHandler != null) {
-                            sHandler.postDelayed(() -> {
+                            postForLease(() -> {
                                 if (sMirrorMode == 0 && sVdId == targetVd && sInputToExt != 0) {
                                     focusDisplayForKey(targetVd);
                                 }
@@ -6158,8 +6150,16 @@ public class SkyBridgeDaemon implements Runnable {
                     System.out.println("EXTBRIDGE_SCREEN_DIM=1 min=" + minFloat + " savedMode=" + sSavedBrightMode + " savedInt=" + sSavedBrightInt + " savedFloat=" + sSavedBrightFloat);
                     return true;
                 } else {
-                    int restoreInt = Math.max(20, sSavedBrightInt > 1 ? sSavedBrightInt : 800);
-                    int restoreMode = (sSavedBrightMode == 1) ? 1 : 0;
+                    int current=readCurrentBrightnessSetting();
+                    if (BrightnessDomain.externalVisibleChange(current,sDimAppliedLevel)) {
+                        // User/system already restored visibility. Do not overwrite a later change.
+                        sScreenDimmed=false;
+                        BRIGHTNESS.clearAfterVisible(current);
+                        return true;
+                    }
+                    BrightnessRecord saved=new BrightnessRecord(sSavedBrightMode,sSavedBrightInt,sSavedBrightFloat);
+                    int restoreInt=BrightnessDomain.restoreLevel(saved);
+                    int restoreMode=BrightnessDomain.restoreMode(saved);
                     try {
                         if (sCtx != null) {
                             Settings.System.putInt(sCtx.getContentResolver(), Settings.System.SCREEN_BRIGHTNESS, restoreInt);
@@ -6173,19 +6173,10 @@ public class SkyBridgeDaemon implements Runnable {
                             "settings put system screen_brightness " + restoreInt + "; "
                             + floatCmd
                             + "settings put system screen_brightness_mode " + restoreMode);
-                    int verifyInt = -1;
-                    try {
-                        if (sCtx != null) {
-                            verifyInt = Settings.System.getInt(sCtx.getContentResolver(), Settings.System.SCREEN_BRIGHTNESS, -1);
-                        }
-                    } catch (Throwable ignored) {}
-                    if (verifyInt <= 1) {
-                        String rd = runCmdOut("settings", "get", "system", "screen_brightness");
-                        try { if (rd != null) verifyInt = Integer.parseInt(rd.trim()); } catch (Throwable ignored) {}
-                    }
+                    int verifyInt=readCurrentBrightnessSetting();
                     sScreenDimmed = false;
                     if (verifyInt > 1) {
-                        try { new File(DIM_BACKUP_PATH).delete(); } catch (Throwable ignored) {}
+                        BRIGHTNESS.clearAfterVisible(verifyInt);
                     } else {
                         System.err.println("EXTBRIDGE_SCREEN_DIM_RESTORE_UNVERIFIED keeping backup verifyInt=" + verifyInt);
                     }

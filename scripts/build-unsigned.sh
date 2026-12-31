@@ -18,4 +18,5 @@ mapfile -d '' sources < <(find bridge/src common/src build/generated/identity -n
 javac -encoding UTF-8 --release 11 -cp "$platform" -d build/bridge_classes "${sources[@]}"
 mapfile -d '' classes < <(find build/bridge_classes -name '*.class' -print0)
 "$tools/d8" --lib "$platform" --min-api 30 --output helper/assets/extbridge.jar "${classes[@]}"
+python3 scripts/stamp-daemon.py
 bash gradlew --no-daemon --console=plain :helper:assembleRelease -PallowUnsignedRelease=true

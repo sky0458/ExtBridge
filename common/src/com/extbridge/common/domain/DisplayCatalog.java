@@ -60,7 +60,10 @@ public final class DisplayCatalog {
     }
 
     public synchronized Screen legacyTarget() {
-        if (selected > 0 && matches(selected, selectedGeneration)) return current.get(selected);
+        if (selected > 0 && matches(selected, selectedGeneration)) {
+            Screen selectedScreen=current.get(selected);
+            return selectedScreen.legacyEligible()?selectedScreen:null;
+        }
         if (explicitRequired || current.size() != 1) return null;
         Screen only = current.values().iterator().next();
         if (!only.legacyEligible()) return null;

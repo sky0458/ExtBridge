@@ -1,5 +1,25 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">ExtBridge</string>
+    <string name="app_name">ExtBridge (Sky0458)</string>
     <string name="nav_assist_desc">ExtBridge 可选辅助手势兜底服务：用于在系统手势偶发无响应时提供返回与主页功能。</string>
+    <string name="presentation_title">ExtBridge 外屏选择</string>
+    <string name="presentation_help">基础 Presentation 输出无需激活守护进程或授权悬浮窗。连接外屏后，手动选择；仅显示本应用内容，不是扩展桌面或镜像。离开此页面关闭外屏窗口。</string>
+    <string name="presentation_select">选择独立外屏</string>
+    <string name="presentation_content">ExtBridge / Sky0458\nPresentation 基础输出\n仅显示本应用内容 · 非扩展桌面或镜像</string>
+    <string name="presentation_dialog">独立外屏（仅显示可见候选）</string>
+    <string name="presentation_close">关闭基础外屏输出</string>
+    <string name="presentation_empty">没有可用外屏；请连接支持 Presentation 的屏幕。</string>
+    <string name="presentation_unavailable">未确认输出能力，不能接管</string>
+    <string name="presentation_stale">外屏连接已变化或能力不可用，请重新选择</string>
+    <string name="presentation_legacy_accepted">旧接管请求已接受，实际状态请查看控制台</string>
+    <string name="presentation_changed">外屏已变化，未开启</string>
+    <string name="presentation_disconnected">外屏已断开</string>
+    <string name="presentation_shown">基础外屏窗口已创建，请在外屏确认画面</string>
+    <string name="presentation_failed">系统拒绝基础外屏窗口</string>
+    <string name="presentation_basic_suffix"> / Presentation 基础输出</string>
+    <string name="presentation_legacy_suffix"> / 旧桌面或镜像接管</string>
+    <string name="presentation_unavailable_suffix"> / 暂不可用</string>
+    <string name="presentation_local_label">Display #%1$d · %2$s · %3$d×%4$d · %5$dHz（逻辑）</string>
+    <string name="presentation_metrics_suffix"> · %1$d DPI · %2$d° · state=%3$d · flags=%4$d</string>
+    <string name="presentation_remote_label">守护进程可见 Display #%1$d</string>
 </resources>

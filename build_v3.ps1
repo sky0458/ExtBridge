@@ -67,7 +67,7 @@ $javaSources = Get-ChildItem -Recurse -Filter "*.java" "$ROOT\bridge\src", "$ROO
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 $bridgeClasses = Get-ChildItem -Recurse -Filter "*.class" "$BUILD\bridge_classes" | ForEach-Object { $_.FullName }
-& "$BT\d8.bat" --min-api 30 --output "$BUILD\out\extbridge.jar" @bridgeClasses
+& "$BT\d8.bat" --lib $ANDROID_JAR --min-api 30 --output "$BUILD\out\extbridge.jar" @bridgeClasses
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 # Normalize extbridge.jar ZIP headers (clear streaming Data Descriptor bit 0x0008 and pin deterministic timestamp)
@@ -79,6 +79,12 @@ if (Get-Command python -ErrorAction SilentlyContinue) {
 $genAssetsDir = Join-Path $ROOT "helper\assets"
 New-Item -ItemType Directory -Force $genAssetsDir | Out-Null
 Copy-Item -Path "$BUILD\out\extbridge.jar" -Destination "$genAssetsDir\extbridge.jar" -Force
+Push-Location $ROOT
+try {
+    & python scripts/stamp-daemon.py
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+} finally { Pop-Location }
+
 
 # Write local.properties for Gradle Android SDK discovery
 $sdkEscaped = $SDK -replace '\\', '\\'

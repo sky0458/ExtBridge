@@ -19,7 +19,7 @@ public final class OutputDomain {
             if (!screen.candidate() || remote.owned.contains(screen.id)) continue;
             RemoteDisplay info=byId.remove(screen.id);
             // With a connected but incompatible daemon, output ownership cannot be proven.
-            boolean basic=screen.presentation && remote.transport!=Snapshot.Transport.UNSUPPORTED;
+            boolean basic=screen.presentation && screen.outputAvailable() && remote.transport!=Snapshot.Transport.UNSUPPORTED;
             out.add(new Choice(screen,info,remote.epoch,basic));
         }
         for (RemoteDisplay item:byId.values()) {

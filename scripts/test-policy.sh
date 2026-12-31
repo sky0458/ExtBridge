@@ -11,4 +11,9 @@ javac --release 11 -encoding UTF-8 -d "$out" \
     "$helper/model/DisplayChoices.java" "$helper/repo/DisplayControlRepository.java" \
     "$helper/domain/OutputDomain.java" "$helper/service/OutputService.java" tests/DisplayPolicyTest.java
 java -cp "$out" DisplayPolicyTest
+javac --release 11 -encoding UTF-8 -cp "$out" -d "$out" \
+    $(find bridge/src/com/extbridge/daemon/{domain,repo,service,model} -name '*.java') \
+    "$helper/model/LegacyPollTypes.java" "$helper/repo/LegacyPollRepository.java" \
+    "$helper/domain/LegacyPollDomain.java" "$helper/service/LegacyPollService.java" tests/LegacyRulesTest.java
+java -cp "$out" LegacyRulesTest
 python3 scripts/check-architecture.py

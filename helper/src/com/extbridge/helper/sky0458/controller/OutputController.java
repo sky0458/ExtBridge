@@ -7,6 +7,7 @@ import android.os.Handler;
 import android.os.Looper;
 import android.view.Display;
 import android.widget.Toast;
+import com.extbridge.helper.sky0458.R;
 import com.extbridge.common.model.Screen;
 import com.extbridge.helper.sky0458.service.OutputService;
 import com.extbridge.helper.sky0458.model.DisplayChoices.*;
@@ -89,22 +90,24 @@ public final class OutputController implements DisplayManager.DisplayListener, A
                 List<String> labels=new ArrayList<>();
                 List<Runnable> commands=new ArrayList<>();
                 if(window!=null) {
-                    labels.add("关闭基础外屏输出");commands.add(this::dismiss);
+                    labels.add(activity.getString(R.string.presentation_close));commands.add(this::dismiss);
                 }
                 for(Choice choice:state.choices) {
-                    String label=choice.local!=null ? "Display #"+choice.local.id+" · "+choice.local.name
-                            +" · "+choice.local.width+"×"+choice.local.height+" · "+Math.round(choice.local.refreshHz)+"Hz（逻辑）"
-                            :"守护进程可见 Display #"+choice.remote.id;
-                    if(choice.basicAllowed) {labels.add(label+" / Presentation 基础输出");commands.add(()->select(choice,false));}
-                    if(choice.legacyAllowed()) {labels.add(label+" / 旧桌面或镜像接管");commands.add(()->select(choice,true));}
+                    String label=choice.local!=null
+                            ? activity.getString(R.string.presentation_local_label,choice.local.id,choice.local.name,
+                                    choice.local.width,choice.local.height,Math.round(choice.local.refreshHz))
+                                + activity.getString(R.string.presentation_metrics_suffix,choice.local.densityDpi,choice.local.rotation*90,choice.local.state,choice.local.flags)
+                            : activity.getString(R.string.presentation_remote_label,choice.remote.id);
+                    if(choice.basicAllowed) {labels.add(label+activity.getString(R.string.presentation_basic_suffix));commands.add(()->select(choice,false));}
+                    if(choice.legacyAllowed()) {labels.add(label+activity.getString(R.string.presentation_legacy_suffix));commands.add(()->select(choice,true));}
                     if(!choice.basicAllowed&&!choice.legacyAllowed()) {
-                        labels.add(label+" / 暂不可用");commands.add(()->toast("未确认输出能力，不能接管"));
+                        labels.add(label+activity.getString(R.string.presentation_unavailable_suffix));commands.add(()->toast(R.string.presentation_unavailable));
                     }
                 }
                 if(chooser!=null) chooser.dismiss();
                 AlertDialog.Builder builder=new AlertDialog.Builder(activity)
-                    .setTitle("独立外屏（仅显示可见候选）").setNegativeButton("取消",null);
-                if(labels.isEmpty()) builder.setMessage("没有可用外屏；请连接支持 Presentation 的屏幕。");
+                    .setTitle(R.string.presentation_dialog).setNegativeButton(android.R.string.cancel,null);
+                if(labels.isEmpty()) builder.setMessage(R.string.presentation_empty);
                 else builder.setItems(labels.toArray(new String[0]),(dialog,index)->commands.get(index).run());
                 chooser=builder.show();
             });
@@ -119,16 +122,16 @@ public final class OutputController implements DisplayManager.DisplayListener, A
             OutputService.State now=service.refresh();
             ui.post(()->{
                 if(!running||token!=revision)return;
-                if(!accepted){toast("外屏连接已变化或能力不可用，请重新选择");return;}
-                if(legacy){toast("旧接管请求已接受，实际状态请查看控制台");return;}
-                if(!service.stillValid(choice.local,choice.epoch,now)){toast("外屏已变化，未开启");return;}
+                if(!accepted){toast(R.string.presentation_stale);return;}
+                if(legacy){toast(R.string.presentation_legacy_accepted);return;}
+                if(!service.stillValid(choice.local,choice.epoch,now)){toast(R.string.presentation_changed);return;}
                 show(choice.local,choice.epoch);
             });
         });
     }
     private void show(Screen screen,long epoch) {
         Display d=manager.getDisplay(screen.id);
-        if(d==null||!d.isValid()){toast("外屏已断开");return;}
+        if(d==null||!d.isValid()){toast(R.string.presentation_disconnected);return;}
         ExternalPresentation next=new ExternalPresentation(activity,d);
         try {
             next.show();
@@ -136,12 +139,12 @@ public final class OutputController implements DisplayManager.DisplayListener, A
             window=next;output=screen;outputEpoch=epoch;
             next.setOnDismissListener(dialog->{if(window==next){window=null;output=null;}});
             if(previous!=null)previous.dismiss();
-            toast("基础外屏窗口已创建，请在外屏确认画面");
-        } catch(RuntimeException failed) {next.dismiss();toast("系统拒绝基础外屏窗口");}
+            toast(R.string.presentation_shown);
+        } catch(RuntimeException failed) {next.dismiss();toast(R.string.presentation_failed);}
     }
     private void dismiss(){
         ExternalPresentation old=window;window=null;output=null;
         if(old!=null)old.dismiss();
     }
-    private void toast(String text){Toast.makeText(activity,text,Toast.LENGTH_SHORT).show();}
+    private void toast(int text){Toast.makeText(activity,text,Toast.LENGTH_SHORT).show();}
 }

@@ -141,6 +141,8 @@ public class BridgeService extends Service {
     private final ExecutorService mInputBg = Executors.newSingleThreadExecutor();
     private volatile boolean mDestroyed = false;
     private final AtomicLong mPollSeq = new AtomicLong(0);
+    private final com.extbridge.helper.sky0458.service.LegacyPollService<BridgeClient.Status,BridgeClient.TaskEntry,BridgeClient.SysStatus,BridgeClient.MirrorTelemetry> legacyPoll =
+            com.extbridge.helper.sky0458.app.LegacyPollGraph.create();
     private String mLastNotifSig = "";
     private NotificationManager mNm;
     private DisplayManager mDm;
@@ -938,20 +940,12 @@ public class BridgeService extends Service {
         if (mDestroyed) return;
         final long seq = mPollSeq.incrementAndGet();
         safeBgExecute(() -> {
-            BridgeClient.Status st = BridgeClient.getStatus();
-            List<BridgeClient.TaskEntry> tasks = (st.connected && st.mirrorMode == 0 && st.vdId > 0)
-                    ? BridgeClient.getTasks() : null;
-            boolean needSys = st.connected && (st.vdId > 0 || (st.mirrorMode == 1 && st.sideVdId > 0));
-            BridgeClient.SysStatus sys = needSys ? BridgeClient.getSysStatus() : mLastSys;
-            boolean inMirrorSide = st.connected && st.mirrorMode == 1 && st.sideVdId > 0;
-            BridgeClient.MirrorTelemetry mt = inMirrorSide
-                    ? BridgeClient.getMirrorTelemetry() : mLastMirTel;
-            if (inMirrorSide) {
-                sampleMirrorLocalMetrics();
-            }
+            com.extbridge.helper.sky0458.model.LegacyPollTypes.Poll<BridgeClient.Status,BridgeClient.TaskEntry,BridgeClient.SysStatus,BridgeClient.MirrorTelemetry> state =
+                    legacyPoll.read(mLastSys,mLastMirTel);
+            if (state.inMirrorSide) sampleMirrorLocalMetrics();
             safePost(() -> {
                 if (seq == mPollSeq.get()) {
-                    applyStateOnUi(st, tasks, sys, mt);
+                    applyStateOnUi(state.status, state.tasks, state.system, state.telemetry);
                 }
             });
         });
@@ -4288,8 +4282,16 @@ public class BridgeService extends Service {
         updateBlackoutUi();
         final int arg = on ? 1 : 0;
         safeBgExecute(() -> {
-            BridgeClient.execSysAction(BridgeClient.SYS_SCREEN_DIM, arg, null);
-            safePost(this::pollRemoteStateAsync);
+            boolean accepted=BridgeClient.execSysAction(BridgeClient.SYS_SCREEN_DIM, arg, null);
+            safePost(() -> {
+                if(on&&!accepted&&mBlackoutActive) {
+                    // A stale status or daemon denial must never strand the local blackout overlay.
+                    mBlackoutActive=false;
+                    removeBlackoutOverlay();
+                    updateBlackoutUi();
+                }
+                pollRemoteStateAsync();
+            });
         });
     }
 

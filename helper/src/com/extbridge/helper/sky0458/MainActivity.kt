@@ -120,6 +120,7 @@ import java.util.Locale
 import kotlin.math.roundToInt
 
 class MainActivity : ComponentActivity() {
+    private val stateRefreshRevision = java.util.concurrent.atomic.AtomicLong()
     private var outputController: com.extbridge.helper.sky0458.controller.OutputController? = null
 
     companion object {
@@ -400,6 +401,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onPause() {
         outputController?.stop()
+        stateRefreshRevision.incrementAndGet()
         super.onPause()
         BridgeClient.removeOnBinderReady(binderReadyCb)
         handler.removeCallbacks(refreshLoop)
@@ -512,11 +514,12 @@ class MainActivity : ComponentActivity() {
         a11yGranted = checkA11yPerm()
         dockAutoHide = BridgeService.isDockAutoHideEnabled(this)
 
+        val refreshRevision = stateRefreshRevision.incrementAndGet()
         Thread {
             val st = BridgeClient.getStatus()
             val sys = if (st.connected) BridgeClient.getSysStatus() else BridgeClient.SysStatus()
             runOnUiThread {
-                if (isFinishing || isDestroyed) return@runOnUiThread
+                if (isFinishing || isDestroyed || refreshRevision != stateRefreshRevision.get()) return@runOnUiThread
                 val prevMode = daemonStatus.mirrorMode
                 val wasConnected = daemonStatus.connected
                 daemonStatus = st
@@ -691,8 +694,8 @@ class MainActivity : ComponentActivity() {
         val st = daemonStatus
         return when {
             !st.connected -> "v$versionName · 核心服务未激活"
-            st.mirrorMode == 1 && st.extId > 0 -> "v$versionName · 原生镜像 Display #${st.extId}"
-            st.vdId > 0 -> "v$versionName · 扩展桌面 ${st.virtW}×${st.virtH}"
+            st.mirrorMode == 1 && st.extId > 0 -> "v$versionName · 镜像请求 Display #${st.extId}（画面待确认）"
+            st.vdId > 0 -> "v$versionName · 扩展桌面请求 ${st.virtW}×${st.virtH}（画面待确认）"
             else -> "v$versionName · 服务就绪，待接入显示器"
         }
     }

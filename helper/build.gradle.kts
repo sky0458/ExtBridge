@@ -1,5 +1,6 @@
 import java.security.KeyStore
 import java.security.MessageDigest
+import java.util.Properties
 
 plugins {
     id("com.android.application")
@@ -68,7 +69,7 @@ android {
         noCompress += "jar"
     }
 
-    val expectedReleaseCertSha256 = System.getenv("EXTBRIDGE_FORK_CERT_SHA256")?.lowercase() ?: ""
+    val expectedReleaseCertSha256 = System.getenv("EXTBRIDGE_FORK_CERT_SHA256")?.trim()?.lowercase() ?: ""
     val p12File = rootProject.file("exthelper-sky0458.p12")
     val envKs = System.getenv("EXTBRIDGE_KEYSTORE")?.takeIf { it.isNotBlank() }?.let { file(it) }
     if (envKs != null && !envKs.exists()) {
@@ -95,19 +96,18 @@ android {
         (System.getenv("EXTBRIDGE_ALLOW_UNSIGNED_RELEASE") == "1")
             || (project.findProperty("allowUnsignedRelease")?.toString()?.equals("true", ignoreCase = true) == true)
         )
-    val allowCustomCert = false
     val isReleaseTaskRequested = gradle.startParameter.taskNames.any { it.contains("Release", ignoreCase = true) }
 
     if ((requireReleaseKey || (isReleaseTaskRequested && !allowUnsignedRelease)) && activeKs == null) {
         throw GradleException(
-            "Release build requires EXTBRIDGE_KEYSTORE (or local exthelper.p12) matching SHA-256 $expectedReleaseCertSha256. " +
+            "Release build requires EXTBRIDGE_KEYSTORE (or local exthelper-sky0458.p12) matching SHA-256 $expectedReleaseCertSha256. " +
                 "Never falls back to debug signing. For keyless reproducible-build verification only, pass -PallowUnsignedRelease=true (or EXTBRIDGE_ALLOW_UNSIGNED_RELEASE=1)."
         )
     }
 
     var signingPass = activePass
     if (activeKs != null) {
-        val candidatePasswords = listOfNotNull(envPass, "extbridge").distinct()
+        val candidatePasswords = listOf(activePass)
         var loadedKs: KeyStore? = null
         var unlockedPass: String? = null
         var lastErr: Throwable? = null
@@ -222,5 +222,14 @@ tasks.named("preBuild") {
                     "so the APK never ships without assets/extbridge.jar."
             )
         }
+        val stamp = rootProject.file("build/generated/identity/daemon.properties")
+        if (!stamp.isFile) throw GradleException("Missing daemon identity stamp; rebuild the daemon")
+        val props = Properties().apply { stamp.inputStream().use { load(it) } }
+        val actual = MessageDigest.getInstance("SHA-256").digest(jar.readBytes()).joinToString("") { "%02x".format(it) }
+        val pin = System.getenv("EXTBRIDGE_FORK_CERT_SHA256")?.trim()?.lowercase() ?: ""
+        if (props.getProperty("sha256") != actual || props.getProperty("pin") != pin) {
+            throw GradleException("Daemon JAR/identity stamp mismatch; rebuild matching APK and daemon")
+        }
+
     }
 }

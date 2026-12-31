@@ -48,6 +48,17 @@
             </intent-filter>
         </activity>
 
+        <activity android:name=".app.PresentationActivity"
+            android:exported="true"
+            android:label="@string/presentation_title"
+            android:launchMode="singleTask"
+            android:taskAffinity="com.extbridge.helper.sky0458.presentation">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
         <activity
             android:name=".TouchpadActivity"
             android:exported="false"

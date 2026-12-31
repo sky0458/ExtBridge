@@ -1,5 +1,9 @@
 # ExtBridge (`v3.5.6`) — Android 免 Root Type-C 类 DeX 扩展桌面与增强镜像副屏系统
 
+> **Sky0458 fork 开发分支**：独立 applicationId `com.extbridge.helper.sky0458` / `3.5.6-fork.sky0458.1`。新“ExtBridge 外屏选择”入口可用普通 Android Presentation 显示本应用自家面板，无需激活 daemon；旧控制台仍用于原设备支持的 DeX/镜像。公共类别并不保证全局系统桌面或输入接管。真实设备、签名/安装和旧功能回归须独立验收；不要同时运行官方与 fork 两套特权控制器。
+>
+> 开发：`bash scripts/test-policy.sh` 和 `bash scripts/build-unsigned.sh`（官方 JDK21/API37；仅 unsigned 验证）。正式 fork 证书须所有者批准：显式 `EXTBRIDGE_FORK_CERT_SHA256` 与自己的 PKCS#12 key，daemon/APK 成对编译，不能使用官方签名或放宽校验。下文是上游原 3.5.6 文档，旧包名、直接下载/安装与命令不适合作为 fork 安装指令。完整规格见 [设计](docs/design/20261231/presentation-refactor-requirements.md)。
+
 > **无需 Root · 单 APK 四模自激活（无线调试 / Shizuku / Root / 电脑 ADB）· Xiaomi HyperOS 原生澎湃视觉 (`Compose + Miuix`) · 支持「DeX 独立扩展桌面」与「增强原生镜像信息副屏」双工作模式 · [📖 完整图文使用说明书](docs/USER_GUIDE.md) · [🚀 对比 v3.2 全量升级图文与激活详解](docs/UPGRADE_FROM_v3.2.md) · [📝 更新日志](CHANGELOG.md)**
 
 许多 Android 手机与平板（如小米 / REDMI 在 HyperOS 下）连接 Type-C 显示器时，默认仅提供画面受限的**屏幕镜像（Mirroring）**，主屏与副屏比例割裂且两侧留下大片空白黑边。**ExtBridge** 通过 Shell 权限守护进程接管外接物理屏，不仅能够呈现类似 Samsung DeX 的**独立扩展桌面、自由分屏与一键主屏黑屏省电**，还能将传统镜像模式下多出的黑边改造为**支持主题换肤、系统桌面小组件、交互控制与外置鼠标自由跨屏的增强信息侧边栏**。

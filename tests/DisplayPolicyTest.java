@@ -55,6 +55,10 @@ public final class DisplayPolicyTest {
         raw.set(raw.size()-1,s(8,2,true,false,false,true,"physical8",120,1));
         service.refresh();Screen rotate=service.legacyTarget();
         check(!rotate.sameGeometry(fps)&&rotate.generation==fps.generation,"D14 rotation changes geometry not ownership");
+        raw.set(raw.size()-1,new Screen(8,"screen 8","physical8",true,true,2,false,false,1920,1080,1,160,120,0,1,0));
+        check(service.refresh().size()==2&&service.legacyTarget()==null,"D15 OFF candidate visible, legacy input/output suspended");
+        raw.set(raw.size()-1,new Screen(8,"screen 8","physical8",true,true,2,false,false,1920,1080,1,160,120,0,2,0));
+        service.refresh();check(service.legacyTarget().generation==rotate.generation,"D15 ON same instance resumes only original selection");
         raw.set(raw.size()-1,s(8,2,true,false,false,true,"different hardware",120,1));
         service.refresh();check(service.legacyTarget()==null,"F03 identity changed stale selection invalidated");
         service.suspend();check(service.legacyTarget()==null,"F03 suspension sticky");
@@ -64,7 +68,11 @@ public final class DisplayPolicyTest {
         owned.begin();check(owned.pending(),"F02 pending create quarantine");
         owned.finish(20);check(!owned.pending()&&owned.contains(20),"F02 synchronous ownership registration");
         check(owned.ids().length==1&&owned.ids()[0]==20,"F02 owned wire snapshot");
-        owned.removed(20);check(!owned.contains(20),"F02 remove releases own id");
+        owned.removed(20);check(owned.contains(20),"F02 stale remove cannot clear live owned id");
+        owned.retiring(20);owned.released(20);check(owned.contains(20),"F02 release quarantines pending callback");
+        owned.removed(20);check(!owned.contains(20),"F02 confirmed removal releases retired id");
+        owned.begin();owned.finish(22);owned.retiring(22);owned.released(22);
+        owned.reconcileVisible(Collections.emptySet());check(!owned.contains(22),"F02 completed absence watchdog clears retired id");
         owned.begin();owned.finish(-1);check(!owned.pending()&&owned.ids().length==0,"F02 failed creation no leaked pending");
         MirrorGeometry left=MirrorGeometry.fit(3440,1440,1920,1200,1,48);
         MirrorGeometry right=MirrorGeometry.fit(3440,1440,1920,1200,2,48);

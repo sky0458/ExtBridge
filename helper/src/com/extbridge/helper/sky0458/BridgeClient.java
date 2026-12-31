@@ -45,10 +45,7 @@ public class BridgeClient {
     }
 
     private static volatile Bitmap sCachedWpBitmap;
-    public static class Status {
-        public boolean connected;
-        public int extId = -1;
-        public int vdId = -1;
+    public static class Status extends com.extbridge.helper.sky0458.model.LegacyPollTypes.Status {
         public int physW = 0;
         public int physH = 0;
         public float physFps = 60f;
@@ -62,7 +59,6 @@ public class BridgeClient {
         public int extInputCnt = 0;
         public String modesRaw = "";
         public String renderMode = "NONE";
-        public int mirrorMode = 0;
         public int fullscreenPolicy = 1;
         public int virtRot = 0;
         public int injectStatus = 1;
@@ -71,7 +67,6 @@ public class BridgeClient {
         public String splitSlot0Pkg = "";
         public String splitSlot1Pkg = "";
         public int mirrorSideMode = 1;
-        public int sideVdId = -1;
         public int d0W = 0;
         public int d0H = 0;
         public int mirX = 0;
@@ -203,7 +198,6 @@ public class BridgeClient {
         Parcel reply = Parcel.obtain();
         try {
             if (b.transact(15, data, reply, 0)) {
-                st.connected = true;
                 st.extId = reply.readInt();
                 st.vdId = reply.readInt();
                 st.physW = reply.readInt();
@@ -249,6 +243,7 @@ public class BridgeClient {
                     st.mirW = reply.readInt();
                     st.mirH = reply.readInt();
                 }
+                st.connected=true;
             }
         } catch (Throwable ignored) {
         } finally {
