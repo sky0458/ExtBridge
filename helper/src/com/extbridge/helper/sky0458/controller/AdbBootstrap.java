@@ -1,19 +1,12 @@
-package com.extbridge.helper.sky0458;
+package com.extbridge.helper.sky0458.controller;
 
 import com.extbridge.helper.sky0458.model.ActivationCommandResult;
 import com.extbridge.helper.sky0458.model.ActivationState;
 import com.extbridge.helper.sky0458.model.ActivationState.*;
-import com.extbridge.helper.sky0458.service.ActivationRunService;
-import com.extbridge.helper.sky0458.app.ActivationGraph;
-import static com.extbridge.helper.sky0458.repo.manager.activation.BootstrapCommands.randomHex16;
-import static com.extbridge.helper.sky0458.repo.manager.activation.BootstrapCommands.buildMultiApkUnzipFallback;
-import static com.extbridge.helper.sky0458.repo.manager.activation.BootstrapCommands.buildShellSwapAndLaunchScript;
-import static com.extbridge.helper.sky0458.repo.manager.activation.NativeAdbProcess.getPrivateAdbSocketFile;
-import static com.extbridge.helper.sky0458.repo.manager.activation.NativeAdbProcess.getAdbFile;
-import static com.extbridge.helper.sky0458.repo.manager.activation.DaemonArtifactRepository.computeAssetJarSha256;
-import static com.extbridge.helper.sky0458.repo.manager.activation.DaemonArtifactRepository.stageBridgeJarWithSha256;
-import com.extbridge.helper.sky0458.repo.manager.activation.NativeAdbProcess;
-import com.extbridge.helper.sky0458.repo.manager.activation.BootstrapCommands;
+import com.extbridge.helper.sky0458.service.*;
+import com.extbridge.helper.sky0458.model.DiscoveryEndpoints;
+import com.extbridge.helper.sky0458.protocol.ManifestComponents;
+import java.util.function.Supplier;
 
 import android.app.Notification;
 import android.app.NotificationChannel;
@@ -72,8 +65,8 @@ public final class AdbBootstrap {
     private static final String KEY_AUTO_ROOT = "auto_root_enabled";
     private static final String KEY_AUTO_SHIZUKU = "auto_shizuku_enabled";
     private static final String KEY_AUTO_CLOSE_WIFI_ADB = "auto_close_wifi_adb";
-    private static final ActivationRunService ACTIVATION=ActivationGraph.create();
-    private static final com.extbridge.helper.sky0458.service.LocalActivationService LOCAL=ActivationGraph.localNetwork();
+    private static ActivationRunService ACTIVATION;
+    private static LocalActivationService LOCAL;
     private static final ThreadLocal<ActivationRunService.Attempt> ATTEMPT=new ThreadLocal<>();
     private static final Handler sMain = new Handler(Looper.getMainLooper());
 
@@ -96,12 +89,26 @@ public final class AdbBootstrap {
     private static volatile com.extbridge.helper.sky0458.service.DiscoveryService DISCOVERY;
     private static volatile boolean sPairNotifShowing = false;
 
+    public interface Dependencies {
+        ActivationRunService activation();
+        LocalActivationService local();
+        DiscoveryService discovery(Context context);
+        ActivationFlowService flow(Context context,Supplier<DiscoveryEndpoints> endpoints,Runnable connected,Runnable check);
+        ActivationPreferencesService preferences(Context context);
+        ActivationUtilityService<Context> utility();
+    }
+    private static Dependencies deps;
+    private static ActivationUtilityService<Context> utility;
+    public static void install(Dependencies dependencies){
+        deps=java.util.Objects.requireNonNull(dependencies);
+        ACTIVATION=deps.activation();LOCAL=deps.local();utility=deps.utility();
+    }
     private AdbBootstrap() {}
 
     public static ActivationState activationState(){return ACTIVATION.state();}
     public static String getLocalIpv4(){return LOCAL.localIpv4();}
     private static boolean isAllowedLocalHost(String host){return LOCAL.allowed(host);}
-    public static String buildPcAdbCommand(){return BootstrapCommands.buildPcAdbCommand();}
+    public static String buildPcAdbCommand(){return utility.buildPcAdbCommand();}
     private interface Work {void run();}
     private static void submit(Route route,ProgressListener listener,Work action){
         boolean accepted=ACTIVATION.submit(route,attempt->{
@@ -132,7 +139,7 @@ public final class AdbBootstrap {
     }
     public static synchronized void startDiscovery(Context ctx,DiscoveryListener listener){
         if(ctx==null)return;
-        if(DISCOVERY==null)DISCOVERY=ActivationGraph.discovery(ctx);
+        if(DISCOVERY==null)DISCOVERY=deps.discovery(ctx);
         DISCOVERY.start(listener==null?null:snapshot->{
             DiscoveryState state=new DiscoveryState();
             state.pairingHost=snapshot.pairingHost;state.pairingPort=snapshot.pairingPort;
@@ -143,17 +150,7 @@ public final class AdbBootstrap {
     public static synchronized void stopDiscoveryIfIdle(){if(DISCOVERY!=null)DISCOVERY.stopIfIdle(sPairNotifShowing);}
     public static synchronized void stopDiscovery(){if(DISCOVERY!=null)DISCOVERY.stop();}
 
-    private static void stopLocalAdbServerSync(Context appCtx) {
-        if (appCtx == null) return;
-        if (isNativeAdbAvailable(appCtx)) {
-            try { NativeAdbProcess.runAdb(appCtx, 1500, "disconnect"); } catch (Throwable ignored) {}
-            try { NativeAdbProcess.runAdb(appCtx, 2500, "kill-server"); } catch (Throwable ignored) {}
-        }
-        try {
-            File sockFile = getPrivateAdbSocketFile(appCtx);
-            if (sockFile.exists()) sockFile.delete();
-        } catch (Throwable ignored) {}
-    }
+    private static void stopLocalAdbServerSync(Context appCtx){utility.stopPrivateAdb(appCtx);}
 
     public static void killLocalAdbServerAsync(final Context ctx) {
         if (ctx == null) return;
@@ -161,10 +158,7 @@ public final class AdbBootstrap {
         ACTIVATION.cancelAndAfterIdle(() -> stopLocalAdbServerSync(appCtx));
     }
 
-    public static boolean isNativeAdbAvailable(Context ctx) {
-        File f = getAdbFile(ctx);
-        return f.exists() && f.canExecute();
-    }
+    public static boolean isNativeAdbAvailable(Context ctx){return utility.nativeAdbAvailable(ctx);}
 
     public static void pairAndBootstrapAsync(
             final Context ctx,
@@ -208,7 +202,7 @@ public final class AdbBootstrap {
         final Context appCtx = ctx.getApplicationContext();
         submit(Route.NOTIFICATION_PAIR,listener,() -> {
             DiscoveryState ds = getDiscoveryState();
-            com.extbridge.helper.sky0458.model.PairingInput parsed=com.extbridge.helper.sky0458.domain.PairingInputDomain.parse(rawInput,ds.pairingHost,ds.pairingPort,getLocalIpv4());
+            com.extbridge.helper.sky0458.model.PairingInput parsed=utility.parsePairing(rawInput,ds.pairingHost,ds.pairingPort,getLocalIpv4());
             String code=parsed.code,host=parsed.host;
             int pairPort=parsed.port;
 
@@ -229,7 +223,7 @@ public final class AdbBootstrap {
     }
 
     private static com.extbridge.helper.sky0458.service.ActivationFlowService activationFlow(Context ctx) {
-        return com.extbridge.helper.sky0458.app.ActivationGraph.flow(ctx,()->{
+        return deps.flow(ctx,()->{
             DiscoveryState ds=getDiscoveryState();
             return new com.extbridge.helper.sky0458.model.DiscoveryEndpoints(ds.pairingHost,ds.pairingPort,ds.connectHost,ds.connectPort);
         },()->cancelPairingNotification(ctx),AdbBootstrap::requireActive);
@@ -249,7 +243,7 @@ public final class AdbBootstrap {
         activationFlow(ctx).connect(host,port,progress(listener));
     }
 
-    private static com.extbridge.helper.sky0458.service.ActivationPreferencesService activationPrefs(Context ctx){return ActivationGraph.preferences(ctx);}
+    private static com.extbridge.helper.sky0458.service.ActivationPreferencesService activationPrefs(Context ctx){return deps.preferences(ctx);}
     public static boolean isAutoCloseWifiAdbEnabled(Context ctx){return activationPrefs(ctx).enabled(com.extbridge.helper.sky0458.model.ActivationPreferenceFlag.AUTO_CLOSE_WIFI_ADB);}
     public static void setAutoCloseWifiAdbEnabled(Context ctx,boolean enabled){activationPrefs(ctx).set(com.extbridge.helper.sky0458.model.ActivationPreferenceFlag.AUTO_CLOSE_WIFI_ADB,enabled);}
     public static boolean isAutoRootEnabled(Context ctx){return activationPrefs(ctx).enabled(com.extbridge.helper.sky0458.model.ActivationPreferenceFlag.AUTO_ROOT);}
@@ -257,7 +251,7 @@ public final class AdbBootstrap {
     public static boolean isAutoShizukuEnabled(Context ctx){return activationPrefs(ctx).enabled(com.extbridge.helper.sky0458.model.ActivationPreferenceFlag.AUTO_SHIZUKU);}
     public static void setAutoShizukuEnabled(Context ctx,boolean enabled){activationPrefs(ctx).set(com.extbridge.helper.sky0458.model.ActivationPreferenceFlag.AUTO_SHIZUKU,enabled);}
 
-    public static boolean hasSuBinaryHint(){return NativeAdbProcess.hasSuBinaryHint();}
+    public static boolean hasSuBinaryHint(){return utility.hasSuBinaryHint();}
 
     public static void rootBootstrapAsync(Context ctx,boolean markAutoRoot,ProgressListener listener) {
         Context app=ctx.getApplicationContext();
@@ -274,7 +268,7 @@ public final class AdbBootstrap {
     }
 
     public static String buildDaemonBootstrapScript(String stagedJarPath,String expectedSha256){
-        return BootstrapCommands.buildDaemonBootstrapScript(stagedJarPath,expectedSha256,Math.max(0,android.os.Process.myUid()/100000));
+        return utility.buildDaemonBootstrapScript(stagedJarPath,expectedSha256,Math.max(0,android.os.Process.myUid()/100000));
     }
 
     public static void showPairingNotification(Context ctx, String statusText) {
@@ -294,7 +288,7 @@ public final class AdbBootstrap {
         RemoteInput remoteInput = new RemoteInput.Builder(KEY_PAIR_INPUT)
                 .setLabel("输入6位配对码（或 配对码:端口）")
                 .build();
-        Intent replyIntent = new Intent(ctx, AdbPairingReceiver.class);
+        Intent replyIntent = new Intent().setClassName(ctx,ManifestComponents.PAIR_RECEIVER);
         replyIntent.setAction(ACTION_PAIR_REPLY);
         int mutFlag = Build.VERSION.SDK_INT >= 31 ? PendingIntent.FLAG_MUTABLE : 0;
         PendingIntent replyPi = PendingIntent.getBroadcast(
@@ -304,7 +298,7 @@ public final class AdbBootstrap {
                 .addRemoteInput(remoteInput)
                 .build();
 
-        Intent openIntent = new Intent(ctx, MainActivity.class);
+        Intent openIntent = new Intent().setClassName(ctx,ManifestComponents.MAIN_ACTIVITY);
         openIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
         PendingIntent openPi = PendingIntent.getActivity(
                 ctx, 2002, openIntent, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);

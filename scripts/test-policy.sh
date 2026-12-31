@@ -69,6 +69,9 @@ java -cp "$out" LegacyClientRouteTest
 javac --release 11 -encoding UTF-8 -cp "$out" -d "$out" \
     $(find tests/input-adapter-fixture -name '*.java') bridge/src/com/extbridge/daemon/repo/manager/AndroidInputEventRepository.java tests/InputTargetAdapterTest.java
 java -cp "$out" InputTargetAdapterTest
+javac --release 11 -encoding UTF-8 -cp "$out" -d "$out" "$helper/repo/ShizukuAccessRepository.java" "$helper/domain/ShizukuAccessDomain.java" "$helper/service/ShizukuAccessService.java" tests/ActivationAccessTest.java
+java -cp "$out" ActivationAccessTest
+python3 scripts/check-manifest-entrypoints.py
 python3 scripts/check-architecture.py
 python3 scripts/audit-full-architecture.py
 python3 scripts/check-helper-wire.py

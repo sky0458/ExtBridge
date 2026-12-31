@@ -1,0 +1,7 @@
+package com.extbridge.helper.sky0458.protocol;
+/** Compatibility component identities from AndroidManifest.xml, not Java business dependencies. */
+public final class ManifestComponents {
+    private ManifestComponents(){}
+    public static final String MAIN_ACTIVITY="com.extbridge.helper.sky0458.MainActivity";
+    public static final String PAIR_RECEIVER="com.extbridge.helper.sky0458.AdbPairingReceiver";
+}
