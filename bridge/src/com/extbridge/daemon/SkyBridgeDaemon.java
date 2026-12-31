@@ -21,8 +21,6 @@ import android.content.ContentProviderClient;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
-import android.content.pm.PackageManager;
-import android.content.pm.ResolveInfo;
 import android.database.Cursor;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
@@ -68,7 +66,6 @@ import android.view.Display;
 import android.view.InputDevice;
 import android.view.InputEvent;
 import android.view.KeyCharacterMap;
-import android.content.pm.ActivityInfo;
 import android.content.pm.ProviderInfo;
 import android.content.pm.Signature;
 import android.content.pm.SigningInfo;
@@ -100,7 +97,6 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
-import java.util.regex.Pattern;
 
 public class SkyBridgeDaemon implements Runnable {
     private static final com.extbridge.common.repo.manager.OwnedDisplays OWNED = new com.extbridge.common.repo.manager.OwnedDisplays();
@@ -118,8 +114,6 @@ public class SkyBridgeDaemon implements Runnable {
 
     private static final String BINDER_DESC = "com.extbridge.daemon.IBridgeControl";
     private static final String EXPECTED_HELPER_CERT_SHA256 = com.extbridge.common.protocol.ForkIdentity.CERT_SHA256;
-    private static final Pattern PKG_NAME_PATTERN = Pattern.compile("^[a-zA-Z0-9_]+(\\.[a-zA-Z0-9_]+)+$");
-    private static final Pattern CLS_NAME_PATTERN = Pattern.compile("^[a-zA-Z0-9_$]+(\\.[a-zA-Z0-9_$]+)+$");
     private static final String CONF_PATH = "/data/local/tmp/extbridge_sky0458.conf";
     private static final String APP_CONF_PATH = "/data/local/tmp/extbridge_sky0458_apps.conf";
     private static final SettingsService SETTINGS = SettingsGraph.create(CONF_PATH, APP_CONF_PATH);
@@ -743,13 +737,9 @@ public class SkyBridgeDaemon implements Runnable {
         return DisplaySettings.clampFps(fps, def);
     }
 
-    private static boolean isValidPackageName(String pkg) {
-        return pkg != null && pkg.length() >= 3 && pkg.length() <= 160 && PKG_NAME_PATTERN.matcher(pkg).matches();
-    }
+    private static boolean isValidPackageName(String pkg) { return com.extbridge.daemon.service.TaskAuthorityService.validPackage(pkg); }
 
-    private static boolean isValidClassName(String cls) {
-        return cls != null && cls.length() >= 3 && cls.length() <= 220 && CLS_NAME_PATTERN.matcher(cls).matches();
-    }
+    private static boolean isValidClassName(String cls) { return com.extbridge.daemon.service.TaskAuthorityService.validClass(cls); }
 
     private static void resetCompatForPkg(String pkg) {
         if (!isValidPackageName(pkg)) return;
@@ -2666,29 +2656,7 @@ public class SkyBridgeDaemon implements Runnable {
         INPUT_EVENTS.dispatchMouseMotion(action,now,sMouseDownTime,x,y,buttonState,actionButton,hscroll,vscroll,targetDisplayId);
     }
 
-    private static boolean isAllowedLaunchTarget(String pkg, String cls) {
-        if (!isValidPackageName(pkg) || !isValidClassName(cls)) return false;
-        if ("com.extbridge.helper.sky0458".equals(pkg)) {
-            return "com.extbridge.helper.sky0458.LauncherActivity".equals(cls) && getVerifiedHelperUid() > 0;
-        }
-        if ("android".equals(pkg) || "com.android.systemui".equals(pkg)
-                || "com.miui.home".equals(pkg) || "com.miui.securitycenter".equals(pkg)) {
-            return false;
-        }
-        if (sCtx == null) return false;
-        try {
-            PackageManager pm = sCtx.getPackageManager();
-            Intent q = new Intent(Intent.ACTION_MAIN, null)
-                    .addCategory(Intent.CATEGORY_LAUNCHER)
-                    .setComponent(new ComponentName(pkg, cls));
-            List<ResolveInfo> ris = pm.queryIntentActivities(q, 0);
-            if (ris != null && !ris.isEmpty()) return true;
-            ActivityInfo ai = pm.getActivityInfo(new ComponentName(pkg, cls), 0);
-            return ai != null && ai.enabled && ai.exported && (ai.permission == null || ai.permission.isEmpty());
-        } catch (Throwable ignored) {
-            return false;
-        }
-    }
+    private static boolean isAllowedLaunchTarget(String pkg, String cls) { return TASK_AUTHORITY.allowedLaunch(pkg,cls); }
 
     private static boolean launchComponentOnVd(String pkg, String cls) {
         try {
@@ -3391,6 +3359,8 @@ public class SkyBridgeDaemon implements Runnable {
                 public void scheduleExit(){new Thread(()->{SystemClock.sleep(80);System.exit(0);}).start();}
             });
 
+    private static final com.extbridge.daemon.service.TaskAuthorityService TASK_AUTHORITY=
+        com.extbridge.daemon.app.TaskAuthorityGraph.create(()->sCtx,()->sAtm,SkyBridgeDaemon::getVerifiedHelperUid,()->sVdId);
     private static final com.extbridge.daemon.controller.LegacyTaskWireController legacyTaskWire =
             com.extbridge.daemon.app.LegacyTaskCommandGraph.create(new com.extbridge.daemon.repo.LegacyTaskCommands(){
                 public boolean useHalfPicker(){synchronized(sSplitLock){return sSplitActive&&getEmptySplitSlot()>=0;}}
@@ -3598,41 +3568,9 @@ public class SkyBridgeDaemon implements Runnable {
         return invokeSnapshotOnTarget(sAtm, tid, live);
     }
 
-    private static boolean isProtectedSystemTaskPkg(String pkg) {
-        if (!isValidPackageName(pkg) || shouldSkipTaskPkg(pkg)) return true;
-        return "android".equals(pkg)
-                || pkg.contains("permissioncontroller")
-                || pkg.contains("packageinstaller")
-                || pkg.contains("keychain")
-                || pkg.contains("keyguard")
-                || "com.android.phone".equals(pkg)
-                || "com.android.server.telecom".equals(pkg);
-    }
+    private static boolean isProtectedSystemTaskPkg(String pkg) { return com.extbridge.daemon.service.TaskAuthorityService.protectedTask(pkg); }
 
-    private static boolean isTaskAllowedForExtControl(int taskId, String expectedPkg, boolean blockDisplay0Settings) {
-        if (taskId <= 0) return false;
-        try {
-            for (String qName : new String[]{"getTasks", "getRecentTasks"}) {
-                List<?> list = invokeTaskQuery(qName);
-                if (list == null) continue;
-                for (Object t : list) {
-                    if (t == null) continue;
-                    int tid = "getRecentTasks".equals(qName)
-                            ? readIntField(t, "taskId", readIntField(t, "persistentId", readIntField(t, "id", -1)))
-                            : readIntField(t, "taskId", readIntField(t, "id", -1));
-                    if (tid != taskId) continue;
-                    String tPkg = extractTaskPkg(t);
-                    int did = readIntField(t, "displayId", -1);
-                    if (isProtectedSystemTaskPkg(tPkg)) return false;
-                    if (expectedPkg != null && !expectedPkg.isEmpty() && !expectedPkg.equals(tPkg)) return false;
-                    if (sVdId > 0 && did == sVdId) return true;
-                    if (blockDisplay0Settings && "com.android.settings".equals(tPkg)) return false;
-                    return sCtx != null && sCtx.getPackageManager().getLaunchIntentForPackage(tPkg) != null;
-                }
-            }
-        } catch (Throwable ignored) {}
-        return false;
-    }
+    private static boolean isTaskAllowedForExtControl(int taskId, String expectedPkg, boolean blockDisplay0Settings) { return TASK_AUTHORITY.allowedTask(taskId,expectedPkg,blockDisplay0Settings); }
 
     private static final com.extbridge.daemon.repo.manager.AndroidWallpaperRepository WALLPAPER =
             new com.extbridge.daemon.repo.manager.AndroidWallpaperRepository(()->sCtx);
@@ -3769,38 +3707,7 @@ public class SkyBridgeDaemon implements Runnable {
         sSplitSlot1TaskId = -1;
     }
 
-    private static int findTaskIdForPkg(String pkg) {
-        if (pkg == null || pkg.isEmpty()) return -1;
-        List<?> running = invokeTaskQuery("getTasks");
-        if (running != null) {
-            for (Object t : running) {
-                if (t == null) continue;
-                int did = readIntField(t, "displayId", -1);
-                if (did == sVdId && pkg.equals(extractTaskPkg(t))) {
-                    int tid = readIntField(t, "taskId", readIntField(t, "id", -1));
-                    if (tid > 0) return tid;
-                }
-            }
-            for (Object t : running) {
-                if (t == null) continue;
-                if (pkg.equals(extractTaskPkg(t))) {
-                    int tid = readIntField(t, "taskId", readIntField(t, "id", -1));
-                    if (tid > 0) return tid;
-                }
-            }
-        }
-        List<?> recent = invokeTaskQuery("getRecentTasks");
-        if (recent != null) {
-            for (Object t : recent) {
-                if (t == null) continue;
-                if (pkg.equals(extractTaskPkg(t))) {
-                    int tid = readIntField(t, "taskId", readIntField(t, "persistentId", readIntField(t, "id", -1)));
-                    if (tid > 0) return tid;
-                }
-            }
-        }
-        return -1;
-    }
+    private static int findTaskIdForPkg(String pkg) { return TASK_AUTHORITY.findTaskId(pkg); }
 
     private static int getTaskWindowingMode(int taskId) {
         if (taskId <= 0 || sAtm == null) return 0;

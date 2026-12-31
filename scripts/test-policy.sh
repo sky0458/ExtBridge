@@ -18,6 +18,8 @@ javac --release 11 -encoding UTF-8 -cp "$out" -d "$out" \
     "$helper/domain/LegacyPollDomain.java" "$helper/service/LegacyPollService.java" \
     "$helper/model/MirrorOptions.java" "$helper/domain/MirrorPreferencesDomain.java" "$helper/repo/MirrorPreferencesRepository.java" "$helper/service/MirrorPreferencesService.java" tests/LegacyRulesTest.java
 java -cp "$out" LegacyRulesTest
+javac --release 11 -encoding UTF-8 -cp "$out" -d "$out" tests/TaskAuthorityTest.java
+java -cp "$out" TaskAuthorityTest
 javac --release 11 -encoding UTF-8 -cp "$out" -d "$out" \
     "$helper/model/ActivationState.java" "$helper/model/PairingInput.java" "$helper/model/LegacyStatusRecord.java" \
     "$helper/domain/ActivationAttemptDomain.java" "$helper/domain/PairingInputDomain.java" "$helper/domain/LocalActivationDomain.java" \
@@ -85,3 +87,4 @@ python3 scripts/check-helper-view-owners.py
 python3 scripts/check-projection-create-owner.py
 python3 scripts/check-projection-transforms.py
 python3 scripts/check-input-target-safety.py
+python3 scripts/check-task-authority.py
