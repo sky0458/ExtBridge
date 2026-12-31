@@ -3,5 +3,6 @@ package com.extbridge.helper.sky0458.protocol;
 public final class ManifestComponents {
     private ManifestComponents(){}
     public static final String MAIN_ACTIVITY="com.extbridge.helper.sky0458.MainActivity";
+    public static final String BRIDGE_SERVICE="com.extbridge.helper.sky0458.BridgeService";
     public static final String PAIR_RECEIVER="com.extbridge.helper.sky0458.AdbPairingReceiver";
 }

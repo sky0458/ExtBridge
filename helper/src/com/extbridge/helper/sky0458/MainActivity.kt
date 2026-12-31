@@ -342,7 +342,7 @@ class MainActivity : ComponentActivity() {
         outputController = com.extbridge.helper.sky0458.app.OutputGraph.create(this)
 
         themeModeIdx = com.extbridge.helper.sky0458.app.UiThemeGraph.create(this).get()
-        BridgeService.sUserStopping = false
+        com.extbridge.helper.sky0458.controller.BridgeRuntimeEntry.setStopping(false)
         BridgeService.ensureStarted(this)
 
         bindShizukuCallbacks()
@@ -378,7 +378,7 @@ class MainActivity : ComponentActivity() {
         bindShizukuCallbacks()
         BridgeClient.setOnBinderReady(binderReadyCb)
         if (BridgeClient.getService() == null) BridgeClient.requestBinder(this)
-        BridgeService.sUserStopping = false
+        com.extbridge.helper.sky0458.controller.BridgeRuntimeEntry.setStopping(false)
         BridgeService.ensureStarted(this)
         syncLocalPrefsToState()
 

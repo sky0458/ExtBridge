@@ -102,7 +102,7 @@ public class BridgeService extends Service {
     private static final String CH_ID = "extbridge_ctrl_v3";
     private static final int NOTIF_ID = 301;
     private static volatile BridgeService sInstance;
-    public static volatile boolean sUserStopping = false;
+
 
     public static boolean isRunning() {
         return sInstance != null;
@@ -573,33 +573,12 @@ public class BridgeService extends Service {
         else if (svc.mHandler != null) svc.mHandler.post(r);
     }
 
-    public static void ensureStarted(Context ctx) {
-        if (sUserStopping || ctx == null) return;
-        BridgeService running = sInstance;
-        if (running != null && !running.mDestroyed) {
-            refreshFromReceiver(ctx);
-            return;
-        }
-        try {
-            Intent i = new Intent(ctx, BridgeService.class);
-            if (Build.VERSION.SDK_INT >= 26) {
-                ctx.startForegroundService(i);
-            } else {
-                ctx.startService(i);
-            }
-        } catch (Throwable ignored) {}
-    }
+    public static void ensureStarted(Context ctx) { com.extbridge.helper.sky0458.controller.BridgeRuntimeEntry.ensureStarted(ctx); }
 
-    public static void refreshFromReceiver(Context ctx) {
-        if (sUserStopping) return;
-        BridgeService svc = sInstance;
-        if (svc != null && svc.mHandler != null) {
-            svc.mHandler.post(svc::pollRemoteStateAsync);
-        }
-    }
+    public static void refreshFromReceiver(Context ctx) { com.extbridge.helper.sky0458.controller.BridgeRuntimeEntry.refresh(ctx); }
 
     public static void stopAllAndExit(Context ctx) {
-        sUserStopping = true;
+        com.extbridge.helper.sky0458.controller.BridgeRuntimeEntry.setStopping(true);
         SideMouseCaptureActivity.finishActiveIfAny();
         final Context appCtx = (ctx != null) ? ctx.getApplicationContext() : sInstance;
         AdbBootstrap.killLocalAdbServerAsync(appCtx);
@@ -683,6 +662,13 @@ public class BridgeService extends Service {
     public void onCreate() {
         super.onCreate();
         sInstance = this;
+        com.extbridge.helper.sky0458.controller.BridgeRuntimeEntry.publish(new com.extbridge.helper.sky0458.model.BridgeRuntimeHooks(){
+            public boolean destroyed(){return mDestroyed;}
+            public void refresh(){if(mHandler!=null)mHandler.post(BridgeService.this::pollRemoteStateAsync);}
+            public void edgeCapture(boolean enter){
+                if(mHandler!=null)mHandler.post(()->{if(enter)enterSidePointerCapture();else exitSidePointerCapture();});
+            }
+        });
         mDockAutoHide = mirrorPrefs(this).dock();
         mHandler = new Handler(Looper.getMainLooper());
         mNm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
@@ -722,7 +708,7 @@ public class BridgeService extends Service {
         // Note: Binder handle is ONLY accepted via UID-authenticated BridgeProvider.call("setBinder"),
         // never from unauthenticated exported startService(Intent) extras.
         enterForegroundNow(mLastStatus);
-        if (sUserStopping) {
+        if (com.extbridge.helper.sky0458.controller.BridgeRuntimeEntry.stopping()) {
             stopAllAndExit(this);
             return START_NOT_STICKY;
         }
@@ -740,6 +726,7 @@ public class BridgeService extends Service {
     public void onDestroy() {
         mDestroyed = true;
         sInstance = null;
+        com.extbridge.helper.sky0458.controller.BridgeRuntimeEntry.publish(null);
         NavAssistService.setOnStateChanged(null);
         if (mDm != null) {
             try { mDm.unregisterDisplayListener(mDisplayListener); } catch (Throwable ignored) {}
@@ -1002,7 +989,7 @@ public class BridgeService extends Service {
         }
         if (target == null) return;
 
-        NavAssistService a11y = NavAssistService.getInstance();
+        Context a11y = NavAssistService.getInstance();
         mLastObservedA11y = (a11y != null);
         if (a11y != null) {
             try {
@@ -4402,7 +4389,7 @@ public class BridgeService extends Service {
                 ? ((leftW < minWing && rightW >= minWing) || (rightW < minWing && leftW >= minWing))
                 : ((topH < minWing && bottomH >= minWing) || (bottomH < minWing && topH >= minWing));
 
-        NavAssistService a11y = NavAssistService.getInstance();
+        Context a11y = NavAssistService.getInstance();
         boolean displayTrusted = (target.getFlags() & 0x80 /* Display.FLAG_TRUSTED */) != 0;
         int winType;
         Context dispCtx;
@@ -5694,14 +5681,7 @@ public class BridgeService extends Service {
 
     // ---- Physical Mouse Edge-Crossing Sensor & Pointer Capture on Display 0 ----
 
-    public static void onEdgeCaptureFromDaemon(boolean enter) {
-        BridgeService svc = sInstance;
-        if (svc == null || svc.mHandler == null) return;
-        svc.mHandler.post(() -> {
-            if (enter) svc.enterSidePointerCapture();
-            else svc.exitSidePointerCapture();
-        });
-    }
+    public static void onEdgeCaptureFromDaemon(boolean enter) { com.extbridge.helper.sky0458.controller.BridgeRuntimeEntry.edgeCapture(enter); }
 
     private WindowManager.LayoutParams buildEdgeSensorLp(int ex, int ey, int ew, int eh, int winType, String title) {
         int flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
@@ -5773,7 +5753,7 @@ public class BridgeService extends Service {
             ex = 0; ey = Math.max(0, st.d0H - 5); ew = st.d0W; eh = 5;
         }
 
-        NavAssistService a11y = NavAssistService.getInstance();
+        Context a11y = NavAssistService.getInstance();
         int edgeWinType;
         Context edgeCtx;
         if (a11y != null) {

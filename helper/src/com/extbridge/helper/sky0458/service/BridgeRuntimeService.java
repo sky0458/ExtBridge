@@ -1,0 +1,13 @@
+package com.extbridge.helper.sky0458.service;
+import com.extbridge.helper.sky0458.model.BridgeRuntimeHooks;
+import com.extbridge.helper.sky0458.domain.BridgeRuntimeDomain;
+public final class BridgeRuntimeService<C>{
+    private final BridgeRuntimeDomain<C> domain;
+    public BridgeRuntimeService(BridgeRuntimeDomain<C> domain){this.domain=domain;}
+    public boolean stopping(){return domain.stopping();}
+    public void setStopping(boolean v){domain.setStopping(v);}
+    public void publish(BridgeRuntimeHooks hooks){domain.publish(hooks);}
+    public void ensureStarted(C ctx){domain.ensureStarted(ctx);}
+    public void refresh(C ctx){domain.refresh(ctx);}
+    public void edgeCapture(boolean enter){domain.edgeCapture(enter);}
+}

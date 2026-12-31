@@ -71,6 +71,8 @@ javac --release 11 -encoding UTF-8 -cp "$out" -d "$out" \
 java -cp "$out" InputTargetAdapterTest
 javac --release 11 -encoding UTF-8 -cp "$out" -d "$out" "$helper/repo/ShizukuAccessRepository.java" "$helper/domain/ShizukuAccessDomain.java" "$helper/service/ShizukuAccessService.java" tests/ActivationAccessTest.java
 java -cp "$out" ActivationAccessTest
+javac --release 11 -encoding UTF-8 -cp "$out" -d "$out" "$helper/model/ProviderReply.java" "$helper/model/BridgeRuntimeHooks.java" "$helper/repo/ProviderCommandRepository.java" "$helper/repo/BridgeRuntimeRepository.java" "$helper/repo/PairNotificationRepository.java" "$helper/domain/ProviderCommandDomain.java" "$helper/domain/BridgeRuntimeDomain.java" "$helper/domain/NavigationDomain.java" "$helper/domain/PairNotificationDomain.java" "$helper/service/ProviderCommandService.java" "$helper/service/BridgeRuntimeService.java" "$helper/service/NavigationService.java" "$helper/service/PairNotificationService.java" tests/HelperEntrypointTest.java
+java -cp "$out" HelperEntrypointTest
 python3 scripts/check-manifest-entrypoints.py
 python3 scripts/check-architecture.py
 python3 scripts/audit-full-architecture.py

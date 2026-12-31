@@ -8,8 +8,10 @@ Source lexical checks do not replace compiled or reflective call-site review.
 from pathlib import Path
 import argparse
 import collections
+import functools
 import json
 import re
+import xml.etree.ElementTree as ET
 
 ROOT=Path(__file__).resolve().parents[1]
 ROOTS=("common/src","bridge/src","helper/src")
@@ -63,12 +65,54 @@ def layer_of(package):
     return parts[0] if parts[0] in LAYERS else "legacy"
 
 
+@functools.lru_cache(maxsize=1)
+def manifest_aliases():
+    """A real manifest-named empty compatibility subclass is a controller
+    entrypoint, not an exception for arbitrary legacy logic. The classfile
+    audit independently proves it has no fields/methods beyond the super ctor.
+    """
+    namespace=generated_resources().rsplit(".",1)[0]
+    ns="{http://schemas.android.com/apk/res/android}"
+    app=ET.parse(ROOT/"helper/AndroidManifest.xml").getroot().find("application")
+    names={namespace+e.get(ns+"name") for e in list(app)
+           if e.tag in ("activity","service","receiver","provider")
+           and (e.get(ns+"name") or "").startswith(".")}
+    aliases={}
+    for fqcn in names:
+        if "$" in fqcn:continue
+        path=ROOT/"helper/src"/Path(*fqcn.split(".")).with_suffix(".java")
+        if not path.exists():continue
+        package,cls=fqcn.rsplit(".",1)
+        target=thin_alias_target(lexical(path.read_text()),package,cls)
+        if target is None:continue
+        assert layer_of(target.rsplit(".",1)[0])=="controller",f"alias target not controller: {fqcn}"
+        target_path=ROOT/"helper/src"/Path(*target.split(".")).with_suffix(".java")
+        assert target_path.exists() and owner_of(target),f"alias target absent/unowned: {target}"
+        aliases[fqcn]=target
+    return aliases
+
+
+def thin_alias_target(source,package,cls):
+    m=re.fullmatch(r"\s*package\s+"+re.escape(package)+r"\s*;\s*public\s+(?:final\s+)?class\s+"+re.escape(cls)+r"\s+extends\s+([\w.]+)\s*\{\s*\}\s*",source)
+    return m[1] if m else None
+
+
+def symbol_layer(symbol):
+    outer=symbol.split("$",1)[0]
+    if outer in manifest_aliases():return "controller"
+    return layer_of(outer.rsplit(".",1)[0])
+
+
 def owner_of(symbol):
+    # Manifest aliases inherit the controller owner; actual source and bytecode must be empty.
     if symbol in OWNERS:return OWNERS[symbol]
     # Java/Kotlin nested/anonymous classes inherit their enclosing declared
     # component. Compose singleton class is named by its actual source file.
     outer=symbol.split("$",1)[0]
     if outer in OWNERS:return OWNERS[outer]
+    if layer_of(outer.rsplit(".",1)[0])=="legacy":
+        alias=manifest_aliases().get(outer)
+        if alias:return OWNERS.get(alias)
     if "$" in symbol and ".ComposableSingletons$" in symbol:
         pkg,tail=symbol.split(".ComposableSingletons$",1)
         return OWNERS.get(pkg+"."+tail.split("$",1)[0])
@@ -93,6 +137,9 @@ def self_test():
     assert layer_of("com.extbridge.helper.sky0458.repo.database")=="repo.database"
     assert layer_of("com.extbridge.daemon.repo")=="repo.contract"
     assert layer_of("com.extbridge.helper.sky0458")=="legacy"
+    package="com.extbridge.helper.sky0458"
+    assert thin_alias_target("package "+package+"; public class X extends "+package+".controller.Entry {} ",package,"X")==package+".controller.Entry"
+    assert thin_alias_target("package "+package+"; public class X extends "+package+".controller.Entry { int hidden; }",package,"X") is None
     assert not allowable("controller","repo.contract","a","a")
     assert not allowable("domain","repo.manager","a","a")
     assert not allowable("repo.manager","repo.database","a","a")
@@ -124,7 +171,7 @@ def main():
             if path.suffix not in (".java",".kt"):continue
             source=lexical(path.read_text(encoding="utf-8"))
             m=PACKAGE.search(source);assert m,f"Missing package: {path}"
-            package=m.group(1);layer=layer_of(package);owner=owner_of(package+"."+path.stem)
+            package=m.group(1);layer=symbol_layer(package+"."+path.stem);owner=owner_of(package+"."+path.stem)
             files.append((path,source,package,layer,owner))
             names={path.stem,*top_level_declarations(source)}
             packages[package].update(names)
@@ -137,6 +184,7 @@ def main():
                     raise AssertionError(f"owner declaration missing/mismatch: {symbol}, file owner={owner}")
                 symbols[symbol]=(layer,declared)
     assert files,"No shipped sources discovered"
+    for alias,target in sorted(manifest_aliases().items()):print("MANIFEST SOURCE THIN ENTRY",alias,"->",target)
     # Known generated protocol value from build/generate-identity.py.
     symbols["com.extbridge.common.protocol.ForkIdentity"]=("protocol",owner_of("com.extbridge.common.protocol.ForkIdentity"))
     def reference(name):

@@ -37,9 +37,10 @@ class ClassReader:
         part=self.data[self.pos:self.pos+n];self.pos+=n;return part
     def u1(self):return self.take(1)[0]
     def u2(self):return struct.unpack(">H",self.take(2))[0]
+    def u4(self):return struct.unpack(">I",self.take(4))[0]
 
 
-def inspect(path):
+def inspect(path,alias_target=None):
     r=ClassReader(path.read_bytes())
     assert r.take(4)==b'\xca\xfe\xba\xbe',path
     r.take(4)
@@ -66,6 +67,25 @@ def inspect(path):
         value=cp[index];assert value and value[0]==1,path;return value[1]
     def class_name(index):
         value=cp[index];assert value and value[0]==7,path;return utf(value[1])
+    if alias_target is not None:
+        assert class_name(r.u2())==alias_target,path
+        assert r.u2()==0,"alias declares interface: "+str(path)
+        assert r.u2()==0,"alias declares field: "+str(path)
+        assert r.u2()==1,"alias declares extra method: "+str(path)
+        method_flags=r.u2()
+        assert method_flags&1 and utf(r.u2())=="<init>" and utf(r.u2())=="()V",path
+        code_found=False
+        for _ in range(r.u2()):
+            attr=utf(r.u2());length=r.u4();data=r.take(length)
+            if attr!="Code":continue
+            c=ClassReader(data);c.u2();c.u2();code=c.take(c.u4())
+            assert len(code)==5 and code[0]==0x2a and code[1]==0xb7 and code[4]==0xb1,path
+            ref=cp[struct.unpack(">H",code[2:4])[0]]
+            assert ref[0]==10 and class_name(ref[1])==alias_target,path
+            descriptor=cp[ref[2]]
+            assert utf(descriptor[1])=="<init>" and utf(descriptor[2])=="()V" and c.u2()==0,path
+            code_found=True
+        assert code_found,path
     refs=set()
     for item in cp[1:]:
         if item is None:continue
@@ -84,7 +104,7 @@ def inspect(path):
 
 
 def outer(name):return name.split("$",1)[0]
-def layer(name):return audit.layer_of(name.rsplit("/",1)[0].replace("/","."))
+def layer(name):return audit.symbol_layer(name.replace("/","."))
 
 
 def fixture_tests():
@@ -109,12 +129,26 @@ def fixture_tests():
             "com.extbridge.daemon.repo.manager.FixturePeerManager":("alpha","public class FixturePeerManager {}"),
             "com.extbridge.daemon.repo.manager.FixtureGoodManager":("alpha","public class FixtureGoodManager { public com.extbridge.daemon.repo.manager.FixturePeerManager good; }"),
         }
+        alias_base="com.extbridge.helper.sky0458.controller.FixtureManifestEntry"
+        alias_good="com.extbridge.helper.sky0458.FixtureThinEntry"
+        alias_bad="com.extbridge.helper.sky0458.FixtureStatefulEntry"
+        definitions.update({
+            alias_base:("alpha","public class FixtureManifestEntry {}"),
+            alias_good:("alpha","public class FixtureThinEntry extends "+alias_base+" {}"),
+            alias_bad:("alpha","public class FixtureStatefulEntry extends "+alias_base+" { int hidden; }"),
+        })
         java=[]
         for fqcn,(_,definition) in definitions.items():
             path=root/(fqcn.rsplit(".",1)[1]+".java")
             path.write_text("package "+fqcn.rsplit(".",1)[0]+"; "+definition)
             java.append(str(path))
         subprocess.run(["javac","--release","11","-d",str(root),*java],check=True,capture_output=True)
+        inspect(root/(alias_good.replace(".","/")+".class"),alias_base.replace(".","/"))
+        try:
+            inspect(root/(alias_bad.replace(".","/")+".class"),alias_base.replace(".","/"))
+        except AssertionError:pass
+        else:raise AssertionError("Stateful manifest alias escaped compiled gate")
+        print("PASS source + compiled manifest alias positive/negative shape fixture")
         cases=[
             ("repo.manager.FixtureManager","repo.database.FixtureDb",False,"manager -> database"),
             ("domain.FixtureDomain","repo.manager.FixtureManager",False,"domain -> concrete manager"),
@@ -157,6 +191,10 @@ def main():
         for path in files:
             name,refs,flags=inspect(path)
             if not PROJECT.match(name):continue
+            alias=audit.manifest_aliases().get(name.replace("/","."))
+            if alias:
+                inspect(path,alias.replace(".","/"))
+                print("MANIFEST COMPILED THIN ENTRY",name.replace("/","."),"->",alias)
             groups[build_name]+=1
             origin=layer(name)
             if origin=="legacy":

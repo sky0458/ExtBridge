@@ -16,7 +16,22 @@ import com.extbridge.helper.sky0458.service.LegacyClientService;
 public final class HelperApplication extends Application {
     @Override protected void attachBaseContext(Context base){
         super.attachBaseContext(base);
-        BridgeClient.install(new LegacyClientService<>(new LegacyClientDomain<>(new AndroidLegacyClientRepository())));
+        LegacyClientService<android.os.IBinder,Context,android.graphics.Bitmap,android.graphics.Rect> client=
+            new LegacyClientService<>(new LegacyClientDomain<>(new AndroidLegacyClientRepository()));
+        BridgeClient.install(client);
+        BridgeRuntimeService<Context> runtime=new BridgeRuntimeService<>(new com.extbridge.helper.sky0458.domain.BridgeRuntimeDomain<>(
+            new com.extbridge.helper.sky0458.repo.manager.AndroidBridgeRuntimeRepository()));
+        com.extbridge.helper.sky0458.controller.BridgeRuntimeEntry.install(runtime);
+        com.extbridge.helper.sky0458.controller.AdbPairingReceiverEntry.install(new PairNotificationService<>(
+            new com.extbridge.helper.sky0458.domain.PairNotificationDomain<>(
+                new com.extbridge.helper.sky0458.repo.manager.activation.AndroidPairNotificationRepository(runtime::ensureStarted,
+                    ()->client.readStatus(new com.extbridge.helper.sky0458.model.LegacyStatusRecord()).connected))));
+        com.extbridge.helper.sky0458.controller.NavAssistEntry.install(new NavigationService<>(
+            new com.extbridge.helper.sky0458.domain.NavigationDomain<>()));
+        com.extbridge.helper.sky0458.controller.BridgeProviderEntry.install(new ProviderCommandService<>(
+            new com.extbridge.helper.sky0458.domain.ProviderCommandDomain<>(
+                new com.extbridge.helper.sky0458.repo.manager.AndroidProviderCommandRepository(
+                    runtime::stopping,client::setBinder,runtime::ensureStarted,runtime::refresh,runtime::edgeCapture,BridgeClient.BINDER_DESC))));
         ShizukuBootstrap.install(new ShizukuAccessService<>(new com.extbridge.helper.sky0458.domain.ShizukuAccessDomain<>(new com.extbridge.helper.sky0458.repo.manager.activation.AndroidShizukuAccessRepository())));
         AdbBootstrap.install(new AdbBootstrap.Dependencies(){
             public ActivationRunService activation(){return ActivationGraph.create();}

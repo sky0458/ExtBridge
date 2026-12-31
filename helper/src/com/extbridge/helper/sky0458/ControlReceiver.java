@@ -56,7 +56,7 @@ public class ControlReceiver extends BroadcastReceiver {
         }
 
         if ("com.extbridge.helper.sky0458.BINDER_PUSH".equals(act)) {
-            if (this instanceof Internal || BridgeService.sUserStopping) return;
+            if (this instanceof Internal || com.extbridge.helper.sky0458.controller.BridgeRuntimeEntry.stopping()) return;
             if (android.os.Build.VERSION.SDK_INT >= 34) {
                 int uid = getSentFromUid();
                 if (!com.extbridge.common.service.PeerTrustService.daemonBinderPush(false,false,true,uid,android.os.Process.INVALID_UID)) return;
