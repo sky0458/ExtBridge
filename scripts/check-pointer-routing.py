@@ -3,7 +3,7 @@
 from pathlib import Path
 root=Path(__file__).resolve().parents[1]/'bridge/src/com/extbridge/daemon'
 read=lambda n:(root/n).read_text()
-d=read('SkyBridgeDaemon.java')
+d=read('app/DaemonApplication.java')
 p=read('domain/PointerMotionDomain.java')
 r=read('domain/InputRoutingDomain.java')
 a=read('repo/manager/AndroidExternalInputDevices.java')

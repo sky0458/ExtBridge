@@ -40,7 +40,7 @@ class ClassReader:
     def u4(self):return struct.unpack(">I",self.take(4))[0]
 
 
-def inspect(path,alias_target=None):
+def inspect(path,alias_target=None,cli_target=None):
     r=ClassReader(path.read_bytes())
     assert r.take(4)==b'\xca\xfe\xba\xbe',path
     r.take(4)
@@ -86,6 +86,36 @@ def inspect(path,alias_target=None):
             assert utf(descriptor[1])=="<init>" and utf(descriptor[2])=="()V" and c.u2()==0,path
             code_found=True
         assert code_found,path
+
+    if cli_target is not None:
+        assert access_flags&0x11==0x11,path
+        assert class_name(r.u2())=="java/lang/Object",path
+        assert r.u2()==0 and r.u2()==0,"CLI entry declares interface/field: "+str(path)
+        assert r.u2()==2,"CLI entry has extra method: "+str(path)
+        seen=set()
+        for _ in range(2):
+            mf=r.u2();name=utf(r.u2());desc=utf(r.u2())
+            assert name not in seen;seen.add(name)
+            if name=="<init>":
+                assert mf&0x0002 and desc=="()V",path
+                opcode=0xb7;target="java/lang/Object";target_name="<init>";target_desc="()V"
+            elif name=="main":
+                assert mf&0x0009==0x0009 and desc=="([Ljava/lang/String;)V",path
+                opcode=0xb8;target=cli_target;target_name="main";target_desc="([Ljava/lang/String;)V"
+            else:raise AssertionError("Unexpected CLI method "+name)
+            found=False
+            for _ in range(r.u2()):
+                attr=utf(r.u2());data=r.take(r.u4())
+                if attr!="Code":continue
+                c=ClassReader(data);c.u2();c.u2();code=c.take(c.u4())
+                assert len(code)==5 and code[0]==0x2a and code[1]==opcode and code[4]==0xb1,path
+                ref=cp[struct.unpack(">H",code[2:4])[0]]
+                assert ref[0]==10 and class_name(ref[1])==target,path
+                sig=cp[ref[2]]
+                assert utf(sig[1])==target_name and utf(sig[2])==target_desc and c.u2()==0,path
+                found=True
+            assert found,path
+        assert seen=={"<init>","main"},path
     refs=set()
     for item in cp[1:]:
         if item is None:continue
@@ -137,6 +167,17 @@ def fixture_tests():
             alias_good:("alpha","public class FixtureThinEntry extends "+alias_base+" {}"),
             alias_bad:("alpha","public class FixtureStatefulEntry extends "+alias_base+" { int hidden; }"),
         })
+
+        cli_base="com.extbridge.daemon.app.FixtureCliBoot"
+        cli_good="com.extbridge.daemon.FixtureThinCli"
+        cli_bad="com.extbridge.daemon.FixtureStatefulCli"
+        cli_wrong="com.extbridge.daemon.FixtureWrongCli"
+        definitions.update({
+            cli_base:("alpha","public final class FixtureCliBoot { public static void main(String[] a){} }"),
+            cli_good:("alpha","public final class FixtureThinCli { private FixtureThinCli(){} public static void main(String[] a){"+cli_base+".main(a);} }"),
+            cli_bad:("alpha","public final class FixtureStatefulCli { private FixtureStatefulCli(){} static int hidden; public static void main(String[] a){"+cli_base+".main(a);} }"),
+            cli_wrong:("alpha","public final class FixtureWrongCli { private FixtureWrongCli(){} public static void main(String[] a){java.util.Arrays.toString(a);} }"),
+        })
         java=[]
         for fqcn,(_,definition) in definitions.items():
             path=root/(fqcn.rsplit(".",1)[1]+".java")
@@ -149,6 +190,13 @@ def fixture_tests():
         except AssertionError:pass
         else:raise AssertionError("Stateful manifest alias escaped compiled gate")
         print("PASS source + compiled manifest alias positive/negative shape fixture")
+        inspect(root/(cli_good.replace(".","/")+".class"),cli_target=cli_base.replace(".","/"))
+        for wrong in (cli_bad,cli_wrong):
+            try:inspect(root/(wrong.replace(".","/")+".class"),cli_target=cli_base.replace(".","/"))
+            except AssertionError:pass
+            else:raise AssertionError("Stateful or wrong-target CLI alias escaped bytecode gate")
+        print("PASS compiled CLI forwarding main positive/negative state and target fixtures")
+
         cases=[
             ("repo.manager.FixtureManager","repo.database.FixtureDb",False,"manager -> database"),
             ("domain.FixtureDomain","repo.manager.FixtureManager",False,"domain -> concrete manager"),
@@ -195,6 +243,10 @@ def main():
             if alias:
                 inspect(path,alias.replace(".","/"))
                 print("MANIFEST COMPILED THIN ENTRY",name.replace("/","."),"->",alias)
+            cli=audit.cli_aliases().get(name.replace("/","."))
+            if cli:
+                inspect(path,cli_target=cli.replace(".","/"))
+                print("CLI COMPILED THIN ENTRY",name.replace("/","."),"->",cli)
             groups[build_name]+=1
             origin=layer(name)
             if origin=="legacy":

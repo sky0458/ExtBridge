@@ -187,4 +187,10 @@ public final class AndroidHelperTransport {
             }
         } catch (Throwable ignored) {}
     }
+    public void configureVerifiedAppOps(java.util.function.Function<String[],String> shell){
+        if(verifiedUid.getAsInt()<=0)return;
+        try{shell.apply(new String[]{"appops","set","com.extbridge.helper.sky0458","10021","allow"});}catch(Throwable ignored){}
+        try{shell.apply(new String[]{"appops","set","com.extbridge.helper.sky0458","ACCESS_RESTRICTED_SETTINGS","allow"});}catch(Throwable ignored){}
+        try{shell.apply(new String[]{"appops","set","com.extbridge.helper.sky0458","SYSTEM_ALERT_WINDOW","allow"});}catch(Throwable ignored){}
+    }
 }

@@ -7,7 +7,7 @@ BASE='ee4eca4b793311d1f41e10fb0c38b0ba3155e369'
 old=subprocess.check_output(['git','show',BASE+':bridge/src/com/extbridge/daemon/ExtBridge.java'],cwd=ROOT,text=True)
 root=ROOT/'bridge/src/com/extbridge/daemon'
 read=lambda name:(root/name).read_text()
-daemon=read('SkyBridgeDaemon.java')
+daemon=read('app/DaemonApplication.java')
 system=read('domain/SystemRuntimeDomain.java')
 adapter=read('repo/manager/AndroidSystemRuntimeRepository.java')
 tele=read('domain/MirrorTelemetryDomain.java')
@@ -31,7 +31,7 @@ assert dim.index('platform.selectedExternalAccepted()')<dim.index('journal.save(
 assert dim.index('BrightnessDomain.externalVisibleChange')<dim.index('platform.restore(')
 assert 'if(verifyInt>1)journal.clearAfterVisible(verifyInt)' in dim
 assert 'getBrightnessInfo' in dim_adapter and 'getDisplay(0)' in dim_adapter and 'screen_brightness_mode 0; ' in dim_adapter
-assert '()->!legacySuspended&&legacyProjectionAccepted&&sExtId>0&&findExternalDisplay()!=null' in daemon
+assert '()->!DaemonApplication.LIFECYCLE.suspended()&&DaemonApplication.LIFECYCLE.accepted()&&DaemonApplication.LIFECYCLE.extId()>0&&findExternalDisplay()!=null' in daemon
 assert 'SCREEN_DIM.restorePending()' in daemon and 'SCREEN_DIM.restoreOrphan()' in daemon
 assert 'SYSTEM_RUNTIME.status()' in daemon and 'MIRROR_TELEMETRY.status()' in daemon
 assert 'sLastSysCheckMs' not in daemon and 'sScreenDimLock' not in daemon and 'sCachedAudioRoute' not in daemon

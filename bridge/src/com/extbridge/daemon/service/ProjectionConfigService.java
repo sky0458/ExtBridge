@@ -8,6 +8,7 @@ public final class ProjectionConfigService{
     public int virtualWidth(){return d.virtualWidth();}public int virtualHeight(){return d.virtualHeight();}public int dpi(){return d.dpi();}
     public float virtualFps(){return d.virtualFps();}public int rotation(){return d.rotation();}
     public boolean explicit(){return d.explicit();}public int lastPhysicalResult(){return d.lastPhysicalResult();}
+    public String modesSummary(){return d.modesSummary();}
     public boolean load(){return d.load();}public void save(){d.save();}
     public PhysicalModeDelta observeCurrent(){return d.observeCurrent();}
     public void prepareDesktop(){d.prepareDesktop();}

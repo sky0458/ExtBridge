@@ -1,0 +1,30 @@
+package com.extbridge.daemon.repo;
+import com.extbridge.common.model.Screen;
+import com.extbridge.daemon.model.*;
+import java.util.List;
+import java.util.function.Consumer;
+public interface ProjectionRuntimeRepository {
+    boolean shuttingDown();long uptime();
+    boolean helperAlive();long lastPushAttempt();boolean helperRunning();void push(boolean force);void notifyHelper();
+    void scheduleHomeSanitize();boolean retryFailedRelease();boolean upstreamPresent();
+    void refreshCatalog();Screen selected();boolean matches(int id,long generation);void suspendCatalog();int resolvedExternalId();
+    void cleanup(boolean unbind);void updateLegacy(int id,boolean size,boolean fps);
+    boolean desktopPresent();boolean sidePresent();boolean mirrorPresent();boolean rootPresent();boolean mirrorLayoutReady();boolean resizeReady();
+    void prepareDesktopConfig();int physicalW();int physicalH();float physicalFps();int width();int height();int dpi();float fps();int rotation();
+    PhysicalModeDelta observeCurrent();void saveConfig();
+    boolean prepareDesktopSurface(int w,int h,float fps,Consumer<String> render)throws Exception;
+    DesktopAttachment createDesktop(int w,int h,int dpi,float fps,int flags)throws Exception;
+    void desktopMirrorFallback(int id)throws Exception;boolean prepareMirrorMain()throws Exception;
+    void stockMirror(int extId);void prepareSideSurface(int w,int h)throws Exception;SideAttachment createSide(int w,int h,int dpi,float fps)throws Exception;
+    boolean sideSurfacePresent();void releaseFailedSide(int id);void windowPolicy(int displayId,boolean enable);
+    void initializeCursor();void registerMirrorListener();void unregisterMirrorListener();void startCursor();void stopCursor();
+    int[] display0Size();
+    void mirrorLayout(int physW,int physH,int d0W,int d0H,int x,int y,int w,int h,float fit,int sideMode,int margin,int left,int top,boolean hasHoriz,boolean hasVert,boolean singleWing)throws Exception;
+    boolean desktopTransform(int physW,int physH,int w,int h,int rot);
+    boolean canReplace();boolean reassert(int id);void unbind(int id);boolean oldGestureValid(boolean mirror,int dragTarget);
+    boolean resizeDesktop(int id,int w,int h,int dpi,float fps)throws Exception;
+    void pointerCenter(float x,float y,boolean mirror);void pointerLimit(float x,float y);
+    void syncInput();void launchLauncher();boolean splitActive();void splitExitIfActive();void relayoutSplit();void fullscreenLauncher();
+    void grantWidget();boolean schedulerAvailable();void post(Runnable r,long delay);void tick();void resetOwnedCompat();
+    List<Integer> collectTasks(int id);boolean taskPlatformAvailable();void moveTask(int taskId,int displayId);
+}

@@ -35,8 +35,8 @@ cat build/strict-source-evidence.log
 cat build/strict-compiled-evidence.log
 echo "STRICT_SOURCE_EXIT=$source_status"
 echo "STRICT_COMPILED_EXIT=$compiled_status"
-# Distinguish inventoried debt from script/runtime error. The branch remains incomplete
-# while either strict gate reports debt; do not label the ordinary build green as B04 full pass.
+# Distinguish inventoried debt from script/runtime error, and fail the final
+# verification if either actual strict gate is nonzero. Evidence is never a pass waiver.
 case "$source_status" in
   0) grep '^FULL ARCHITECTURE SOURCE CHECK PASSED:' build/strict-source-evidence.log ;;
   1) grep '^FULL ARCHITECTURE INCOMPLETE:' build/strict-source-evidence.log ;;
@@ -48,4 +48,4 @@ case "$compiled_status" in
   *) exit 1 ;;
 esac
 if [ "$source_status" -eq 0 ] && [ "$compiled_status" -eq 0 ]; then echo 'B04_STRICT_STATUS=PASS'
-else echo 'B04_STRICT_STATUS=INCOMPLETE';fi
+else echo 'B04_STRICT_STATUS=INCOMPLETE';exit 1;fi

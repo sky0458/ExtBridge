@@ -24,4 +24,5 @@ public final class AndroidKeyboardEvents {
             if(target>0&&!result.stamped)return;
         }
     }
+    public void backFallback(int target,java.util.function.Function<String[],String> shell){shell.apply(new String[]{"cmd","input","-d",String.valueOf(target),"keyevent","4"});}
 }

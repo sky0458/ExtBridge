@@ -48,7 +48,7 @@ print(f"PASS migrated architecture imports {len(files)} files + 4 negative fixtu
 # Golden wire field shape + host behavior tests; device Binder/HardwareBuffer
 # roundtrip still requires independent runtime acceptance.
 baseline=subprocess.check_output(['git','show','ee4eca4b793311d1f41e10fb0c38b0ba3155e369:bridge/src/com/extbridge/daemon/ExtBridge.java'],cwd=ROOT,text=True)
-actual=(daemon/'SkyBridgeDaemon.java').read_text()
+actual=(daemon/'app/DaemonApplication.java').read_text()
 def branches(s):
     end=re.search(r'^[ \t]+return super\.onTransact\(code, data, reply, flags\);',s,re.M).start()
     s=s[:end]

@@ -44,5 +44,9 @@ jobs:
         run: |
           bash scripts/build-unsigned.sh
           bash scripts/build-presentation-fixture.sh
+      - name: Blocking strict source and compiled architecture (B04)
+        run: |
+          python3 scripts/audit-full-architecture.py --require-full
+          python3 scripts/audit-compiled-architecture.py --require-full
       - name: Exact APK fixture JAR identity and actual strict architecture evidence
         run: bash scripts/emit-build-evidence.sh

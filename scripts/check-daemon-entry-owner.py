@@ -3,7 +3,7 @@
 from pathlib import Path
 root=Path(__file__).resolve().parents[1]/'bridge/src/com/extbridge/daemon'
 read=lambda n:(root/n).read_text()
-d=read('SkyBridgeDaemon.java')
+d=read('app/DaemonApplication.java')
 peer=read('repo/manager/AndroidDaemonPeerChannel.java')
 ctl=read('repo/manager/AndroidDaemonControlServer.java')
 priv=read('repo/manager/AndroidShellPrivilege.java')

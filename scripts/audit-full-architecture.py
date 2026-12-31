@@ -113,9 +113,38 @@ def nested_thin_alias(source,package,cls):
     return (m[1],m[2]) if m else None
 
 
+def thin_cli_target(source,package,cls):
+    pattern=(r"\s*package\s+"+re.escape(package)+r"\s*;\s*public\s+final\s+class\s+"+re.escape(cls)+
+        r"\s*\{\s*private\s+"+re.escape(cls)+r"\s*\(\s*\)\s*\{\s*\}\s*"
+        r"public\s+static\s+void\s+main\s*\(\s*String\[\s*\]\s*(\w+)\s*\)\s*\{\s*([\w.]+)\.main\s*\(\s*\1\s*\)\s*;\s*\}\s*\}\s*")
+    match=re.fullmatch(pattern,source)
+    return match[2] if match else None
+
+
+@functools.lru_cache(maxsize=1)
+def cli_aliases():
+    # Public app_process entry is not a debt waiver: discover the name from
+    # the actual fork launch script and require exactly one forwarding main.
+    launch=(ROOT/"start_extbridge.sh").read_text()
+    entries=set(re.findall(r"app_process\s+/data/local/tmp\s+(com\.extbridge\.daemon\.\w+)",launch))
+    assert entries,"no daemon app_process entry in launch script"
+    aliases={}
+    for fqcn in entries:
+        path=ROOT/"bridge/src"/Path(*fqcn.split(".")).with_suffix(".java")
+        if not path.exists():continue
+        package,cls=fqcn.rsplit(".",1)
+        target=thin_cli_target(lexical(path.read_text()),package,cls)
+        if target is None:continue
+        target_path=ROOT/"bridge/src"/Path(*target.split(".")).with_suffix(".java")
+        assert layer_of(target.rsplit(".",1)[0])=="app" and target_path.is_file() and OWNERS.get(target),target
+        aliases[fqcn]=target
+    return aliases
+
+
 def symbol_layer(symbol):
     outer=symbol.split("$",1)[0]
     if outer in manifest_aliases():return "controller"
+    if outer in cli_aliases():return "app"
     return layer_of(outer.rsplit(".",1)[0])
 
 
@@ -128,6 +157,8 @@ def owner_of(symbol):
     if outer in OWNERS:return OWNERS[outer]
     if layer_of(outer.rsplit(".",1)[0])=="legacy":
         alias=manifest_aliases().get(outer)
+        if alias:return OWNERS.get(alias)
+        alias=cli_aliases().get(outer)
         if alias:return OWNERS.get(alias)
     if "$" in symbol and ".ComposableSingletons$" in symbol:
         pkg,tail=symbol.split(".ComposableSingletons$",1)
@@ -158,6 +189,10 @@ def self_test():
     assert thin_alias_target("package "+package+"; public class X extends "+package+".controller.Entry { int hidden; }",package,"X") is None
     assert nested_thin_alias("package "+package+"; public class X extends "+package+".controller.Entry { public static class Internal extends X {} }",package,"X")== (package+".controller.Entry","Internal")
     assert nested_thin_alias("package "+package+"; public class X extends "+package+".controller.Entry { public static class Internal extends X { int x; } }",package,"X") is None
+    cli="package com.extbridge.daemon; public final class FixtureCli { private FixtureCli(){} public static void main(String[] args){com.extbridge.daemon.app.Boot.main(args);} }"
+    assert thin_cli_target(cli,"com.extbridge.daemon","FixtureCli")=="com.extbridge.daemon.app.Boot"
+    assert thin_cli_target(cli.replace("private FixtureCli(){}","private FixtureCli(){} static int state;"),"com.extbridge.daemon","FixtureCli") is None
+    assert thin_cli_target(cli.replace("Boot.main(args);","Boot.main(args); Boot.main(args);"),"com.extbridge.daemon","FixtureCli") is None
     assert not allowable("controller","repo.contract","a","a")
     assert not allowable("domain","repo.manager","a","a")
     assert not allowable("repo.manager","repo.database","a","a")
@@ -203,6 +238,7 @@ def main():
                 symbols[symbol]=(layer,declared)
     assert files,"No shipped sources discovered"
     for alias,target in sorted(manifest_aliases().items()):print("MANIFEST SOURCE THIN ENTRY",alias,"->",target)
+    for alias,target in sorted(cli_aliases().items()):print("CLI SOURCE THIN ENTRY",alias,"->",target)
     # Known generated protocol value from build/generate-identity.py.
     symbols["com.extbridge.common.protocol.ForkIdentity"]=("protocol",owner_of("com.extbridge.common.protocol.ForkIdentity"))
     def reference(name):

@@ -5,7 +5,7 @@ import subprocess
 ROOT=Path(__file__).resolve().parents[1]
 old=subprocess.check_output(["git","show","a862e42990a371647412817186bf0ca9aa40d9f7:bridge/src/com/extbridge/daemon/SkyBridgeDaemon.java"],cwd=ROOT,text=True)
 owner=(ROOT/"bridge/src/com/extbridge/daemon/repo/manager/AndroidProjectionResources.java").read_text()
-actual=(ROOT/"bridge/src/com/extbridge/daemon/SkyBridgeDaemon.java").read_text()
+actual=(ROOT/"bridge/src/com/extbridge/daemon/app/DaemonApplication.java").read_text()
 def body(source,name,kind):
     m=re.search(r'^    '+kind+r' '+name+r'\([^)]*\)(?: throws Exception)? \{',source,re.M);assert m,name
     return source[m.end():source.index("\n    }",m.end())]
@@ -23,5 +23,9 @@ start=original.index("            if (sExtId <= 0");end=original.index("        
 assert "findExternalDisplay()==null" in original[start:end]
 reassert=norm(original[:start]+original[end:]).replace("sMReplaceContent.invoke(sWm,sExtId,getRootSc())","replaceContent.invoke(wm,extId,getRootSc())").replace("return legacyProjectionAccepted=false","return false").replace("return legacyProjectionAccepted=true","return true")
 assert compact(reassert)==compact(body(owner,"reassert","public boolean"))
-assert "findExternalDisplay()==null" in actual[actual.index("    private static boolean reassert()"):actual.index("    /** Fail closed",actual.index("    private static boolean reassert()"))]
+runtime=(ROOT/"bridge/src/com/extbridge/daemon/domain/ProjectionRuntimeDomain.java").read_text()
+selected=(ROOT/"bridge/src/com/extbridge/daemon/repo/manager/AndroidSelectedLegacyDisplay.java").read_text()
+assert 'repo.resolvedExternalId()!=extId' in runtime and 'matches.test(target.id,target.generation)' in selected
+assert 'AndroidScreenRepository.matchesLegacy(d,target)?d:null' in selected
+assert 'SELECTED_PLATFORM.resolve(LIFECYCLE.target(),LIFECYCLE.suspended())' in actual
 print("PASS original mirror clipping, desktop transform and reassert platform bodies source-identical; selected lease guard retained")

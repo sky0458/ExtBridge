@@ -3,7 +3,7 @@
 from pathlib import Path
 root=Path(__file__).resolve().parents[1]/'bridge/src/com/extbridge/daemon'
 read=lambda n:(root/n).read_text()
-d=read('SkyBridgeDaemon.java')
+d=read('app/DaemonApplication.java')
 c=read('domain/ProjectionConfigDomain.java')
 p=read('repo/manager/AndroidDisplayModeControls.java')
 assert c.index('explicit=true;save();')<c.index('if(repo.selectedId()>=0)')<c.index('chosen.request()')<c.index('repo.resizeOrRebuild();return true;')

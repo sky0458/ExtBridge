@@ -93,7 +93,7 @@ javac --release 11 -encoding UTF-8 -cp "$out" -d "$out" "$helper/model/RightClic
 java -cp "$out" OverlayComponentPolicyTest
 python3 scripts/check-manifest-entrypoints.py
 python3 scripts/check-architecture.py
-python3 scripts/audit-full-architecture.py
+python3 scripts/audit-full-architecture.py --require-full
 python3 scripts/check-helper-wire.py
 python3 scripts/check-helper-transport.py
 python3 scripts/check-surface-transport.py
@@ -139,3 +139,6 @@ java -cp "$out" KeyboardAdapterTest
 javac --release 11 -encoding UTF-8 -cp "$out" -d "$out" tests/TaskActionPolicyTest.java
 java -cp "$out" TaskActionPolicyTest
 python3 scripts/check-task-keyboard-owner.py
+javac --release 11 -encoding UTF-8 -cp "$out" -d "$out" tests/ProjectionRuntimePolicyTest.java
+java -cp "$out" ProjectionRuntimePolicyTest
+python3 scripts/check-projection-runtime-owner.py

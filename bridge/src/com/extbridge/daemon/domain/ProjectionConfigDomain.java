@@ -16,6 +16,14 @@ public final class ProjectionConfigDomain {
     public float virtualFps(){return virtFps;}public int rotation(){return rot;}
     public boolean explicit(){return explicit;}public int lastPhysicalResult(){return lastResult;}
     private ProjectionConfigRecord record(){return new ProjectionConfigRecord(virtW,virtH,dpi,virtFps,repo.fullscreenPolicy(),rot,repo.sideMode(),explicit);}
+    public String modesSummary(){
+        try{StringBuilder b=new StringBuilder();
+            for(ReportedMode m:repo.reportedModes()){
+                if(b.length()>0)b.append(";");
+                b.append(m.id()).append(":").append(m.width()).append("x").append(m.height()).append("@").append(String.format(java.util.Locale.US,"%.1f",m.fps()));
+            }return b.toString();
+        }catch(Throwable ignored){return "";}
+    }
     public boolean load(){
         ProjectionConfigRecord c=repo.load(record());if(c==null)return false;
         virtW=c.width;virtH=c.height;dpi=c.dpi;virtFps=c.fps;rot=c.rotation;explicit=c.explicit;
