@@ -8,7 +8,7 @@ public final class TaskActionPolicyTest{
     static void check(boolean ok,String name){if(!ok)throw new AssertionError(name);count++;System.out.println("PASS "+name);}
     static final class Fake implements TaskActionRuntimeRepository,TaskActionPlatformRepository{
         int desktop=7,side=8,external=9,mirror,input=1,launchRoute=-1,launcher=-1;
-        long now=20000;boolean allowed=true,taskAllowed=true,split,available=true,launchAvailable=true,recents=true,component=true,packageStart=true,suspended;
+        long now=20000,generation=1;boolean allowed=true,taskAllowed=true,split,available=true,launchAvailable=true,recents=true,component=true,packageStart=true,suspended;
         Map<String,Integer> ids=new HashMap<>();Map<Integer,Integer> windows=new HashMap<>();List<RunningTaskFact> tasks=new ArrayList<>();
         List<String> trace=new ArrayList<>();List<Runnable> callbacks=new ArrayList<>();
         public int desktopId(){return desktop;}public int sideId(){return side;}public int externalId(){return external;}public int mirrorMode(){return mirror;}public int inputMode(){return input;}
@@ -24,7 +24,7 @@ public final class TaskActionPolicyTest{
         public void exitSplit(boolean f){trace.add("exit");split=false;}public void detachSplit(String p,int y){trace.add("detach:"+p+":"+y);}
         public void fullscreen(int id,boolean sync){trace.add("full:"+id+":"+sync);}
         public boolean removeRaw(int id){trace.add("remove:"+id);return true;}
-        public void postLease(Runnable r,long delay){trace.add("postLease:"+delay);callbacks.add(r);}public void postFocus(Runnable r,long delay){trace.add("postFocus:"+delay);callbacks.add(r);}
+        public void postLease(Runnable r,long delay){trace.add("postLease:"+delay);long lease=generation;callbacks.add(()->{if(lease==generation)r.run();});}
         public void focus(int id){trace.add("focus:"+id);}public void reassertDisplay0(){trace.add("reassert");}public void notifyHelper(){trace.add("notify");}
         public String shell(String... a){trace.add(String.join(" ",a));return "";}
         public boolean available(){return available;}public boolean launchAvailable(){return launchAvailable;}public boolean packageLaunchAvailable(){return launchAvailable;}
@@ -42,9 +42,11 @@ public final class TaskActionPolicyTest{
         f.allowed=false;check(!s.launch("com.fixture.app","X")&&f.trace.isEmpty(),"launch authorization before split or platform");
         f.allowed=true;f.launchRoute=1;check(s.launch("com.fixture.app","X")&&f.trace.equals(List.of("splitLaunch")),"existing split route consumes launch");
         f.trace.clear();f.launchRoute=-1;f.ids.put("com.fixture.app",3);f.windows.put(3,5);
-        check(s.launch("com.fixture.app","X")&&f.trace.equals(List.of("splitLaunch","full:3:true","compat:com.fixture.app:false","component:com.fixture.app:7","postFocus:120","postLease:180")),"component launch restores existing task before launching, schedules selected focus");
+        check(s.launch("com.fixture.app","X")&&f.trace.equals(List.of("splitLaunch","full:3:true","compat:com.fixture.app:false","component:com.fixture.app:7","postLease:120","postLease:180")),"component launch restores existing task before launching, schedules selected focus");
         f.trace.clear();f.desktop=10;f.callbacks.get(0).run();check(f.trace.isEmpty(),"old launch focus callback never redirects to replacement display");
-        f.desktop=7;f.taskAllowed=true;f.recents=true;f.trace.clear();
+        f.desktop=7;f.callbacks.get(0).run();check(f.trace.equals(List.of("focus:7")),"same current lease retains legitimate deferred focus");
+        f.trace.clear();f.generation++;f.callbacks.get(0).run();check(f.trace.isEmpty(),"same desktop ID reused in new generation rejects old focus");
+        f.taskAllowed=true;f.recents=true;f.trace.clear();
         check(s.switchTask(3,"com.fixture.app")&&f.trace.equals(List.of("auth:false","splitSwitch:3","compat:com.fixture.app:false","move:3:7","full:3:true","recents:3:7","postLease:180")),"authorized switch move/fullscreen/recents order");
         f.recents=false;f.trace.clear();check(s.switchTask(3,"com.fixture.app")&&f.trace.contains("package:com.fixture.app:7"),"recents failure falls back to same package on selected display");
         f.trace.clear();f.taskAllowed=false;check(!s.remove(3)&&f.trace.equals(List.of("auth:true")),"task deletion requires strict authority before remove");

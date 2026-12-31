@@ -10,6 +10,6 @@ public interface TaskActionRuntimeRepository{
     int routeLaunch(String pkg,String cls,boolean launcher);boolean routeSwitch(int tid,String pkg);
     void exitSplit(boolean focus);void detachSplit(String pkg,int tid);
     void fullscreen(int tid,boolean sync);boolean removeRaw(int id);
-    void postLease(Runnable r,long delay);void postFocus(Runnable r,long delay);void focus(int id);void reassertDisplay0();
+    void postLease(Runnable r,long delay);void focus(int id);void reassertDisplay0();
     void notifyHelper();String shell(String... args);
 }

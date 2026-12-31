@@ -915,7 +915,6 @@ public final class DaemonApplication implements Runnable {
             public void fullscreen(int id,boolean sync){detachFreeformAndEnsureFullscreen(id,sync);}
             public boolean removeRaw(int id){return TASK_WINDOW.remove(id);}
             public void postLease(Runnable r,long delay){postForLease(r,delay);}
-            public void postFocus(Runnable r,long delay){if(sHandler!=null)sHandler.postDelayed(r,delay);}
             public void focus(int id){focusDisplayForKey(id);}public void reassertDisplay0(){reassertDisplay0FocusForMirrorCapture();}
             public void notifyHelper(){notifyHelperSync();}public String shell(String... args){return runCmdOut(args);}
         },()->sCtx,()->ANDROID_SERVICES.atm(),()->ANDROID_SERVICES.mStartActivity());

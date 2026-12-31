@@ -19,7 +19,7 @@ public final class TaskActionDomain{
             boolean rc=platform.launchComponent(pkg,cls,repo.desktopId(),mode);
             if(repo.schedulerAvailable()){
                 int target=repo.desktopId();
-                if(repo.inputMode()!=0&&target>0)repo.postFocus(()->{if(repo.mirrorMode()==0&&repo.desktopId()==target&&repo.inputMode()!=0)repo.focus(target);},120L);
+                if(repo.inputMode()!=0&&target>0)repo.postLease(()->{if(repo.mirrorMode()==0&&repo.desktopId()==target&&repo.inputMode()!=0)repo.focus(target);},120L);
                 repo.postLease(()->enforceRunningExtTasksFullscreen(repo.fullscreenPolicy()),180L);
             }
             return rc;

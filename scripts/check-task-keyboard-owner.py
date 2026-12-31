@@ -9,6 +9,9 @@ assert 'if(!repo.allowedTask(taskId,null,true))return false;' in t and 'if(want)
 assert 'side!=repo.sideId()||repo.suspended()||repo.mirrorMode()!=1' in t
 assert 'if(repo.suspended()||repo.externalId()<=0)return;' in t
 assert 'LIFECYCLE.canRunLease(gen)' in d
+assert 'repo.postLease(()->{if(repo.mirrorMode()==0&&repo.desktopId()==target&&repo.inputMode()!=0)repo.focus(target);},120L)' in t
+assert 'public void postLease(Runnable r,long delay){postForLease(r,delay);}' in d and 'postFocus(' not in d and 'postFocus(' not in t
+assert 'long lease=DaemonApplication.LIFECYCLE.generation();' in d and 'LIFECYCLE.canRunLease(lease)' in d
 assert 'setLaunchWindowingMode", int.class).invoke(opts, 1)' in p and 'moveRootTaskToDisplay' in p
 assert 'TASK_ACTIONS.launch(pkg,cls)' in d and 'TASK_ACTIONS.sanitize(startup)' in d
 assert 'KEYBOARD.key(keyCode,metaState)' in d and 'KEYBOARD.ascii(text)' in d
