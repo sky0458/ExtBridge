@@ -53,6 +53,10 @@ javac --release 11 -encoding UTF-8 -cp "$out" -d "$out" \
     "$helper/model/CapturedDelta.java" "$helper/model/CapturedMotionSettings.java" "$helper/repo/CapturedInputRepository.java" \
     "$helper/domain/CapturedMotionDomain.java" "$helper/service/CapturedInputService.java" tests/CapturedInputTest.java
 java -cp "$out" CapturedInputTest
+javac --release 11 -encoding UTF-8 -cp "$out" -d "$out" tests/PeerTrustTest.java
+java -cp "$out" PeerTrustTest
 python3 scripts/check-architecture.py
 python3 scripts/audit-full-architecture.py
 python3 scripts/check-helper-wire.py
+python3 scripts/check-helper-transport.py
+python3 scripts/check-surface-transport.py

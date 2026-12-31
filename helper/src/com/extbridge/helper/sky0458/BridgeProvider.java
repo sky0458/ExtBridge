@@ -18,8 +18,7 @@ public class BridgeProvider extends ContentProvider {
 
     private boolean isTrustedCaller() {
         int uid = Binder.getCallingUid();
-        if (uid == 0 || uid == 1000 || uid == 2000) return true;
-        return uid == android.os.Process.myUid();
+        return com.extbridge.common.service.PeerTrustService.providerCaller(uid,android.os.Process.myUid());
     }
 
     @Override

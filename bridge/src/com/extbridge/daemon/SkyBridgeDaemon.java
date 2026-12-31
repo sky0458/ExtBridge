@@ -1,5 +1,7 @@
 package com.extbridge.daemon;
 
+import com.extbridge.daemon.repo.manager.AndroidSurfaceTransactions;
+
 import android.app.ActivityManager;
 import com.extbridge.common.domain.MirrorGeometry;
 import com.extbridge.common.domain.DisplaySettings;
@@ -264,34 +266,13 @@ public class SkyBridgeDaemon implements Runnable {
     private static volatile boolean sHasLastPollD0 = false;
     private static volatile boolean sCachedExtMousePresent = false;
     private static volatile long sLastExtMouseCheckMs = 0L;
-    private static volatile int sVerifiedHelperUid = -1;
-    private static volatile long sLastHelperUidVerifyMs = 0L;
     private static volatile long sLastNeedBinderRxMs = 0L;
     private static volatile long sLastBinderPushAttemptMs = 0L;
     private static volatile long sHomeSanitizeIntervalMs = 15000L;
 
     private static volatile MirrorGeometry sMirGeom = new MirrorGeometry(0, 0, 0, 0, 0, 0);
 
-    private static Class<?> sScCls;
-    private static Class<?> sScBuilderCls;
-    private static Class<?> sTxCls;
-    private static Constructor<?> sTxCtor;
-    private static Method sTxSetLayer;
-    private static Method sTxSetColor;
-    private static Method sTxSetAlpha;
-    private static Method sTxSetWindowCrop;
-    private static Method sTxSetCrop;
-    private static Method sTxSetPosition;
-    private static Method sTxSetScale;
-    private static Method sTxSetMatrix;
-    private static Method sTxShow;
-    private static Method sTxHide;
-    private static Method sTxReparent;
-    private static Method sTxRemove;
-    private static Method sTxApply;
-    private static Method sTxApplySync;
-    private static Method sTxClose;
-    private static Method sScRelease;
+
     private static Object sIDm;
     private static Method sMGetDisplayInfo;
     private static volatile int sD0W = 0;
@@ -339,7 +320,7 @@ public class SkyBridgeDaemon implements Runnable {
     private static int sDimAppliedLevel=-1;
 
     private static boolean isTrustedDaemonServerUid(int uid) {
-        return uid == 0 || uid == 1000 || uid == 2000;
+        return com.extbridge.common.service.PeerTrustService.systemOrShell(uid);
     }
 
     private static void dropRootFailClosed() {
@@ -708,47 +689,9 @@ public class SkyBridgeDaemon implements Runnable {
         initSurfaceReflection();
     }
 
-    private static void initSurfaceReflection() {
-        try {
-            sScCls = Class.forName("android.view.SurfaceControl");
-            sScBuilderCls = Class.forName("android.view.SurfaceControl$Builder");
-            sTxCls = Class.forName("android.view.SurfaceControl$Transaction");
-            sTxCtor = sTxCls.getConstructor();
-            sTxSetLayer = sTxCls.getMethod("setLayer", sScCls, int.class);
-            sTxSetColor = sTxCls.getMethod("setColor", sScCls, float[].class);
-            sTxSetAlpha = sTxCls.getMethod("setAlpha", sScCls, float.class);
-            sTxSetWindowCrop = sTxCls.getMethod("setWindowCrop", sScCls, int.class, int.class);
-            try { sTxSetCrop = sTxCls.getMethod("setCrop", sScCls, Rect.class); } catch (Throwable ignored) {}
-            sTxSetPosition = sTxCls.getMethod("setPosition", sScCls, float.class, float.class);
-            sTxSetScale = sTxCls.getMethod("setScale", sScCls, float.class, float.class);
-            sTxSetMatrix = sTxCls.getMethod("setMatrix", sScCls, float.class, float.class, float.class, float.class);
-            sTxShow = sTxCls.getMethod("show", sScCls);
-            sTxHide = sTxCls.getMethod("hide", sScCls);
-            sTxReparent = sTxCls.getMethod("reparent", sScCls, sScCls);
-            sTxRemove = sTxCls.getMethod("remove", sScCls);
-            sTxApply = sTxCls.getMethod("apply");
-            try { sTxApplySync = sTxCls.getMethod("apply", boolean.class); } catch (Throwable ignored) {}
-            try { sTxClose = sTxCls.getMethod("close"); } catch (Throwable ignored) {}
-            sScRelease = sScCls.getMethod("release");
-        } catch (Throwable t) {
-            t.printStackTrace();
-        }
-    }
-
-    private static Object newSurfaceTx() throws Exception {
-        if (sTxCtor == null) initSurfaceReflection();
-        return sTxCtor.newInstance();
-    }
-
-    private static void closeSurfaceTx(Object tx) {
-        if (tx == null) return;
-        if (sTxClose != null) {
-            try { sTxClose.invoke(tx); return; } catch (Throwable ignored) {}
-        }
-        if (tx instanceof AutoCloseable) {
-            try { ((AutoCloseable) tx).close(); } catch (Throwable ignored) {}
-        }
-    }
+    private static void initSurfaceReflection(){AndroidSurfaceTransactions.initSurfaceReflection();}
+    private static Object newSurfaceTx() throws Exception{return AndroidSurfaceTransactions.newSurfaceTx();}
+    private static void closeSurfaceTx(Object tx){AndroidSurfaceTransactions.closeSurfaceTx(tx);}
 
     private static void initUserPreferredModeReflection() {
         // 1. DisplayManager (Android 17+ has 3-arg; some ROMs have 2-arg)
@@ -976,27 +919,7 @@ public class SkyBridgeDaemon implements Runnable {
         return findExternalDisplay();
     }
 
-    private static boolean isHelperProcessRunning() {
-        int helperUid = getVerifiedHelperUid();
-        if (helperUid <= 0) return false;
-        try {
-            Class<?> smCls = Class.forName("android.os.ServiceManager");
-            IBinder amB = (IBinder) smCls.getMethod("getService", String.class).invoke(null, "activity");
-            if (amB == null) return false;
-            Object am = Class.forName("android.app.IActivityManager$Stub").getMethod("asInterface", IBinder.class).invoke(null, amB);
-            if (am == null) return false;
-            @SuppressWarnings("unchecked")
-            List<ActivityManager.RunningAppProcessInfo> procs =
-                    (List<ActivityManager.RunningAppProcessInfo>) am.getClass().getMethod("getRunningAppProcesses").invoke(am);
-            if (procs == null) return false;
-            for (ActivityManager.RunningAppProcessInfo info : procs) {
-                if (info != null && info.uid == helperUid && "com.extbridge.helper.sky0458".equals(info.processName)) {
-                    return true;
-                }
-            }
-        } catch (Throwable ignored) {}
-        return false;
-    }
+    private static boolean isHelperProcessRunning(){return HELPER_TRANSPORT.isHelperProcessRunning();}
 
     // Existing platform resources stay behind a narrow mode lifecycle port.
     private static final com.extbridge.daemon.service.LegacyProjectionService legacyProjection =
@@ -1193,8 +1116,8 @@ public class SkyBridgeDaemon implements Runnable {
                 if (sMirrorSc != null) {
                     try {
                         Object txErr = newSurfaceTx();
-                        try { sTxRemove.invoke(txErr, sMirrorSc); sTxApply.invoke(txErr); } finally { closeSurfaceTx(txErr); }
-                        sScRelease.invoke(sMirrorSc);
+                        try { AndroidSurfaceTransactions.remove(txErr, sMirrorSc); AndroidSurfaceTransactions.apply(txErr); } finally { closeSurfaceTx(txErr); }
+                        AndroidSurfaceTransactions.release(sMirrorSc);
                     } catch (Throwable ignored) {}
                     sMirrorSc = null;
                 }
@@ -1251,8 +1174,8 @@ public class SkyBridgeDaemon implements Runnable {
                 if (sMirrorSc != null) {
                     Object tx0 = newSurfaceTx();
                     try {
-                        sTxReparent.invoke(tx0, sMirrorSc, sScaleSc);
-                        sTxApply.invoke(tx0);
+                        AndroidSurfaceTransactions.reparent(tx0, sMirrorSc, sScaleSc);
+                        AndroidSurfaceTransactions.apply(tx0);
                     } finally {
                         closeSurfaceTx(tx0);
                     }
@@ -1386,8 +1309,8 @@ public class SkyBridgeDaemon implements Runnable {
             sMir0Sc = mir0;
             Object txInit = newSurfaceTx();
             try {
-                sTxReparent.invoke(txInit, sMir0Sc, sMir0WrapSc);
-                sTxApply.invoke(txInit);
+                AndroidSurfaceTransactions.reparent(txInit, sMir0Sc, sMir0WrapSc);
+                AndroidSurfaceTransactions.apply(txInit);
             } finally {
                 closeSurfaceTx(txInit);
             }
@@ -1456,12 +1379,12 @@ public class SkyBridgeDaemon implements Runnable {
                         try {
                             Object txC = newSurfaceTx();
                             try {
-                                sTxRemove.invoke(txC, sSideMirSc);
-                                sTxApply.invoke(txC);
+                                AndroidSurfaceTransactions.remove(txC, sSideMirSc);
+                                AndroidSurfaceTransactions.apply(txC);
                             } finally {
                                 closeSurfaceTx(txC);
                             }
-                            sScRelease.invoke(sSideMirSc);
+                            AndroidSurfaceTransactions.release(sSideMirSc);
                         } catch (Throwable ignored) {}
                         sSideMirSc = null;
                     }
@@ -1579,27 +1502,27 @@ public class SkyBridgeDaemon implements Runnable {
             }
             float curScale = Math.max(0.8f, Math.min(2.2f, Math.min(sPhysW, sPhysH) / 1440f));
             tx = newSurfaceTx();
-            sTxSetLayer.invoke(tx, wrapSc, 100);
-            sTxSetMatrix.invoke(tx, wrapSc, curScale, 0f, 0f, curScale);
-            sTxSetPosition.invoke(tx, wrapSc, cx - 6f * curScale, cy - 4f * curScale);
-            sTxSetAlpha.invoke(tx, wrapSc, show ? 1.0f : 0.0f);
-            sTxSetLayer.invoke(tx, curSc, 0);
-            sTxSetWindowCrop.invoke(tx, curSc, 48, 48);
-            sTxSetPosition.invoke(tx, curSc, 0f, 0f);
-            sTxSetAlpha.invoke(tx, curSc, show ? 1.0f : 0.0f);
+            AndroidSurfaceTransactions.setLayer(tx, wrapSc, 100);
+            AndroidSurfaceTransactions.setMatrix(tx, wrapSc, curScale, 0f, 0f, curScale);
+            AndroidSurfaceTransactions.setPosition(tx, wrapSc, cx - 6f * curScale, cy - 4f * curScale);
+            AndroidSurfaceTransactions.setAlpha(tx, wrapSc, show ? 1.0f : 0.0f);
+            AndroidSurfaceTransactions.setLayer(tx, curSc, 0);
+            AndroidSurfaceTransactions.setWindowCrop(tx, curSc, 48, 48);
+            AndroidSurfaceTransactions.setPosition(tx, curSc, 0f, 0f);
+            AndroidSurfaceTransactions.setAlpha(tx, curSc, show ? 1.0f : 0.0f);
             if (show) {
-                sTxShow.invoke(tx, curSc);
-                sTxShow.invoke(tx, wrapSc);
+                AndroidSurfaceTransactions.show(tx, curSc);
+                AndroidSurfaceTransactions.show(tx, wrapSc);
                 sMirCursorVisible = true;
                 sLastCursorMoveMs = SystemClock.uptimeMillis();
                 scheduleMirCursorAutoHide();
             } else {
                 try {
-                    sTxHide.invoke(tx, wrapSc);
+                    AndroidSurfaceTransactions.hide(tx, wrapSc);
                 } catch (Throwable ignored) {}
                 sMirCursorVisible = false;
             }
-            sTxApply.invoke(tx);
+            AndroidSurfaceTransactions.apply(tx);
         } catch (Throwable t) {
             long now = SystemClock.uptimeMillis();
             if (now - sLastMirCursorErrMs > 1000L) {
@@ -1857,42 +1780,42 @@ public class SkyBridgeDaemon implements Runnable {
 
             Object tx = newSurfaceTx();
             try {
-                sTxSetLayer.invoke(tx, sBgSc, -1);
+                AndroidSurfaceTransactions.setLayer(tx, sBgSc, -1);
                 float[] bgRgb = (sMirrorSideMode > 0) ? new float[]{0.025f, 0.035f, 0.065f} : new float[]{0f, 0f, 0f};
-                sTxSetColor.invoke(tx, sBgSc, bgRgb);
-                sTxSetAlpha.invoke(tx, sBgSc, 1.0f);
-                sTxSetWindowCrop.invoke(tx, sBgSc, sPhysW, sPhysH);
-                sTxShow.invoke(tx, sBgSc);
+                AndroidSurfaceTransactions.setColor(tx, sBgSc, bgRgb);
+                AndroidSurfaceTransactions.setAlpha(tx, sBgSc, 1.0f);
+                AndroidSurfaceTransactions.setWindowCrop(tx, sBgSc, sPhysW, sPhysH);
+                AndroidSurfaceTransactions.show(tx, sBgSc);
 
                 // Hard physical-pixel clip container for Display 0 mirror so rotation/transition overflow can NEVER bleed into sidebars
-                sTxSetLayer.invoke(tx, sMir0WrapSc, 1);
-                sTxSetAlpha.invoke(tx, sMir0WrapSc, 1.0f);
-                sTxSetPosition.invoke(tx, sMir0WrapSc, (float) mirX, (float) mirY);
-                sTxSetWindowCrop.invoke(tx, sMir0WrapSc, mirW, mirH);
-                sTxShow.invoke(tx, sMir0WrapSc);
+                AndroidSurfaceTransactions.setLayer(tx, sMir0WrapSc, 1);
+                AndroidSurfaceTransactions.setAlpha(tx, sMir0WrapSc, 1.0f);
+                AndroidSurfaceTransactions.setPosition(tx, sMir0WrapSc, (float) mirX, (float) mirY);
+                AndroidSurfaceTransactions.setWindowCrop(tx, sMir0WrapSc, mirW, mirH);
+                AndroidSurfaceTransactions.show(tx, sMir0WrapSc);
 
                 if (sMir0BgSc != null) {
-                    sTxSetLayer.invoke(tx, sMir0BgSc, -1);
-                    sTxSetColor.invoke(tx, sMir0BgSc, new float[]{0f, 0f, 0f});
-                    sTxSetAlpha.invoke(tx, sMir0BgSc, 1.0f);
-                    sTxSetWindowCrop.invoke(tx, sMir0BgSc, mirW, mirH);
-                    sTxShow.invoke(tx, sMir0BgSc);
+                    AndroidSurfaceTransactions.setLayer(tx, sMir0BgSc, -1);
+                    AndroidSurfaceTransactions.setColor(tx, sMir0BgSc, new float[]{0f, 0f, 0f});
+                    AndroidSurfaceTransactions.setAlpha(tx, sMir0BgSc, 1.0f);
+                    AndroidSurfaceTransactions.setWindowCrop(tx, sMir0BgSc, mirW, mirH);
+                    AndroidSurfaceTransactions.show(tx, sMir0BgSc);
                 }
 
-                sTxSetLayer.invoke(tx, sMir0Sc, 0);
-                sTxSetAlpha.invoke(tx, sMir0Sc, 1.0f);
-                sTxSetScale.invoke(tx, sMir0Sc, fit, fit);
-                sTxSetWindowCrop.invoke(tx, sMir0Sc, curD0W, curD0H);
-                sTxSetPosition.invoke(tx, sMir0Sc, 0f, 0f);
-                sTxShow.invoke(tx, sMir0Sc);
+                AndroidSurfaceTransactions.setLayer(tx, sMir0Sc, 0);
+                AndroidSurfaceTransactions.setAlpha(tx, sMir0Sc, 1.0f);
+                AndroidSurfaceTransactions.setScale(tx, sMir0Sc, fit, fit);
+                AndroidSurfaceTransactions.setWindowCrop(tx, sMir0Sc, curD0W, curD0H);
+                AndroidSurfaceTransactions.setPosition(tx, sMir0Sc, 0f, 0f);
+                AndroidSurfaceTransactions.show(tx, sMir0Sc);
 
                 if (sSideMirSc != null) {
                     if (sMirrorSideMode <= 0 || (!hasHoriz && !hasVert)) {
-                        try { sTxHide.invoke(tx, sSideMirSc); } catch (Throwable ignored) {}
+                        try { AndroidSurfaceTransactions.hide(tx, sSideMirSc); } catch (Throwable ignored) {}
                     } else {
-                        sTxSetAlpha.invoke(tx, sSideMirSc, 1.0f);
-                        sTxSetPosition.invoke(tx, sSideMirSc, 0f, 0f);
-                        if (singleWing && sTxSetCrop != null) {
+                        AndroidSurfaceTransactions.setAlpha(tx, sSideMirSc, 1.0f);
+                        AndroidSurfaceTransactions.setPosition(tx, sSideMirSc, 0f, 0f);
+                        if (singleWing && AndroidSurfaceTransactions.hasCrop()) {
                             Rect wingCrop;
                             if (hasHoriz) {
                                 wingCrop = (leftW < EDGE_MARGIN_MIN_PX)
@@ -1903,22 +1826,22 @@ public class SkyBridgeDaemon implements Runnable {
                                         ? new Rect(0, mirY + mirH, sPhysW, sPhysH)
                                         : new Rect(0, 0, sPhysW, topH);
                             }
-                            sTxSetLayer.invoke(tx, sSideMirSc, 2);
-                            sTxSetCrop.invoke(tx, sSideMirSc, wingCrop);
+                            AndroidSurfaceTransactions.setLayer(tx, sSideMirSc, 2);
+                            AndroidSurfaceTransactions.setCrop(tx, sSideMirSc, wingCrop);
                         } else {
-                            sTxSetLayer.invoke(tx, sSideMirSc, 0);
-                            if (sTxSetCrop != null) {
-                                sTxSetCrop.invoke(tx, sSideMirSc, new Rect(0, 0, sPhysW, sPhysH));
+                            AndroidSurfaceTransactions.setLayer(tx, sSideMirSc, 0);
+                            if (AndroidSurfaceTransactions.hasCrop()) {
+                                AndroidSurfaceTransactions.setCrop(tx, sSideMirSc, new Rect(0, 0, sPhysW, sPhysH));
                             } else {
-                                sTxSetWindowCrop.invoke(tx, sSideMirSc, sPhysW, sPhysH);
+                                AndroidSurfaceTransactions.setWindowCrop(tx, sSideMirSc, sPhysW, sPhysH);
                             }
                         }
-                        sTxShow.invoke(tx, sSideMirSc);
+                        AndroidSurfaceTransactions.show(tx, sSideMirSc);
                     }
                 }
 
-                sTxSetWindowCrop.invoke(tx, sRootSc, sPhysW, sPhysH);
-                sTxApply.invoke(tx);
+                AndroidSurfaceTransactions.setWindowCrop(tx, sRootSc, sPhysW, sPhysH);
+                AndroidSurfaceTransactions.apply(tx);
             } finally {
                 closeSurfaceTx(tx);
             }
@@ -1939,11 +1862,11 @@ public class SkyBridgeDaemon implements Runnable {
             if (sMirrorSc == null || sBgSc == null || sRootSc == null) return false;
             tx = newSurfaceTx();
 
-            sTxSetLayer.invoke(tx, sBgSc, 0);
-            sTxSetColor.invoke(tx, sBgSc, new float[]{0f, 0f, 0f});
-            sTxSetAlpha.invoke(tx, sBgSc, 1.0f);
-            sTxSetWindowCrop.invoke(tx, sBgSc, sPhysW, sPhysH);
-            sTxShow.invoke(tx, sBgSc);
+            AndroidSurfaceTransactions.setLayer(tx, sBgSc, 0);
+            AndroidSurfaceTransactions.setColor(tx, sBgSc, new float[]{0f, 0f, 0f});
+            AndroidSurfaceTransactions.setAlpha(tx, sBgSc, 1.0f);
+            AndroidSurfaceTransactions.setWindowCrop(tx, sBgSc, sPhysW, sPhysH);
+            AndroidSurfaceTransactions.show(tx, sBgSc);
 
             int rot = normalizeRot(sVirtRot);
             int rotW = ((rot & 1) == 1) ? sVirtH : sVirtW;
@@ -1962,19 +1885,19 @@ public class SkyBridgeDaemon implements Runnable {
             float[] mv = new float[9];
             mat.getValues(mv);
 
-            sTxSetLayer.invoke(tx, sScaleSc, 1);
-            sTxSetMatrix.invoke(tx, sScaleSc, mv[Matrix.MSCALE_X], mv[Matrix.MSKEW_Y], mv[Matrix.MSKEW_X], mv[Matrix.MSCALE_Y]);
-            sTxSetPosition.invoke(tx, sScaleSc, posX, posY);
-            sTxShow.invoke(tx, sScaleSc);
+            AndroidSurfaceTransactions.setLayer(tx, sScaleSc, 1);
+            AndroidSurfaceTransactions.setMatrix(tx, sScaleSc, mv[Matrix.MSCALE_X], mv[Matrix.MSKEW_Y], mv[Matrix.MSKEW_X], mv[Matrix.MSCALE_Y]);
+            AndroidSurfaceTransactions.setPosition(tx, sScaleSc, posX, posY);
+            AndroidSurfaceTransactions.show(tx, sScaleSc);
 
-            sTxSetLayer.invoke(tx, sMirrorSc, 0);
-            sTxSetAlpha.invoke(tx, sMirrorSc, 1.0f);
-            sTxSetWindowCrop.invoke(tx, sMirrorSc, sVirtW, sVirtH);
-            sTxSetPosition.invoke(tx, sMirrorSc, 0f, 0f);
-            sTxShow.invoke(tx, sMirrorSc);
+            AndroidSurfaceTransactions.setLayer(tx, sMirrorSc, 0);
+            AndroidSurfaceTransactions.setAlpha(tx, sMirrorSc, 1.0f);
+            AndroidSurfaceTransactions.setWindowCrop(tx, sMirrorSc, sVirtW, sVirtH);
+            AndroidSurfaceTransactions.setPosition(tx, sMirrorSc, 0f, 0f);
+            AndroidSurfaceTransactions.show(tx, sMirrorSc);
 
-            sTxSetWindowCrop.invoke(tx, sRootSc, sPhysW, sPhysH);
-            sTxApply.invoke(tx);
+            AndroidSurfaceTransactions.setWindowCrop(tx, sRootSc, sPhysW, sPhysH);
+            AndroidSurfaceTransactions.apply(tx);
             System.out.println("EXTBRIDGE_TRANSFORM virt=" + sVirtW + "x" + sVirtH + " rot=" + (rot * 90) + " phys=" + sPhysW + "x" + sPhysH + " scale=" + scale + " pos=" + posX + "," + posY);
             return true;
         } catch (Throwable t) {
@@ -1993,10 +1916,10 @@ public class SkyBridgeDaemon implements Runnable {
             Object result=sMReplaceContent.invoke(sWm,sExtId,sRootSc);
             if(result instanceof Boolean && !((Boolean)result)) return legacyProjectionAccepted=false;
             tx = newSurfaceTx();
-            sTxSetLayer.invoke(tx, sRootSc, Integer.MAX_VALUE);
-            sTxSetPosition.invoke(tx, sRootSc, 0f, 0f);
-            sTxShow.invoke(tx, sRootSc);
-            sTxApply.invoke(tx);
+            AndroidSurfaceTransactions.setLayer(tx, sRootSc, Integer.MAX_VALUE);
+            AndroidSurfaceTransactions.setPosition(tx, sRootSc, 0f, 0f);
+            AndroidSurfaceTransactions.show(tx, sRootSc);
+            AndroidSurfaceTransactions.apply(tx);
             return legacyProjectionAccepted=true;
         } catch (Throwable failure) {
             return legacyProjectionAccepted=false;
@@ -2107,8 +2030,8 @@ public class SkyBridgeDaemon implements Runnable {
                         Object[] scs = new Object[]{sMirCursorSc, sMirCursorWrapSc, sMir0Sc, sMir0BgSc, sMir0WrapSc, sSideMirSc, sMirrorSc, sScaleSc, sBgSc, sRootSc};
                         for (Object sc : scs) {
                             if (sc != null) {
-                                try { sTxReparent.invoke(tx, sc, null); } catch (Throwable ignored) {}
-                                try { sTxRemove.invoke(tx, sc); } catch (Throwable ignored) {}
+                                try { AndroidSurfaceTransactions.reparent(tx, sc, null); } catch (Throwable ignored) {}
+                                try { AndroidSurfaceTransactions.remove(tx, sc); } catch (Throwable ignored) {}
                             }
                         }
                         sMirCursorSc = null;
@@ -2121,14 +2044,14 @@ public class SkyBridgeDaemon implements Runnable {
                         sScaleSc = null;
                         sBgSc = null;
                         sRootSc = null;
-                        if (sTxApplySync != null) {
-                            try { sTxApplySync.invoke(tx, true); } catch (Throwable ignored) { sTxApply.invoke(tx); }
+                        if (AndroidSurfaceTransactions.hasApplySync()) {
+                            try { AndroidSurfaceTransactions.applySync(tx, true); } catch (Throwable ignored) { AndroidSurfaceTransactions.apply(tx); }
                         } else {
-                            sTxApply.invoke(tx);
+                            AndroidSurfaceTransactions.apply(tx);
                         }
                         for (Object sc : scs) {
-                            if (sc != null && sScRelease != null) {
-                                try { sScRelease.invoke(sc); } catch (Throwable ignored) {}
+                            if (sc != null && AndroidSurfaceTransactions.hasRelease()) {
+                                try { AndroidSurfaceTransactions.release(sc); } catch (Throwable ignored) {}
                             }
                         }
                     } catch (Throwable ignored) {
@@ -3695,88 +3618,16 @@ public class SkyBridgeDaemon implements Runnable {
         return ok;
     }
 
-    private static int getVerifiedHelperUid() {
-        if (sCtx == null) return -1;
-        try {
-            PackageManager pm = sCtx.getPackageManager();
-            int curUid = pm.getPackageUid("com.extbridge.helper.sky0458", 0);
-            if (curUid <= 0) {
-                sVerifiedHelperUid = -1;
-                return -1;
-            }
-            long now = SystemClock.uptimeMillis();
-            if (curUid == sVerifiedHelperUid && (now - sLastHelperUidVerifyMs) < 5000L) {
-                return curUid;
-            }
-            android.content.pm.PackageInfo pi = pm.getPackageInfo(
-                    "com.extbridge.helper.sky0458", PackageManager.GET_SIGNING_CERTIFICATES);
-            SigningInfo si = (pi != null) ? pi.signingInfo : null;
-            if (si == null || si.hasMultipleSigners()) {
-                sVerifiedHelperUid = -1;
-                return -1;
-            }
-            Signature[] sigs = si.getApkContentsSigners();
-            if (sigs == null || sigs.length != 1 || sigs[0] == null) {
-                sVerifiedHelperUid = -1;
-                return -1;
-            }
-            byte[] digest = MessageDigest.getInstance("SHA-256").digest(sigs[0].toByteArray());
-            StringBuilder hex = new StringBuilder(64);
-            for (byte b : digest) {
-                hex.append(String.format(Locale.US, "%02x", b & 0xff));
-            }
-            if (!EXPECTED_HELPER_CERT_SHA256.equalsIgnoreCase(hex.toString())) {
-                System.err.println("EXTBRIDGE_SECURITY_REJECT untrusted com.extbridge.helper.sky0458 cert=");
-                sVerifiedHelperUid = -1;
-                return -1;
-            }
-            sVerifiedHelperUid = curUid;
-            sLastHelperUidVerifyMs = now;
-            return curUid;
-        } catch (Throwable ignored) {
-            sVerifiedHelperUid = -1;
-            return -1;
-        }
-    }
+    private static final com.extbridge.daemon.service.HelperIdentityService HELPER_IDENTITY =
+            com.extbridge.daemon.app.HelperIdentityGraph.create(()->sCtx,EXPECTED_HELPER_CERT_SHA256);
+    private static int getVerifiedHelperUid(){return HELPER_IDENTITY.verifiedUid();}
+    private static final com.extbridge.daemon.repo.manager.AndroidHelperTransport HELPER_TRANSPORT =
+            new com.extbridge.daemon.repo.manager.AndroidHelperTransport(()->sCtx,SkyBridgeDaemon::getVerifiedHelperUid);
 
-    private static boolean isVerifiedHelperProviderOwner() {
-        int helperUid = getVerifiedHelperUid();
-        if (helperUid <= 0 || sCtx == null) return false;
-        try {
-            ProviderInfo pi = sCtx.getPackageManager().resolveContentProvider("com.extbridge.helper.sky0458.provider", 0);
-            return pi != null && pi.applicationInfo != null
-                    && pi.applicationInfo.uid == helperUid
-                    && "com.extbridge.helper.sky0458".equals(pi.packageName);
-        } catch (Throwable ignored) {
-            return false;
-        }
-    }
 
-    private static Bundle callHelperProvider(String method, Bundle extras) {
-        if (sCtx == null || method == null || !isVerifiedHelperProviderOwner()) return null;
-        Bundle res = null;
-        try {
-            ContentProviderClient cpc = sCtx.getContentResolver()
-                    .acquireUnstableContentProviderClient("com.extbridge.helper.sky0458.provider");
-            if (cpc != null) {
-                try {
-                    res = cpc.call(method, null, extras);
-                } finally {
-                    try { cpc.close(); } catch (Throwable ignored) {}
-                }
-            }
-            if (res == null) {
-                res = sCtx.getContentResolver().call(
-                        Uri.parse("content://com.extbridge.helper.sky0458.provider"), method, null, extras);
-            }
-        } catch (Throwable ignored) {}
-        if (res == null || !res.getBoolean("ok", false)) {
-            if (isVerifiedHelperProviderOwner()) {
-                res = callProviderViaAm("com.extbridge.helper.sky0458.provider", method, null, extras);
-            }
-        }
-        return res;
-    }
+    private static boolean isVerifiedHelperProviderOwner(){return HELPER_TRANSPORT.isVerifiedHelperProviderOwner();}
+
+    private static Bundle callHelperProvider(String method, Bundle extras){return HELPER_TRANSPORT.callHelperProvider(method, extras);}
 
     private static void enqueuePushBinderToHelper(boolean forceImmediate) {
         long now = SystemClock.uptimeMillis();
@@ -3785,23 +3636,7 @@ public class SkyBridgeDaemon implements Runnable {
         sBinderPushExec.execute(SkyBridgeDaemon::pushBinderToHelper);
     }
 
-    private static void sendBinderFallbackBroadcast(Bundle extras) {
-        if (sCtx == null || extras == null || getVerifiedHelperUid() <= 0) return;
-        try {
-            Intent bi = new Intent("com.extbridge.helper.sky0458.BINDER_PUSH");
-            bi.setComponent(new ComponentName("com.extbridge.helper.sky0458", "com.extbridge.helper.sky0458.ControlReceiver"));
-            bi.addFlags(Intent.FLAG_RECEIVER_FOREGROUND | Intent.FLAG_INCLUDE_STOPPED_PACKAGES);
-            bi.putExtras(extras);
-            if (Build.VERSION.SDK_INT >= 34) {
-                Bundle opts = android.app.BroadcastOptions.makeBasic()
-                        .setShareIdentityEnabled(true)
-                        .toBundle();
-                sCtx.sendBroadcast(bi, "android.permission.INJECT_EVENTS", opts);
-            } else {
-                sCtx.sendBroadcast(bi, "android.permission.INJECT_EVENTS");
-            }
-        } catch (Throwable ignored) {}
-    }
+    private static void sendBinderFallbackBroadcast(Bundle extras){HELPER_TRANSPORT.sendBinderFallbackBroadcast(extras);}
 
     private static void pushBinderToHelper() {
         if (sCtx == null || sCtlBinder == null || sShuttingDown) return;
@@ -3837,98 +3672,11 @@ public class SkyBridgeDaemon implements Runnable {
         startHelperService();
     }
 
-    private static Bundle callProviderViaAm(String authority, String method, String arg, Bundle extras) {
-        IBinder tok = new Binder();
-        Object am = null;
-        try {
-            Class<?> smCls = Class.forName("android.os.ServiceManager");
-            IBinder amB = (IBinder) smCls.getMethod("getService", String.class).invoke(null, "activity");
-            am = Class.forName("android.app.IActivityManager$Stub").getMethod("asInterface", IBinder.class).invoke(null, amB);
-            Object holder = am.getClass()
-                    .getMethod("getContentProviderExternal", String.class, int.class, IBinder.class, String.class)
-                    .invoke(am, authority, 0, tok, "*extbridge*");
-            if (holder == null) return null;
-            Object prov = holder.getClass().getField("provider").get(holder);
-            if (prov == null) return null;
-            Method callAttr5 = null;
-            Method callStr5 = null;
-            Method callStr6 = null;
-            StringBuilder sigs = new StringBuilder();
-            for (Method m : prov.getClass().getMethods()) {
-                if (!m.getName().equals("call")) continue;
-                Class<?>[] pts = m.getParameterTypes();
-                sigs.append(Arrays.toString(pts)).append("; ");
-                if (pts.length == 5 && pts[0].getName().equals("android.content.AttributionSource")) callAttr5 = m;
-                else if (pts.length == 5 && pts[0] == String.class) callStr5 = m;
-                else if (pts.length == 6 && pts[0] == String.class) callStr6 = m;
-            }
-            if (callAttr5 != null) {
-                Class<?> asBuilderCls = Class.forName("android.content.AttributionSource$Builder");
-                Object builder = asBuilderCls.getConstructor(int.class).newInstance(android.os.Process.myUid());
-                asBuilderCls.getMethod("setPackageName", String.class).invoke(builder, "com.android.shell");
-                Object attrSrc = asBuilderCls.getMethod("build").invoke(builder);
-                return (Bundle) callAttr5.invoke(prov, attrSrc, authority, method, arg, extras);
-            } else if (callStr5 != null) {
-                return (Bundle) callStr5.invoke(prov, "com.android.shell", authority, method, arg, extras);
-            } else if (callStr6 != null) {
-                return (Bundle) callStr6.invoke(prov, "com.android.shell", null, authority, method, arg, extras);
-            } else {
-                System.err.println("callProviderViaAm no matching call overload: " + sigs);
-            }
-        } catch (Throwable t) {
-            System.err.println("callProviderViaAm failed: " + t);
-            t.printStackTrace();
-        } finally {
-            if (am != null) {
-                try {
-                    am.getClass().getMethod("removeContentProviderExternalAsUser", String.class, IBinder.class, int.class)
-                            .invoke(am, authority, tok, 0);
-                } catch (Throwable ignored) {
-                    try {
-                        am.getClass().getMethod("removeContentProviderExternal", String.class, IBinder.class)
-                                .invoke(am, authority, tok);
-                    } catch (Throwable ignored2) {}
-                }
-            }
-        }
-        return null;
-    }
 
-    private static Context fixShellContext(Context base) {
-        try {
-            Field fOp = base.getClass().getDeclaredField("mOpPackageName");
-            fOp.setAccessible(true);
-            fOp.set(base, "com.android.shell");
-        } catch (Throwable ignored) {}
-        try {
-            Field fBase = base.getClass().getDeclaredField("mBasePackageName");
-            fBase.setAccessible(true);
-            fBase.set(base, "com.android.shell");
-        } catch (Throwable ignored) {}
-        try {
-            Class<?> asBuilderCls = Class.forName("android.content.AttributionSource$Builder");
-            Object builder = asBuilderCls.getConstructor(int.class).newInstance(android.os.Process.myUid());
-            asBuilderCls.getMethod("setPackageName", String.class).invoke(builder, "com.android.shell");
-            Object attrSrc = asBuilderCls.getMethod("build").invoke(builder);
-            Field fAttr = base.getClass().getDeclaredField("mAttributionSource");
-            fAttr.setAccessible(true);
-            fAttr.set(base, attrSrc);
-        } catch (Throwable ignored) {}
-        return base;
-    }
 
-    private static void startHelperService() {
-        if (getVerifiedHelperUid() <= 0) return;
-        try {
-            Intent svc = new Intent();
-            svc.setComponent(new ComponentName("com.extbridge.helper.sky0458", "com.extbridge.helper.sky0458.BridgeService"));
-            if (Build.VERSION.SDK_INT >= 26) {
-                sCtx.startForegroundService(svc);
-            } else {
-                sCtx.startService(svc);
-            }
-        } catch (Throwable ignored) {}
-    }
+    private static Context fixShellContext(Context base){return com.extbridge.daemon.repo.manager.AndroidHelperTransport.fixShellContext(base);}
+
+    private static void startHelperService(){HELPER_TRANSPORT.startHelperService();}
 
     private static void notifyHelperSync() {
         try {
@@ -3961,16 +3709,8 @@ public class SkyBridgeDaemon implements Runnable {
         }
     }
 
-    private static boolean isTrustedCaller(int callingUid) {
-        if (callingUid < 0) return false;
-        if (callingUid == android.os.Process.myUid()
-                || callingUid == 0
-                || callingUid == 1000
-                || callingUid == 2000) {
-            return true;
-        }
-        int verifiedUid = getVerifiedHelperUid();
-        return verifiedUid > 0 && callingUid == verifiedUid;
+    private static boolean isTrustedCaller(int callingUid){
+        return com.extbridge.common.service.PeerTrustService.daemonCaller(callingUid,android.os.Process.myUid(),SkyBridgeDaemon::getVerifiedHelperUid);
     }
 
     // Temporary adapter over pre-existing generation-fenced input runtime. No new input authority.

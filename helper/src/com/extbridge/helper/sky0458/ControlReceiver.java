@@ -36,7 +36,7 @@ public class ControlReceiver extends BroadcastReceiver {
         if (android.os.Build.VERSION.SDK_INT >= 34) {
             int uid = getSentFromUid();
             if (uid != android.os.Process.INVALID_UID) {
-                return uid == 0 || uid == 1000 || uid == 2000 || uid == android.os.Process.myUid();
+                return com.extbridge.common.service.PeerTrustService.protectedBroadcast(false,true,uid,android.os.Process.INVALID_UID,android.os.Process.myUid());
             }
         }
         return true;
@@ -55,7 +55,7 @@ public class ControlReceiver extends BroadcastReceiver {
             if (this instanceof Internal || BridgeService.sUserStopping) return;
             if (android.os.Build.VERSION.SDK_INT >= 34) {
                 int uid = getSentFromUid();
-                if (uid != android.os.Process.INVALID_UID && uid != 0 && uid != 1000 && uid != 2000) return;
+                if (!com.extbridge.common.service.PeerTrustService.daemonBinderPush(false,false,true,uid,android.os.Process.INVALID_UID)) return;
             }
             android.os.Bundle extras = intent.getExtras();
             android.os.IBinder cb = (extras != null) ? extras.getBinder("cb") : null;
