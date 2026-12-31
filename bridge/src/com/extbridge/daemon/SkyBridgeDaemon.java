@@ -179,7 +179,6 @@ public class SkyBridgeDaemon implements Runnable {
 
     private static final Object sInputLock = new Object();
     private static final Object sCursorLock = new Object();
-    private static final Object sSplitLock = new Object();
     private static final int EDGE_MARGIN_MIN_PX = 48;
 
     private static volatile int sInputToExt = 1;
@@ -199,13 +198,6 @@ public class SkyBridgeDaemon implements Runnable {
     private static volatile boolean sSideVdAttempted = false;
     private static volatile int sLastSideVdAttemptMode = -1;
 
-    private static volatile boolean sSplitActive = false;
-    private static volatile float sSplitRatio = 0.50f;
-    private static volatile String sSplitSlot0Pkg = "";
-    private static volatile String sSplitSlot1Pkg = "";
-    private static volatile int sSplitSlot0TaskId = -1;
-    private static volatile int sSplitSlot1TaskId = -1;
-    private static volatile long sLastSplitActionMs = 0L;
     private static final int SPLIT_GAP_PX = 8;
     private static volatile int sMirrorMode = 0;       // 0=DeX独立桌面, 1=原生镜像
     private static volatile int sMirrorSideMode = 1;   // 0=纯黑原生镜像, 1=贴边信息条, 2=宽边栏+系统小组件
@@ -1068,7 +1060,7 @@ public class SkyBridgeDaemon implements Runnable {
             launchLauncher();
             sBgIoExec.execute(() -> sanitizeSystemHomeTasks(false));
             enqueuePushBinderToHelper(true);
-            if (sSplitActive && sHandler != null) {
+            if (SPLIT.active() && sHandler != null) {
                 postForLease(() -> relayoutSplitTasks(false), 220L);
             } else if (sHandler != null) {
                 postForLease(SkyBridgeDaemon::ensureLauncherTaskFullscreenInBg, 220L);
@@ -1650,9 +1642,9 @@ public class SkyBridgeDaemon implements Runnable {
                     sRenderMode = "NONE";
                 }
                 public boolean mirrorMode(){return sMirrorMode==1;}
-                public boolean splitActive(){return sSplitActive;}
+                public boolean splitActive(){return SPLIT.active();}
                 public void exitSplitAndRestore(){try{SkyBridgeDaemon.exitSplitAndRestore(false);}catch(Throwable ignored){}}
-                public void clearSplitState(){synchronized(sSplitLock){SkyBridgeDaemon.clearSplitState();}}
+                public void clearSplitState(){SPLIT.clear();}
                 public void restoreGlobalFullscreen(){restoreGlobalFullscreenPrefs();}
                 public void resetAppCompat(){resetAppFullscreenCompatAll();}
             });
@@ -1918,7 +1910,7 @@ public class SkyBridgeDaemon implements Runnable {
                 sCursorX = Math.min(sCursorX, sVirtW - 1f);
                 sCursorY = Math.min(sCursorY, sVirtH - 1f);
                 reassert();
-                if (sSplitActive) {
+                if (SPLIT.active()) {
                     if (sHandler != null) {
                         postForLease(() -> relayoutSplitTasks(false), 300L);
                         postForLease(() -> relayoutSplitTasks(false), 900L);
@@ -2644,24 +2636,8 @@ public class SkyBridgeDaemon implements Runnable {
             if (sVdId <= 0 || sAtm == null || sMStartActivity == null) return false;
             if (!isAllowedLaunchTarget(pkg, cls)) return false;
             boolean isExtLauncher = "com.extbridge.helper.sky0458".equals(pkg) && "com.extbridge.helper.sky0458.LauncherActivity".equals(cls);
-            synchronized (sSplitLock) {
-                if (sSplitActive) {
-                    if (isExtLauncher) {
-                        int emptySlot = getEmptySplitSlot();
-                        if (emptySlot >= 0) {
-                            syncLauncherForSplit(emptySlot, true);
-                            return true;
-                        }
-                        ensureLauncherTaskFullscreenInBg();
-                    } else if (!"com.extbridge.helper.sky0458".equals(pkg)) {
-                        int targetSlot = matchOrAutoFillSplitSlot(pkg);
-                        if (targetSlot >= 0) {
-                            return splitAssign(targetSlot, -1, pkg, cls);
-                        }
-                        exitSplitAndRestore(false);
-                    }
-                }
-            }
+            int splitRoute=SPLIT.routeLaunch(pkg,cls,isExtLauncher);
+            if(splitRoute>=0)return splitRoute==1;
             int preTid = isExtLauncher ? findExtLauncherTaskId() : findTaskIdForPkg(pkg);
             if (preTid > 0) {
                 int preWm = getTaskWindowingMode(preTid);
@@ -2929,25 +2905,6 @@ public class SkyBridgeDaemon implements Runnable {
         }
     }
 
-    private static void forceTaskWindowingMode(int taskId, int wmode) {
-        if (taskId <= 0 || sAtm == null) return;
-        if (applyWctForTask(taskId, null, wmode, null)) return;
-        try {
-            for (Method m : sAtm.getClass().getMethods()) {
-                if (m.getName().equals("setTaskWindowingMode")) {
-                    Class<?>[] pt = m.getParameterTypes();
-                    if (pt.length == 2 && pt[0] == int.class && pt[1] == int.class) {
-                        m.invoke(sAtm, taskId, wmode);
-                        return;
-                    } else if (pt.length == 3 && pt[0] == int.class && pt[1] == int.class && pt[2] == boolean.class) {
-                        m.invoke(sAtm, taskId, wmode, false);
-                        return;
-                    }
-                }
-            }
-        } catch (Throwable ignored) {}
-    }
-
     private static int extractTaskWindowingMode(Object t) {
         if (t == null) return 0;
         int wm = readIntField(t, "windowingMode", 0);
@@ -2979,25 +2936,6 @@ public class SkyBridgeDaemon implements Runnable {
         }
     }
 
-    private static void detachFreeformAndEnsureFullscreen(int taskId, boolean syncFullBounds) {
-        if (taskId <= 0 || sAtm == null) return;
-        if (syncFullBounds) {
-            Rect fullBounds = new Rect(0, 0, Math.max(600, sVirtW), Math.max(600, sVirtH));
-            // Must resize while in MULTI_WINDOW (6) so ATM.resizeTask resets SurfaceFlinger Task leash position & crop to (0,0,sVirtW,sVirtH) before entering FULLSCREEN (1)!
-            if (getTaskWindowingMode(taskId) != 6) {
-                if (!applyWctForTask(taskId, Boolean.FALSE, 6, null)) {
-                    clearTaskAlwaysOnTop(taskId);
-                    forceTaskWindowingMode(taskId, 6);
-                }
-            }
-            resizeTaskBoundsOnly(taskId, fullBounds, true);
-        }
-        if (!applyWctForTask(taskId, Boolean.FALSE, 1, new Rect())) {
-            clearTaskAlwaysOnTop(taskId);
-            forceTaskWindowingMode(taskId, 1);
-        }
-    }
-
     private static void enforceRunningExtTasksFullscreen(boolean enforceCompat) {
         if (sVdId <= 0 || sAtm == null || sMirrorMode != 0) return;
         try {
@@ -3005,17 +2943,11 @@ public class SkyBridgeDaemon implements Runnable {
             int emptySlot;
             String s0Pkg, s1Pkg;
             int s0Tid, s1Tid;
-            synchronized (sSplitLock) {
-                splitOn = sSplitActive;
-                emptySlot = getEmptySplitSlot();
-                s0Pkg = sSplitSlot0Pkg != null ? sSplitSlot0Pkg : "";
-                s1Pkg = sSplitSlot1Pkg != null ? sSplitSlot1Pkg : "";
-                s0Tid = sSplitSlot0TaskId;
-                s1Tid = sSplitSlot1TaskId;
-            }
+            com.extbridge.daemon.model.SplitDesktopState state=SPLIT.state();
+            splitOn=state.active;emptySlot=state.emptySlot;s0Pkg=state.slot0;s1Pkg=state.slot1;s0Tid=state.task0;s1Tid=state.task1;
             List<?> running = invokeTaskQuery("getTasks");
             if (running == null) return;
-            if (splitOn && (SystemClock.uptimeMillis() - sLastSplitActionMs) > 2600L) {
+            if (splitOn && (SystemClock.uptimeMillis() - SPLIT.lastAction()) > 2600L) {
                 boolean s0Vis = s0Pkg.isEmpty();
                 boolean s1Vis = s1Pkg.isEmpty();
                 for (Object t : running) {
@@ -3079,7 +3011,7 @@ public class SkyBridgeDaemon implements Runnable {
 
     private static boolean minimizeToExtHome(int taskId, String pkg) {
         if (sVdId <= 0 || sMirrorMode != 0) return false;
-        if (sSplitActive) {
+        if (SPLIT.active()) {
             exitSplitAndRestore(false);
         }
         int lTid = findExtLauncherTaskId();
@@ -3234,12 +3166,8 @@ public class SkyBridgeDaemon implements Runnable {
                     }
                     int splitAct, splitRatioPct;
                     String s0, s1;
-                    synchronized (sSplitLock) {
-                        splitAct = sSplitActive ? 1 : 0;
-                        splitRatioPct = Math.round(sSplitRatio * 100f);
-                        s0 = sSplitSlot0Pkg != null ? sSplitSlot0Pkg : "";
-                        s1 = sSplitSlot1Pkg != null ? sSplitSlot1Pkg : "";
-                    }
+                    com.extbridge.daemon.model.SplitDesktopState split=SPLIT.state();
+                    splitAct=split.active?1:0;splitRatioPct=Math.round(split.ratio*100f);s0=split.slot0;s1=split.slot1;
                     MirrorGeometry g = sMirGeom;
                     com.extbridge.daemon.model.LegacyOutputStatus st=new com.extbridge.daemon.model.LegacyOutputStatus();
                     st.extId=sExtId;
@@ -3286,9 +3214,7 @@ public class SkyBridgeDaemon implements Runnable {
                     sMirrorMode = (req < 0) ? (prev == 0 ? 1 : 0) : (req == 1 ? 1 : 0);
                     if (prev != sMirrorMode) {
                         sSideVdAttempted = false;
-                        synchronized (sSplitLock) {
-                            if (sSplitActive) exitSplitAndRestore(false);
-                        }
+                        SPLIT.exitIfActive();
                     }
                     if (sMirrorMode != 1) {
                         saveConf();
@@ -3342,7 +3268,7 @@ public class SkyBridgeDaemon implements Runnable {
         com.extbridge.daemon.app.TaskAuthorityGraph.create(()->sCtx,()->sAtm,SkyBridgeDaemon::getVerifiedHelperUid,()->sVdId);
     private static final com.extbridge.daemon.controller.LegacyTaskWireController legacyTaskWire =
             com.extbridge.daemon.app.LegacyTaskCommandGraph.create(new com.extbridge.daemon.repo.LegacyTaskCommands(){
-                public boolean useHalfPicker(){synchronized(sSplitLock){return sSplitActive&&getEmptySplitSlot()>=0;}}
+                public boolean useHalfPicker(){return SPLIT.halfPicker();}
                 public void launchLauncher(){SkyBridgeDaemon.launchLauncher();}
                 public boolean launchComponent(String pkg,String cls){return launchComponentOnVd(pkg,cls);}
                 public java.util.List<com.extbridge.daemon.model.TaskFacts.Row> tasks(){return listLegacyTasks();}
@@ -3407,10 +3333,8 @@ public class SkyBridgeDaemon implements Runnable {
                 public com.extbridge.daemon.model.LegacySplitStatus splitStatus(){
                     MirrorGeometry g=sMirGeom;
                     com.extbridge.daemon.model.LegacySplitStatus st=new com.extbridge.daemon.model.LegacySplitStatus();
-                    st.active=sSplitActive ? 1 : 0;
-                    st.ratioPct=Math.round(sSplitRatio * 100f);
-                    st.slot0=sSplitSlot0Pkg != null ? sSplitSlot0Pkg : "";
-                    st.slot1=sSplitSlot1Pkg != null ? sSplitSlot1Pkg : "";
+                    com.extbridge.daemon.model.SplitDesktopState split=SPLIT.state();
+                    st.active=split.active?1:0;st.ratioPct=Math.round(split.ratio*100f);st.slot0=split.slot0;st.slot1=split.slot1;
                     st.sideMode=sMirrorSideMode;
                     st.sideId=sSideVdId;
                     st.d0W=g.d0W;
@@ -3479,74 +3403,6 @@ public class SkyBridgeDaemon implements Runnable {
         }
     }
 
-    private static volatile Object sTaskSnapshotMgr;
-    private static volatile boolean sTaskSnapshotMgrChecked = false;
-
-    private static Object getTaskSnapshotManager() {
-        if (sTaskSnapshotMgr != null) return sTaskSnapshotMgr;
-        if (sTaskSnapshotMgrChecked || sAtm == null) return null;
-        sTaskSnapshotMgrChecked = true;
-        try {
-            Method m = sAtm.getClass().getMethod("getTaskSnapshotManager");
-            sTaskSnapshotMgr = m.invoke(sAtm);
-        } catch (Throwable ignored) {}
-        return sTaskSnapshotMgr;
-    }
-
-    private static Object invokeSnapshotOnTarget(Object target, int tid, boolean live) {
-        if (target == null || tid <= 0) return null;
-        if (live) {
-            try {
-                for (Method m : target.getClass().getMethods()) {
-                    if (!m.getName().equals("takeTaskSnapshot")) continue;
-                    Class<?>[] pt = m.getParameterTypes();
-                    if (pt.length == 4 && pt[0] == int.class && pt[1] == boolean.class
-                            && pt[2] == boolean.class && pt[3] == boolean.class) {
-                        Object s = m.invoke(target, tid, true, true, false);
-                        if (s != null) return s;
-                    } else if (pt.length == 3 && pt[0] == int.class && pt[1] == boolean.class && pt[2] == boolean.class) {
-                        Object s = m.invoke(target, tid, true, true);
-                        if (s != null) return s;
-                    } else if (pt.length == 2 && pt[0] == int.class && pt[1] == boolean.class) {
-                        Object s = m.invoke(target, tid, true);
-                        if (s != null) return s;
-                    }
-                }
-            } catch (Throwable ignored) {}
-        }
-        try {
-            for (Method m : target.getClass().getMethods()) {
-                if (!m.getName().equals("getTaskSnapshot")) continue;
-                Class<?>[] pt = m.getParameterTypes();
-                if (pt.length == 3 && pt[0] == int.class && pt[1] == long.class && pt[2] == int.class) {
-                    // Android 17 ITaskSnapshotManager.getTaskSnapshot(taskId, latestCaptureTime=0, RESOLUTION_ANY=3)
-                    Object s = m.invoke(target, tid, 0L, 3);
-                    if (s != null) return s;
-                } else if (pt.length == 2 && pt[0] == int.class && pt[1] == boolean.class) {
-                    Object s = m.invoke(target, tid, true);
-                    if (s != null) return s;
-                } else if (pt.length == 3 && pt[0] == int.class && pt[1] == boolean.class && pt[2] == boolean.class) {
-                    Object s = m.invoke(target, tid, true, live);
-                    if (s != null) return s;
-                } else if (pt.length == 3 && pt[0] == int.class && pt[1] == boolean.class && pt[2] == int.class) {
-                    Object s = m.invoke(target, tid, true, 3);
-                    if (s != null) return s;
-                }
-            }
-        } catch (Throwable ignored) {}
-        return null;
-    }
-
-    private static Object invokeTaskSnapshotRaw(int tid, boolean live) {
-        if (tid <= 0 || sAtm == null) return null;
-        Object mgr = getTaskSnapshotManager();
-        if (mgr != null) {
-            Object snap = invokeSnapshotOnTarget(mgr, tid, live);
-            if (snap != null) return snap;
-        }
-        return invokeSnapshotOnTarget(sAtm, tid, live);
-    }
-
     private static boolean isProtectedSystemTaskPkg(String pkg) { return com.extbridge.daemon.service.TaskAuthorityService.protectedTask(pkg); }
 
     private static boolean isTaskAllowedForExtControl(int taskId, String expectedPkg, boolean blockDisplay0Settings) { return TASK_AUTHORITY.allowedTask(taskId,expectedPkg,blockDisplay0Settings); }
@@ -3583,7 +3439,8 @@ public class SkyBridgeDaemon implements Runnable {
         com.extbridge.daemon.service.TaskListService tasks=com.extbridge.daemon.app.TaskListGraph.create(sAtm);
         Map<String,Integer> modes;
         synchronized(sAppModes){modes=new LinkedHashMap<>(sAppModes);}
-        java.util.List<com.extbridge.daemon.model.TaskFacts.Row> rows=tasks.list(sVdId,sSplitActive,sSplitSlot0Pkg,sSplitSlot1Pkg,modes);
+        com.extbridge.daemon.model.SplitDesktopState split=SPLIT.state();
+        java.util.List<com.extbridge.daemon.model.TaskFacts.Row> rows=tasks.list(sVdId,split.active,split.slot0,split.slot1,modes);
         return rows;
     }
 
@@ -3597,25 +3454,7 @@ public class SkyBridgeDaemon implements Runnable {
         if (safeTid <= 0 && safePkg == null) return false;
         int mode = getAppMode(safePkg);
         try {
-            synchronized (sSplitLock) {
-                if (sSplitActive && safePkg != null && !"com.extbridge.helper.sky0458".equals(safePkg)) {
-                    int slot = matchOrAutoFillSplitSlot(safePkg);
-                    if (slot >= 0) {
-                        sLastSplitActionMs = SystemClock.uptimeMillis();
-                        if (slot == 0) {
-                            if (safeTid > 0) sSplitSlot0TaskId = safeTid;
-                            sSplitSlot0Pkg = safePkg;
-                        } else {
-                            if (safeTid > 0) sSplitSlot1TaskId = safeTid;
-                            sSplitSlot1Pkg = safePkg;
-                        }
-                        relayoutSplitTasks(true);
-                        notifyHelperSync();
-                        return true;
-                    }
-                    exitSplitAndRestore(false);
-                }
-            }
+            if(SPLIT.routeSwitch(safeTid,safePkg))return true;
             applyAppModeCompat(safePkg, mode, false);
             if (safeTid > 0 && sAtm != null) {
                 try {
@@ -3669,651 +3508,7 @@ public class SkyBridgeDaemon implements Runnable {
         return new Rect(r[0],r[1],r[2],r[3]);
     }
 
-    private static int matchOrAutoFillSplitSlot(String pkg) {
-        if (!sSplitActive || pkg == null || pkg.isEmpty()) return -1;
-        if (pkg.equals(sSplitSlot0Pkg)) return 0;
-        if (pkg.equals(sSplitSlot1Pkg)) return 1;
-        if (sSplitSlot0Pkg == null || sSplitSlot0Pkg.isEmpty()) return 0;
-        if (sSplitSlot1Pkg == null || sSplitSlot1Pkg.isEmpty()) return 1;
-        return -1;
-    }
-
-    private static void clearSplitState() {
-        sSplitActive = false;
-        sSplitSlot0Pkg = "";
-        sSplitSlot1Pkg = "";
-        sSplitSlot0TaskId = -1;
-        sSplitSlot1TaskId = -1;
-    }
-
     private static int findTaskIdForPkg(String pkg) { return TASK_AUTHORITY.findTaskId(pkg); }
-
-    private static int getTaskWindowingMode(int taskId) {
-        if (taskId <= 0 || sAtm == null) return 0;
-        List<?> running = invokeTaskQuery("getTasks");
-        if (running != null) {
-            for (Object t : running) {
-                if (t == null) continue;
-                int tid = readIntField(t, "taskId", readIntField(t, "id", -1));
-                if (tid == taskId) {
-                    int wm = readIntField(t, "windowingMode", 0);
-                    if (wm != 0) return wm;
-                    try {
-                        Object cfg = t.getClass().getField("configuration").get(t);
-                        if (cfg != null) {
-                            Object wc = cfg.getClass().getField("windowConfiguration").get(cfg);
-                            if (wc != null) {
-                                return (Integer) wc.getClass().getMethod("getWindowingMode").invoke(wc);
-                            }
-                        }
-                    } catch (Throwable ignored) {}
-                    return wm;
-                }
-            }
-        }
-        return 0;
-    }
-
-    private static Object findRootTaskInfo(int taskId) {
-        if (taskId <= 0 || sAtm == null) return null;
-        try {
-            if (sVdId > 0) {
-                try {
-                    List<?> infos = (List<?>) sAtm.getClass()
-                            .getMethod("getAllRootTaskInfosOnDisplay", int.class)
-                            .invoke(sAtm, sVdId);
-                    if (infos != null) {
-                        for (Object info : infos) {
-                            if (info != null && info.getClass().getField("taskId").getInt(info) == taskId) {
-                                return info;
-                            }
-                        }
-                    }
-                } catch (Throwable ignored) {}
-            }
-            List<?> all = (List<?>) sAtm.getClass().getMethod("getAllRootTaskInfos").invoke(sAtm);
-            if (all != null) {
-                for (Object info : all) {
-                    if (info != null && info.getClass().getField("taskId").getInt(info) == taskId) {
-                        return info;
-                    }
-                }
-            }
-        } catch (Throwable ignored) {}
-        return null;
-    }
-
-    private static Object findRootTaskToken(int taskId) {
-        Object info = findRootTaskInfo(taskId);
-        if (info == null) return null;
-        try {
-            return info.getClass().getField("token").get(info);
-        } catch (Throwable ignored) {}
-        return null;
-    }
-
-    private static Rect getTaskBounds(int taskId) {
-        Object info = findRootTaskInfo(taskId);
-        if (info == null) return null;
-        try {
-            Object cfg = info.getClass().getField("configuration").get(info);
-            if (cfg != null) {
-                Object wc = cfg.getClass().getField("windowConfiguration").get(cfg);
-                if (wc != null) {
-                    Object b = wc.getClass().getMethod("getBounds").invoke(wc);
-                    if (b instanceof Rect) return new Rect((Rect) b);
-                }
-            }
-        } catch (Throwable ignored) {}
-        return null;
-    }
-
-    /** Atomically updates alwaysOnTop / windowingMode / bounds via WindowContainerTransaction. */
-    private static boolean applyWctForTask(int taskId, Boolean alwaysOnTop, int windowingMode, Rect bounds) {
-        if (taskId <= 0 || sAtm == null) return false;
-        try {
-            Object tok = findRootTaskToken(taskId);
-            if (tok == null) return false;
-            Object wo = sAtm.getClass().getMethod("getWindowOrganizerController").invoke(sAtm);
-            if (wo == null) return false;
-            Class<?> wctCls = Class.forName("android.window.WindowContainerTransaction");
-            Class<?> tokCls = Class.forName("android.window.WindowContainerToken");
-            Object wct = wctCls.getConstructor().newInstance();
-            if (alwaysOnTop != null) {
-                wctCls.getMethod("setAlwaysOnTop", tokCls, boolean.class).invoke(wct, tok, alwaysOnTop);
-            }
-            if (windowingMode >= 0) {
-                wctCls.getMethod("setWindowingMode", tokCls, int.class).invoke(wct, tok, windowingMode);
-            }
-            if (bounds != null) {
-                wctCls.getMethod("setBounds", tokCls, Rect.class).invoke(wct, tok, bounds);
-            }
-            wo.getClass().getMethod("applyTransaction", wctCls).invoke(wo, wct);
-            return true;
-        } catch (Throwable ignored) {}
-        return false;
-    }
-
-    private static void clearTaskAlwaysOnTop(int taskId) {
-        if (taskId <= 0 || sAtm == null) return;
-        if (applyWctForTask(taskId, Boolean.FALSE, -1, null)) return;
-        try {
-            for (Method m : sAtm.getClass().getMethods()) {
-                if (m.getName().equals("setTaskAlwaysOnTop") && m.getParameterCount() == 2) {
-                    m.invoke(sAtm, taskId, false);
-                    return;
-                }
-            }
-        } catch (Throwable ignored) {}
-    }
-
-    private static void invokeResizeTask(int taskId, Rect bounds) {
-        if (taskId <= 0 || bounds == null || sAtm == null) return;
-        boolean resized = false;
-        try {
-            for (Method m : sAtm.getClass().getMethods()) {
-                if (m.getName().equals("resizeTask")) {
-                    Class<?>[] pt = m.getParameterTypes();
-                    if (pt.length == 3 && pt[0] == int.class && pt[1] == Rect.class && pt[2] == int.class) {
-                        m.invoke(sAtm, taskId, bounds, 0);
-                        resized = true;
-                        break;
-                    } else if (pt.length == 2 && pt[0] == int.class && pt[1] == Rect.class) {
-                        m.invoke(sAtm, taskId, bounds);
-                        resized = true;
-                        break;
-                    }
-                }
-            }
-        } catch (Throwable ignored) {}
-        if (!resized) {
-            runCmdOut("cmd", "activity", "task", "resize", String.valueOf(taskId),
-                    String.valueOf(bounds.left), String.valueOf(bounds.top),
-                    String.valueOf(bounds.right), String.valueOf(bounds.bottom));
-        }
-    }
-
-    private static void resizeTaskBoundsOnly(int taskId, Rect bounds) {
-        resizeTaskBoundsOnly(taskId, bounds, false);
-    }
-
-    /**
-     * Resizes task bounds via ATM resizeTask so both WM mBounds and SurfaceFlinger layer position update.
-     * Note: WCT.setBounds updates WM mBounds without moving SurfaceFlinger transform, and resizeTask is a no-op
-     * if WM mBounds already matches target, so forceSyncIfEqual nudges 2px first when needed.
-     */
-    private static void resizeTaskBoundsOnly(int taskId, Rect bounds, boolean forceSyncIfEqual) {
-        if (taskId <= 0 || bounds == null || sAtm == null) return;
-        if (forceSyncIfEqual) {
-            Rect cur = getTaskBounds(taskId);
-            if (cur != null && cur.equals(bounds)) {
-                Rect nudge = new Rect(bounds);
-                if (nudge.left >= 2) nudge.left -= 2;
-                else if (nudge.right - nudge.left > 64) nudge.right -= 2;
-                else nudge.bottom = Math.max(nudge.top + 64, nudge.bottom - 2);
-                invokeResizeTask(taskId, nudge);
-            }
-        }
-        invokeResizeTask(taskId, bounds);
-    }
-
-    /** Moves task to virtual display and places it in native MULTI_WINDOW (6), bypassing MIUI Freeform scaling. */
-    private static void ensureTaskResizeableAndMultiWindow(int taskId, Rect bounds) {
-        ensureTaskResizeableAndMultiWindow(taskId, bounds, false);
-    }
-
-    private static void ensureTaskResizeableAndMultiWindow(int taskId, Rect bounds, boolean forceSyncIfEqual) {
-        if (taskId <= 0 || sAtm == null) return;
-        try {
-            for (Method m : sAtm.getClass().getMethods()) {
-                if (m.getName().equals("moveRootTaskToDisplay") && m.getParameterCount() == 2) {
-                    m.invoke(sAtm, taskId, sVdId);
-                    break;
-                }
-            }
-        } catch (Throwable ignored) {}
-        boolean resModeOk = false;
-        try {
-            for (Method m : sAtm.getClass().getMethods()) {
-                if (m.getName().equals("setTaskResizeable") && m.getParameterCount() == 2) {
-                    m.invoke(sAtm, taskId, 2);
-                    resModeOk = true;
-                    break;
-                }
-            }
-        } catch (Throwable ignored) {}
-        if (!resModeOk) {
-            runCmdOut("cmd", "activity", "task", "resizeable", String.valueOf(taskId), "2");
-        }
-        // Detach MiuiFreeformModeController if task was previously FREEFORM (5)
-        if (getTaskWindowingMode(taskId) == 5) {
-            if (!applyWctForTask(taskId, Boolean.FALSE, 1, null)) {
-                clearTaskAlwaysOnTop(taskId);
-                forceTaskWindowingMode(taskId, 1);
-            }
-        }
-        // Clear alwaysOnTop and enforce MULTI_WINDOW (6) via WCT, but resize via ATM resizeTask for SF transform sync
-        if (!applyWctForTask(taskId, Boolean.FALSE, 6, null)) {
-            clearTaskAlwaysOnTop(taskId);
-            forceTaskWindowingMode(taskId, 6);
-        }
-        resizeTaskBoundsOnly(taskId, bounds, forceSyncIfEqual);
-    }
-
-    private static boolean bringSplitTaskFront(int taskId, Rect bounds) {
-        if (taskId <= 0 || sAtm == null || sVdId <= 0) return false;
-        try {
-            ActivityOptions opts = ActivityOptions.makeBasic();
-            opts.setLaunchDisplayId(sVdId);
-            opts.setLaunchBounds(bounds);
-            try {
-                ActivityOptions.class.getMethod("setLaunchWindowingMode", int.class).invoke(opts, 6);
-            } catch (Throwable ignored) {}
-            Bundle b = opts.toBundle();
-            for (Method m : sAtm.getClass().getMethods()) {
-                if (m.getName().equals("startActivityFromRecents") && m.getParameterCount() == 2) {
-                    Object rc = m.invoke(sAtm, taskId, b);
-                    return !(rc instanceof Integer) || (Integer) rc >= 0;
-                }
-            }
-        } catch (Throwable ignored) {}
-        return false;
-    }
-
-    private static void applySplitSlot(int slot, int knownTid, String pkg, String cls, boolean launchIfMissing) {
-        if (sVdId <= 0 || pkg == null || pkg.isEmpty()) return;
-        applyAppModeCompat(pkg, 1, false);
-        Rect bounds = calcSplitRect(slot, sSplitRatio);
-        int tid = knownTid > 0 ? knownTid : findTaskIdForPkg(pkg);
-        if (tid > 0) {
-            if (slot == 0) sSplitSlot0TaskId = tid;
-            else sSplitSlot1TaskId = tid;
-            ensureTaskResizeableAndMultiWindow(tid, bounds, launchIfMissing);
-            if (launchIfMissing) {
-                if (bringSplitTaskFront(tid, bounds)) {
-                    ensureTaskResizeableAndMultiWindow(tid, bounds, true);
-                    if (sHandler != null) {
-                        postForLease(() -> verifySplitSlotAsync(slot, pkg), 180L);
-                    }
-                    return;
-                }
-            } else {
-                return;
-            }
-        }
-        if (!launchIfMissing || sMStartActivity == null || sCtx == null) return;
-        try {
-            Intent intent = null;
-            if (cls != null && !cls.isEmpty()) {
-                intent = new Intent();
-                intent.setComponent(new ComponentName(pkg, cls));
-            } else {
-                intent = sCtx.getPackageManager().getLaunchIntentForPackage(pkg);
-            }
-            if (intent == null) return;
-            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED);
-            ActivityOptions opts = ActivityOptions.makeBasic();
-            opts.setLaunchDisplayId(sVdId);
-            opts.setLaunchBounds(bounds);
-            try {
-                ActivityOptions.class.getMethod("setLaunchWindowingMode", int.class).invoke(opts, 6);
-            } catch (Throwable ignored) {}
-            sMStartActivity.invoke(sAtm, null, "com.android.shell", null, intent, null, null, null, 0, 0, null, opts.toBundle());
-            if (sHandler != null) {
-                postForLease(() -> verifySplitSlotAsync(slot, pkg), 220L);
-                postForLease(() -> verifySplitSlotAsync(slot, pkg), 600L);
-                postForLease(() -> verifySplitSlotAsync(slot, pkg), 1200L);
-                postForLease(() -> verifySplitSlotAsync(slot, pkg), 1850L);
-            }
-        } catch (Throwable ignored) {}
-    }
-
-    private static void verifySplitSlotAsync(int slot, String pkg) {
-        synchronized (sSplitLock) {
-            if (!sSplitActive || sVdId <= 0 || pkg == null || pkg.isEmpty()) return;
-            String curPkg = (slot == 0) ? sSplitSlot0Pkg : sSplitSlot1Pkg;
-            if (!pkg.equals(curPkg)) return;
-            int prevTid = (slot == 0) ? sSplitSlot0TaskId : sSplitSlot1TaskId;
-            int tid = findTaskIdForPkg(pkg);
-            if (tid > 0) {
-                if (slot == 0) sSplitSlot0TaskId = tid;
-                else sSplitSlot1TaskId = tid;
-                Rect bounds = calcSplitRect(slot, sSplitRatio);
-                ensureTaskResizeableAndMultiWindow(tid, bounds, prevTid <= 0);
-            }
-        }
-    }
-
-    private static int getEmptySplitSlot() {
-        if (!sSplitActive) return -1;
-        boolean f0 = sSplitSlot0Pkg != null && !sSplitSlot0Pkg.isEmpty();
-        boolean f1 = sSplitSlot1Pkg != null && !sSplitSlot1Pkg.isEmpty();
-        if (f0 && !f1) return 1;
-        if (!f0 && f1) return 0;
-        return -1;
-    }
-
-    private static int findExtLauncherTaskId() {
-        if (sVdId <= 0 || sAtm == null) return -1;
-        try {
-            List<?> running = invokeTaskQuery("getTasks");
-            if (running != null) {
-                for (Object t : running) {
-                    if (t == null) continue;
-                    int did = readIntField(t, "displayId", -1);
-                    if (did != sVdId) continue;
-                    String pkg = extractTaskPkg(t);
-                    if (!"com.extbridge.helper.sky0458".equals(pkg)) continue;
-                    Object top = null;
-                    try { top = t.getClass().getField("topActivity").get(t); } catch (Throwable ignored) {}
-                    if (top == null) {
-                        try { top = t.getClass().getField("baseActivity").get(t); } catch (Throwable ignored) {}
-                    }
-                    if (top instanceof ComponentName && ((ComponentName) top).getClassName().contains("LauncherActivity")) {
-                        int tid = readIntField(t, "taskId", readIntField(t, "id", -1));
-                        if (tid > 0) return tid;
-                    }
-                }
-            }
-            List<?> infos = (List<?>) sAtm.getClass()
-                    .getMethod("getAllRootTaskInfosOnDisplay", int.class)
-                    .invoke(sAtm, sVdId);
-            if (infos != null) {
-                for (Object info : infos) {
-                    if (info == null) continue;
-                    Object top = null;
-                    try { top = info.getClass().getField("topActivity").get(info); } catch (Throwable ignored) {}
-                    if (top instanceof ComponentName) {
-                        ComponentName cn = (ComponentName) top;
-                        if ("com.extbridge.helper.sky0458".equals(cn.getPackageName())
-                                && cn.getClassName().contains("LauncherActivity")) {
-                            return info.getClass().getField("taskId").getInt(info);
-                        }
-                    }
-                }
-            }
-        } catch (Throwable ignored) {}
-        return -1;
-    }
-
-    private static void ensureLauncherTaskFullscreenInBg() {
-        int lTid = findExtLauncherTaskId();
-        if (lTid <= 0) return;
-        int wm = getTaskWindowingMode(lTid);
-        Rect b = getTaskBounds(lTid);
-        if (wm == 1 && (b == null || b.isEmpty()
-                || (b.left == 0 && b.top == 0 && b.width() == sVirtW && b.height() == sVirtH))) {
-            return;
-        }
-        detachFreeformAndEnsureFullscreen(lTid, true);
-    }
-
-    private static void syncLauncherForSplit(int emptySlot, boolean bringFront) {
-        if (!sSplitActive || emptySlot < 0 || sVdId <= 0 || sAtm == null) return;
-        Rect bounds = calcSplitRect(emptySlot, sSplitRatio);
-        int lTid = findExtLauncherTaskId();
-        if (lTid > 0) {
-            ensureTaskResizeableAndMultiWindow(lTid, bounds, bringFront);
-            if (bringFront) {
-                bringSplitTaskFront(lTid, bounds);
-                ensureTaskResizeableAndMultiWindow(lTid, bounds, true);
-                if (sHandler != null) {
-                    postForLease(() -> verifySplitLauncherAsync(emptySlot), 180L);
-                }
-            }
-            return;
-        }
-        if (!bringFront || sMStartActivity == null) return;
-        try {
-            Intent intent = new Intent();
-            intent.setComponent(new ComponentName("com.extbridge.helper.sky0458", "com.extbridge.helper.sky0458.LauncherActivity"));
-            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED);
-            intent.putExtra("extId", sVdId);
-            ActivityOptions opts = ActivityOptions.makeBasic();
-            opts.setLaunchDisplayId(sVdId);
-            opts.setLaunchBounds(bounds);
-            try {
-                ActivityOptions.class.getMethod("setLaunchWindowingMode", int.class).invoke(opts, 6);
-            } catch (Throwable ignored) {}
-            sMStartActivity.invoke(sAtm, null, "com.android.shell", null, intent, null, null, null, 0, 0, null, opts.toBundle());
-            if (sHandler != null) {
-                postForLease(() -> verifySplitLauncherAsync(emptySlot), 220L);
-                postForLease(() -> verifySplitLauncherAsync(emptySlot), 600L);
-            }
-        } catch (Throwable ignored) {}
-    }
-
-    private static void verifySplitLauncherAsync(int expectedSlot) {
-        synchronized (sSplitLock) {
-            if (!sSplitActive || sVdId <= 0 || getEmptySplitSlot() != expectedSlot) return;
-            int lTid = findExtLauncherTaskId();
-            if (lTid > 0) {
-                ensureTaskResizeableAndMultiWindow(lTid, calcSplitRect(expectedSlot, sSplitRatio), true);
-            }
-        }
-    }
-
-    private static void relayoutSplitTasks(boolean bringFront) {
-        synchronized (sSplitLock) {
-            if (!sSplitActive || sVdId <= 0) return;
-            sLastSplitActionMs = SystemClock.uptimeMillis();
-            int emptySlot = getEmptySplitSlot();
-            if (emptySlot >= 0) {
-                syncLauncherForSplit(emptySlot, bringFront);
-            } else {
-                ensureLauncherTaskFullscreenInBg();
-            }
-            if (sSplitSlot0Pkg != null && !sSplitSlot0Pkg.isEmpty()) {
-                applySplitSlot(0, sSplitSlot0TaskId, sSplitSlot0Pkg, null, bringFront);
-            }
-            if (sSplitSlot1Pkg != null && !sSplitSlot1Pkg.isEmpty()) {
-                applySplitSlot(1, sSplitSlot1TaskId, sSplitSlot1Pkg, null, bringFront);
-            }
-        }
-    }
-
-    private static boolean splitAssign(int slot, int tid, String pkg, String cls) {
-        return handleSplitAction(slot == 0 ? 1 : 2, tid, pkg, cls);
-    }
-
-    private static boolean handleSplitAction(int action, int arg, String pkg, String cls) {
-        synchronized (sSplitLock) {
-            if (sVdId <= 0 || sAtm == null) return false;
-            sLastSplitActionMs = SystemClock.uptimeMillis();
-            if (action == 1 || action == 2) {
-                int slot = (action == 1) ? 0 : 1;
-                if (!shouldCompatOverridePkg(pkg)) return false;
-                String safeCls = null;
-                if (cls != null && !cls.isEmpty()) {
-                    if (!isAllowedLaunchTarget(pkg, cls)) return false;
-                    safeCls = cls;
-                } else if (sCtx == null || sCtx.getPackageManager().getLaunchIntentForPackage(pkg) == null) {
-                    return false;
-                }
-                int safeArg = (arg > 0 && isTaskAllowedForExtControl(arg, pkg, false)) ? arg : -1;
-                sSplitActive = true;
-                if (slot == 0) {
-                    sSplitSlot0Pkg = pkg;
-                    sSplitSlot0TaskId = safeArg;
-                    if (pkg.equals(sSplitSlot1Pkg)) {
-                        sSplitSlot1Pkg = "";
-                        sSplitSlot1TaskId = -1;
-                    }
-                } else {
-                    sSplitSlot1Pkg = pkg;
-                    sSplitSlot1TaskId = safeArg;
-                    if (pkg.equals(sSplitSlot0Pkg)) {
-                        sSplitSlot0Pkg = "";
-                        sSplitSlot0TaskId = -1;
-                    }
-                }
-                int emptySlot = getEmptySplitSlot();
-                if (emptySlot >= 0) {
-                    syncLauncherForSplit(emptySlot, true);
-                } else {
-                    ensureLauncherTaskFullscreenInBg();
-                }
-                if (slot == 0) {
-                    applySplitSlot(0, sSplitSlot0TaskId, sSplitSlot0Pkg, safeCls, true);
-                    if (sSplitSlot1Pkg != null && !sSplitSlot1Pkg.isEmpty()) {
-                        applySplitSlot(1, sSplitSlot1TaskId, sSplitSlot1Pkg, null, true);
-                    }
-                } else {
-                    applySplitSlot(1, sSplitSlot1TaskId, sSplitSlot1Pkg, safeCls, true);
-                    if (sSplitSlot0Pkg != null && !sSplitSlot0Pkg.isEmpty()) {
-                        applySplitSlot(0, sSplitSlot0TaskId, sSplitSlot0Pkg, null, true);
-                    }
-                }
-                notifyHelperSync();
-                return true;
-            } else if (action == 3) {
-                if (sSplitActive && arg == 0) {
-                    return handleSplitAction(6, 0, null, null);
-                }
-                ArrayList<String> cands = new ArrayList<>();
-                ArrayList<Integer> candTids = new ArrayList<>();
-                List<?> running = invokeTaskQuery("getTasks");
-                if (running != null) {
-                    for (int pass = 0; pass < 2 && cands.size() < 2; pass++) {
-                        boolean onlyExt = (pass == 0);
-                        for (Object t : running) {
-                            if (t == null) continue;
-                            int did = readIntField(t, "displayId", -1);
-                            if (onlyExt && did != sVdId) continue;
-                            String p = extractTaskPkg(t);
-                            if (isProtectedSystemTaskPkg(p) || !shouldCompatOverridePkg(p)) continue;
-                            int tid = readIntField(t, "taskId", readIntField(t, "id", -1));
-                            if (tid > 0 && !cands.contains(p)) {
-                                cands.add(p);
-                                candTids.add(tid);
-                                if (cands.size() >= 2) break;
-                            }
-                        }
-                    }
-                }
-                if (cands.size() < 2) {
-                    List<?> recent = invokeTaskQuery("getRecentTasks");
-                    if (recent != null) {
-                        for (Object t : recent) {
-                            if (t == null) continue;
-                            String p = extractTaskPkg(t);
-                            if (isProtectedSystemTaskPkg(p) || !shouldCompatOverridePkg(p)) continue;
-                            int tid = readIntField(t, "taskId", readIntField(t, "persistentId", readIntField(t, "id", -1)));
-                            if (tid > 0 && !cands.contains(p)) {
-                                cands.add(p);
-                                candTids.add(tid);
-                                if (cands.size() >= 2) break;
-                            }
-                        }
-                    }
-                }
-                if (cands.isEmpty()) return false;
-                sSplitActive = true;
-                sSplitSlot0Pkg = cands.get(0);
-                sSplitSlot0TaskId = candTids.get(0);
-                if (cands.size() >= 2) {
-                    sSplitSlot1Pkg = cands.get(1);
-                    sSplitSlot1TaskId = candTids.get(1);
-                } else {
-                    sSplitSlot1Pkg = "";
-                    sSplitSlot1TaskId = -1;
-                }
-                relayoutSplitTasks(true);
-                notifyHelperSync();
-                return true;
-            } else if (action == 4) {
-                sSplitRatio = clampSplitRatio(arg / 100f);
-                if (sSplitActive) {
-                    relayoutSplitTasks(false);
-                }
-                notifyHelperSync();
-                return true;
-            } else if (action == 5) {
-                String tmpPkg = sSplitSlot0Pkg;
-                int tmpTid = sSplitSlot0TaskId;
-                sSplitSlot0Pkg = sSplitSlot1Pkg;
-                sSplitSlot0TaskId = sSplitSlot1TaskId;
-                sSplitSlot1Pkg = tmpPkg;
-                sSplitSlot1TaskId = tmpTid;
-                if (sSplitActive) {
-                    relayoutSplitTasks(true);
-                }
-                notifyHelperSync();
-                return true;
-            } else if (action == 6) {
-                exitSplitAndRestore(true);
-                return true;
-            }
-            return false;
-        }
-    }
-
-    private static void restoreLeavingSplitTask(String leavingPkg, int leavingTid) {
-        if ((leavingPkg == null || leavingPkg.isEmpty()) && leavingTid <= 0) return;
-        int tid = leavingTid > 0 ? leavingTid : findTaskIdForPkg(leavingPkg);
-        if (tid > 0 && getAppMode(leavingPkg) != 3) {
-            detachFreeformAndEnsureFullscreen(tid, true);
-        }
-        if (leavingPkg != null && !leavingPkg.isEmpty()) {
-            int cfgMode = getAppMode(leavingPkg);
-            if (cfgMode != 1) {
-                applyAppModeCompat(leavingPkg, cfgMode, false);
-            }
-        }
-    }
-
-    private static void detachPkgFromSplit(String pkg, int taskId) {
-        synchronized (sSplitLock) {
-            if (!sSplitActive) return;
-            boolean changed = false;
-            String old0Pkg = null, old1Pkg = null;
-            int old0Tid = -1, old1Tid = -1;
-            if ((taskId > 0 && taskId == sSplitSlot0TaskId) || (pkg != null && !pkg.isEmpty() && pkg.equals(sSplitSlot0Pkg))) {
-                old0Pkg = sSplitSlot0Pkg;
-                old0Tid = sSplitSlot0TaskId;
-                sSplitSlot0Pkg = "";
-                sSplitSlot0TaskId = -1;
-                changed = true;
-            }
-            if ((taskId > 0 && taskId == sSplitSlot1TaskId) || (pkg != null && !pkg.isEmpty() && pkg.equals(sSplitSlot1Pkg))) {
-                old1Pkg = sSplitSlot1Pkg;
-                old1Tid = sSplitSlot1TaskId;
-                sSplitSlot1Pkg = "";
-                sSplitSlot1TaskId = -1;
-                changed = true;
-            }
-            if (!changed) return;
-            restoreLeavingSplitTask(old0Pkg, old0Tid);
-            restoreLeavingSplitTask(old1Pkg, old1Tid);
-            boolean has0 = sSplitSlot0Pkg != null && !sSplitSlot0Pkg.isEmpty();
-            boolean has1 = sSplitSlot1Pkg != null && !sSplitSlot1Pkg.isEmpty();
-            if (!has0 && !has1) {
-                clearSplitState();
-                ensureLauncherTaskFullscreenInBg();
-            } else {
-                relayoutSplitTasks(true);
-            }
-            notifyHelperSync();
-        }
-    }
-
-    /** Restores split tasks back to fullscreen (unless configured freeform) and notifies helper. */
-    private static void exitSplitAndRestore(boolean focusSlot0) {
-        synchronized (sSplitLock) {
-            int t0 = sSplitSlot0TaskId > 0 ? sSplitSlot0TaskId : findTaskIdForPkg(sSplitSlot0Pkg);
-            int t1 = sSplitSlot1TaskId > 0 ? sSplitSlot1TaskId : findTaskIdForPkg(sSplitSlot1Pkg);
-            String p0 = sSplitSlot0Pkg;
-            String p1 = sSplitSlot1Pkg;
-            clearSplitState();
-            ensureLauncherTaskFullscreenInBg();
-            restoreLeavingSplitTask(p1, t1);
-            restoreLeavingSplitTask(p0, t0);
-            if (t0 > 0 && getAppMode(p0) != 3 && focusSlot0) {
-                switchToTaskOnVd(t0, p0);
-            }
-            notifyHelperSync();
-        }
-    }
 
     /** Switches a task from floating Freeform small window (5) back to Fullscreen (1); enabling Freeform is forbidden in DeX mode. */
     private static int setTaskLiveWindowMode(int taskId, String pkg, int enableFreeform) {
@@ -4328,7 +3523,7 @@ public class SkyBridgeDaemon implements Runnable {
             return -2;
         }
 
-        if (sSplitActive && safePkg != null) {
+        if (SPLIT.active() && safePkg != null) {
             detachPkgFromSplit(safePkg, tid);
         }
 
@@ -4385,7 +3580,7 @@ public class SkyBridgeDaemon implements Runnable {
             return false;
         }
         boolean ok = removeTaskRaw(taskId);
-        if (ok && sSplitActive) {
+        if (ok && SPLIT.active()) {
             detachPkgFromSplit(null, taskId);
         } else if (ok) {
             notifyHelperSync();
@@ -4476,19 +3671,6 @@ public class SkyBridgeDaemon implements Runnable {
         }
     }
 
-    private static boolean removeTaskRaw(int taskId) {
-        if (taskId <= 0 || sAtm == null) return false;
-        try {
-            for (Method m : sAtm.getClass().getMethods()) {
-                if (m.getName().equals("removeTask") && m.getParameterCount() == 1) {
-                    Object r = m.invoke(sAtm, taskId);
-                    return !(r instanceof Boolean) || (Boolean) r;
-                }
-            }
-        } catch (Throwable ignored) {}
-        return false;
-    }
-
     private static boolean hasStaleMiuiHomeCreatedConfig() {
         try {
             String dump = runCmdOut("dumpsys", "activity", "com.miui.home");
@@ -4556,4 +3738,54 @@ public class SkyBridgeDaemon implements Runnable {
     private static boolean execSysAction(int act,int arg,String str){return SYSTEM_RUNTIME.action(act,arg,str);}
     private static boolean grantAppWidgetBind(){return SYSTEM_RUNTIME.grantWidget();}
     private static com.extbridge.daemon.model.LegacyTelemetryStatus readLegacyTelemetryStatus(){return MIRROR_TELEMETRY.status();}
+
+    private static final com.extbridge.daemon.service.TaskWindowService TASK_WINDOW=
+        com.extbridge.daemon.app.TaskWindowGraph.create(()->sAtm,()->sVdId,SkyBridgeDaemon::runCmdOut);
+    private static final com.extbridge.daemon.repo.manager.AndroidTaskSnapshotRepository TASK_SNAPSHOT=
+        new com.extbridge.daemon.repo.manager.AndroidTaskSnapshotRepository(()->sAtm);
+    private static com.extbridge.daemon.model.TaskRect toTaskRect(Rect r){
+        return r==null?null:new com.extbridge.daemon.model.TaskRect(r.left,r.top,r.right,r.bottom);
+    }
+    private static int getTaskWindowingMode(int id){return TASK_WINDOW.mode(id);}
+    private static Rect getTaskBounds(int id){
+        com.extbridge.daemon.model.TaskRect r=TASK_WINDOW.bounds(id);
+        return r==null?null:new Rect(r.left,r.top,r.right,r.bottom);
+    }
+    private static void forceTaskWindowingMode(int id,int mode){TASK_WINDOW.forceMode(id,mode);}
+    private static void detachFreeformAndEnsureFullscreen(int id,boolean sync){TASK_WINDOW.detachFullscreen(id,sync,sVirtW,sVirtH);}
+    private static void ensureTaskResizeableAndMultiWindow(int id,Rect r){ensureTaskResizeableAndMultiWindow(id,r,false);}
+    private static void ensureTaskResizeableAndMultiWindow(int id,Rect r,boolean force){TASK_WINDOW.multiWindow(id,toTaskRect(r),force);}
+    private static boolean bringSplitTaskFront(int id,Rect r){return TASK_WINDOW.bringSplitFront(id,toTaskRect(r));}
+    private static boolean removeTaskRaw(int id){return TASK_WINDOW.remove(id);}
+    private static Object invokeTaskSnapshotRaw(int id,boolean live){return TASK_SNAPSHOT.snapshot(id,live);}
+
+    private static final com.extbridge.daemon.service.SplitDesktopService SPLIT=
+        com.extbridge.daemon.app.SplitDesktopGraph.create(()->sCtx,()->sAtm,()->sMStartActivity,()->sVdId,
+        new com.extbridge.daemon.repo.SplitRuntimeRepository(){
+            public long uptime(){return SystemClock.uptimeMillis();}
+            public boolean protectedPackage(String pkg){return isProtectedSystemTaskPkg(pkg);}
+            public boolean allowedCompat(String pkg){return shouldCompatOverridePkg(pkg);}
+            public boolean allowedLaunch(String pkg,String cls){return isAllowedLaunchTarget(pkg,cls);}
+            public boolean allowedTask(int id,String pkg,boolean b){return isTaskAllowedForExtControl(id,pkg,b);}
+            public int findTask(String pkg){return findTaskIdForPkg(pkg);}
+            public int mode(String pkg){return getAppMode(pkg);}
+            public int taskWindowMode(int id){return TASK_WINDOW.mode(id);}
+            public com.extbridge.daemon.model.TaskRect taskBounds(int id){return TASK_WINDOW.bounds(id);}
+            public com.extbridge.daemon.model.TaskRect splitBounds(int slot,float ratio){return toTaskRect(calcSplitRect(slot,ratio));}
+            public float clampRatio(float ratio){return clampSplitRatio(ratio);}
+            public int width(){return sVirtW;}public int height(){return sVirtH;}
+            public void compat(String pkg,int mode,boolean force){applyAppModeCompat(pkg,mode,force);}
+            public void fullscreen(int id,boolean sync){detachFreeformAndEnsureFullscreen(id,sync);}
+            public void multiWindow(int id,com.extbridge.daemon.model.TaskRect b,boolean force){TASK_WINDOW.multiWindow(id,b,force);}
+            public boolean bringFront(int id,com.extbridge.daemon.model.TaskRect b){return TASK_WINDOW.bringSplitFront(id,b);}
+            public void post(Runnable r,long delay){if(sHandler!=null)postForLease(r,delay);}
+            public void notifyHelper(){notifyHelperSync();}
+            public boolean switchTask(int id,String pkg){return switchToTaskOnVd(id,pkg);}
+        });
+    private static int findExtLauncherTaskId(){return SPLIT.launcherTask();}
+    private static boolean handleSplitAction(int a,int arg,String pkg,String cls){return SPLIT.action(a,arg,pkg,cls);}
+    private static void ensureLauncherTaskFullscreenInBg(){SPLIT.fullscreenLauncher();}
+    private static void relayoutSplitTasks(boolean front){SPLIT.relayout(front);}
+    private static void detachPkgFromSplit(String pkg,int id){SPLIT.detach(pkg,id);}
+    private static void exitSplitAndRestore(boolean focus){SPLIT.exit(focus);}
 }

@@ -115,3 +115,6 @@ python3 scripts/check-desktop-transition-owner.py
 javac --release 11 -encoding UTF-8 -cp "$out" -d "$out" tests/SystemRuntimePolicyTest.java
 java -cp "$out" SystemRuntimePolicyTest
 python3 scripts/check-system-runtime.py
+javac --release 11 -encoding UTF-8 -cp "$out" -d "$out" tests/TaskWindowSplitTest.java
+java -cp "$out" TaskWindowSplitTest
+python3 scripts/check-task-window-split.py
