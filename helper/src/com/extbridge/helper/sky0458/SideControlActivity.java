@@ -1,5 +1,9 @@
 package com.extbridge.helper.sky0458;
 
+import com.extbridge.helper.sky0458.controller.components.DisplayUiText;
+
+import com.extbridge.helper.sky0458.controller.BridgeClient;
+
 import com.extbridge.helper.sky0458.controller.components.HyperUi;
 
 import android.app.Activity;
@@ -43,7 +47,7 @@ public class SideControlActivity extends Activity implements TextureView.Surface
     private LinearLayout mHeaderView;
     private HorizontalScrollView mBarScroll;
     private TextView mTitleView;
-    private BridgeClient.MirrorTheme mTheme = BridgeClient.resolveMirrorTheme("night", 0xFF0F172A);
+    private DisplayUiText.MirrorTheme mTheme = DisplayUiText.resolveMirrorTheme("night", 0xFF0F172A);
     private FrameLayout mMirrorCardFrame;
     private TouchRippleOverlay mRippleOverlay;
     private TextView mTvInfo;
@@ -314,7 +318,7 @@ public class SideControlActivity extends Activity implements TextureView.Surface
     }
 
     private void syncStageLayoutAndMeta() {
-        BridgeClient.MirrorTheme latestTheme = BridgeService.getActiveMirrorTheme(this);
+        DisplayUiText.MirrorTheme latestTheme = BridgeService.getActiveMirrorTheme(this);
         if (latestTheme.bgColor != mTheme.bgColor || latestTheme.titleColor != mTheme.titleColor) {
             mTheme = latestTheme;
             if (mRootView != null) mRootView.setBackgroundColor(mTheme.bgColor);
@@ -369,7 +373,7 @@ public class SideControlActivity extends Activity implements TextureView.Surface
             lp.gravity = Gravity.CENTER;
             mMirrorCardFrame.setLayoutParams(lp);
         }
-        mTvInfo.setText(BridgeClient.mirrorSideModeLabel(sideMode)
+        mTvInfo.setText(DisplayUiText.mirrorSideModeLabel(sideMode)
                 + " · " + ww + "×" + wh + " @(" + wx + "," + wy + ") · 直接点按/滑动即控");
     }
 

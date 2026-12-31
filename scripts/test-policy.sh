@@ -60,6 +60,10 @@ javac --release 11 -encoding UTF-8 -cp "$out" -d "$out" \
     "$helper/domain/LocalMetricsDomain.java" "$helper/service/LocalMetricsService.java" \
     "$helper/repo/BlackoutRepository.java" "$helper/domain/BlackoutDomain.java" "$helper/service/BlackoutService.java" tests/LocalMetricsBlackoutTest.java
 java -cp "$out" LocalMetricsBlackoutTest
+javac --release 11 -encoding UTF-8 -cp "$out" -d "$out" \
+    "$helper/model/LegacyApplyRecord.java" "$helper/model/LegacySplitRecord.java" "$helper/model/LegacySnapshotRecord.java" \
+    "$helper/repo/LegacyClientRepository.java" "$helper/domain/LegacyClientDomain.java" "$helper/service/LegacyClientService.java" tests/LegacyClientRouteTest.java
+java -cp "$out" LegacyClientRouteTest
 python3 scripts/check-architecture.py
 python3 scripts/audit-full-architecture.py
 python3 scripts/check-helper-wire.py

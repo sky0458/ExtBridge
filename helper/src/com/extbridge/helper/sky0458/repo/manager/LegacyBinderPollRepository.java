@@ -6,14 +6,14 @@ import java.util.function.Supplier;
 /** Compatibility factories preserve existing UI types; repository owns all Parcel access. */
 public final class LegacyBinderPollRepository<S extends LegacyStatusRecord,T extends LegacyTaskRecord,Y extends LegacySystemRecord,M extends LegacyTelemetryRecord> implements LegacyPollRepository<S,T,Y,M> {
     private final Supplier<S> status;
-    private final Supplier<T> task;
+    private final Supplier<List<T>> task;
     private final Supplier<Y> sys;
     private final Supplier<M> telemetry;
-    public LegacyBinderPollRepository(Supplier<S> status,Supplier<T> task,Supplier<Y> sys,Supplier<M> telemetry){
+    public LegacyBinderPollRepository(Supplier<S> status,Supplier<List<T>> task,Supplier<Y> sys,Supplier<M> telemetry){
         this.status=status;this.task=task;this.sys=sys;this.telemetry=telemetry;
     }
-    public S status(){return LegacyStatusRepository.read(status.get());}
-    public List<T> tasks(){return LegacyTaskWireRepository.getTasks(task);}
-    public Y system(){return LegacySystemWireRepository.getSysStatus(sys.get());}
-    public M telemetry(){return LegacySystemWireRepository.getMirrorTelemetry(telemetry.get());}
+    public S status(){return status.get();}
+    public List<T> tasks(){return task.get();}
+    public Y system(){return sys.get();}
+    public M telemetry(){return telemetry.get();}
 }

@@ -1,5 +1,9 @@
 package com.extbridge.helper.sky0458;
 
+import com.extbridge.helper.sky0458.controller.components.DisplayUiText;
+
+import com.extbridge.helper.sky0458.controller.BridgeClient;
+
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
@@ -121,7 +125,7 @@ public class ControlReceiver extends BroadcastReceiver {
                             : copy.getIntExtra("mode", -1);
                     int next = BridgeClient.setMirrorSideMode(sideMode);
                     BridgeService.refreshFromReceiver(appCtx);
-                    toastAsync(appCtx, "镜像边栏：" + BridgeClient.mirrorSideModeLabel(next));
+                    toastAsync(appCtx, "镜像边栏：" + DisplayUiText.mirrorSideModeLabel(next));
                 } else if ("com.extbridge.helper.sky0458.SPLIT_ACTION".equals(act)) {
                     int splitAct = copy.getIntExtra("action", BridgeClient.SPLIT_TOGGLE_QUICK);
                     int arg = copy.getIntExtra("arg", 0);

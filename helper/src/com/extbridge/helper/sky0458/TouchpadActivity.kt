@@ -1,5 +1,9 @@
 package com.extbridge.helper.sky0458
 
+import com.extbridge.helper.sky0458.controller.components.DisplayUiText
+
+import com.extbridge.helper.sky0458.controller.BridgeClient
+
 import android.app.ActivityOptions
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -448,7 +452,7 @@ class TouchpadActivity : ComponentActivity() {
                         insideMargin = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                     ) {
                         Text(
-                            text = BridgeClient.getOemInjectHint(),
+                            text = DisplayUiText.getOemInjectHint(),
                             fontSize = 11.5.sp,
                             color = HyperRed,
                         )

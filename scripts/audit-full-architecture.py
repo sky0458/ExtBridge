@@ -1,153 +1,205 @@
 #!/usr/bin/env python3
-"""Inventory every shipped Java/Kotlin source and report actual layer migration debt.
+"""Inventory every shipped Java/Kotlin source with actual layer and component owner.
 
-Default: report, not success for architecture. --require-full exits 1 for any
-unclassified legacy source or forbidden source reference. This is a lexical
-source check, not a bytecode/reflection or component-level dependency proof.
+--require-full rejects unclassified source, absent ownership, forbidden
+contract/adapter/feature edges. Reporting is not full architecture success.
+Source lexical checks do not replace compiled or reflective call-site review.
 """
 from pathlib import Path
 import argparse
 import collections
+import json
 import re
 
-ROOT = Path(__file__).resolve().parents[1]
-ROOTS = ("common/src", "bridge/src", "helper/src")
-LAYERS = {
-    "model": {"model", "protocol"}, "protocol": {"model", "protocol"},
-    "controller": {"controller", "service", "model", "protocol"},
-    "service": {"service", "domain", "model", "protocol"},
-    "domain": {"domain", "repo", "model", "protocol"},
-    "repo": {"repo", "model", "protocol"},
-    "app": {"app", "controller", "service", "domain", "repo", "model", "protocol"},
+ROOT=Path(__file__).resolve().parents[1]
+ROOTS=("common/src","bridge/src","helper/src")
+OWNERS=json.loads((ROOT/"scripts/architecture-owners.json").read_text())
+LAYERS={
+    "model":{"model","protocol"},"protocol":{"model","protocol"},
+    "controller":{"controller","service","model","protocol"},
+    "service":{"service","domain","model","protocol"},
+    "domain":{"domain","repo.contract","model","protocol"},
+    "repo.contract":{"repo.contract","model","protocol"},
+    "repo.manager":{"repo.manager","repo.contract","model","protocol"},
+    "repo.database":{"repo.database","repo.contract","model","protocol"},
+    "app":{"app","controller","service","domain","repo.contract","repo.manager","repo.database","model","protocol"},
 }
-PREFIX = re.compile(r"^com\.extbridge\.(?:common|daemon|helper\.sky0458)(?:\.(.*))?$")
-TOKENS = re.compile(r'/\*.*?\*/|//[^\n]*|"""[\s\S]*?"""|"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'', re.S)
-REF = re.compile(r'(?<![\w.])com\.extbridge\.(?:common|daemon|helper\.sky0458)(?:\.[A-Za-z_$][\w$]*)+')
-ANDROID_REF = re.compile(r'(?<![\w.])androidx?(?:\.[A-Za-z_$][\w$]*)+')
-IMPORT = re.compile(r'^\s*import\s+(?:static\s+)?([\w.$*]+)', re.M)
-PACKAGE = re.compile(r'^\s*package\s+([\w.]+)', re.M)
-WORD = re.compile(r'\b[A-Za-z_$][\w$]*\b')
-DECL = re.compile(r'\b(?:class|interface|enum(?:\s+class)?|object|record)\s+([A-Za-z_$][\w$]*)')
+BUSINESS_SAME_LAYER={"controller","service","domain","repo.contract","repo.manager","repo.database"}
+PREFIX=re.compile(r"^com\.extbridge\.(?:common|daemon|helper\.sky0458)(?:\.(.*))?$")
+TOKENS=re.compile(r'/\*.*?\*/|//[^\n]*|"""[\s\S]*?"""|"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'',re.S)
+REF=re.compile(r'(?<![\w.])com\.extbridge\.(?:common|daemon|helper\.sky0458)(?:\.[A-Za-z_$][\w$]*)+')
+ANDROID_REF=re.compile(r'(?<![\w.])androidx?(?:\.[A-Za-z_$][\w$]*)+')
+IMPORT=re.compile(r'^\s*import\s+(?:static\s+)?([\w.$*]+)',re.M)
+PACKAGE=re.compile(r'^\s*package\s+([\w.]+)',re.M)
+WORD=re.compile(r'\b[A-Za-z_$][\w$]*\b')
+DECL=re.compile(r'\b(?:class|interface|enum(?:\s+class)?|object|record)\s+([A-Za-z_$][\w$]*)')
 
 
 def lexical(text):
-    # preserve lines, but not comment/string example references
-    return TOKENS.sub(lambda m: '\n' * m.group(0).count('\n') or ' ', text)
+    return TOKENS.sub(lambda m:'\n'*m.group(0).count('\n') or ' ',text)
+
+
+def top_level_declarations(source):
+    # Nested Reader/Writer/Config classes are not package-level symbols. Count
+    # lexical brace depth so two controllers with same nested type name cannot
+    # create a false cross-owner edge.
+    depth=0;at=0;names=set()
+    for match in DECL.finditer(source):
+        before=source[at:match.start()]
+        depth+=before.count("{")-before.count("}")
+        if depth==0:names.add(match[1])
+        at=match.start()
+    return names
 
 
 def layer_of(package):
-    match = PREFIX.fullmatch(package)
-    if not match:
+    m=PREFIX.fullmatch(package)
+    if not m:return "legacy"
+    parts=(m.group(1) or "").split(".")
+    if parts[0]=="repo":
+        if len(parts)==1:return "repo.contract"
+        if parts[1] in ("manager","database"):return "repo."+parts[1]
         return "legacy"
-    first = (match.group(1) or "").split(".")[0]
-    return first if first in LAYERS else "legacy"
+    return parts[0] if parts[0] in LAYERS else "legacy"
 
 
-def allowable(src, target):
-    return src == "legacy" or target in LAYERS[src]
+def owner_of(symbol):
+    if symbol in OWNERS:return OWNERS[symbol]
+    # Java/Kotlin nested/anonymous classes inherit their enclosing declared
+    # component. Compose singleton class is named by its actual source file.
+    outer=symbol.split("$",1)[0]
+    if outer in OWNERS:return OWNERS[outer]
+    if "$" in symbol and ".ComposableSingletons$" in symbol:
+        pkg,tail=symbol.split(".ComposableSingletons$",1)
+        return OWNERS.get(pkg+"."+tail.split("$",1)[0])
+    return None
+
+
+def allowable(src,target,src_owner=None,target_owner=None):
+    if src=="legacy":return True # explicitly inventoried as debt instead
+    if target not in LAYERS[src]:return False
+    if not src_owner or not target_owner:return False
+    if src==target and src in BUSINESS_SAME_LAYER:
+        return src_owner==target_owner
+    # A repo adapter can implement/use its own feature contract. Independent
+    # repo features cannot call one another through a contract shortcut.
+    if src in ("repo.manager","repo.database") and target=="repo.contract":
+        return src_owner==target_owner
+    return True
 
 
 def self_test():
-    assert layer_of("com.extbridge.daemon.repo.manager") == "repo"
-    assert layer_of("com.extbridge.helper.sky0458") == "legacy"
-    assert layer_of("com.extbridge.helper.sky0458.ui") == "legacy"
-    assert not allowable("controller", "repo")
-    assert not allowable("domain", "controller")
-    assert not allowable("repo", "legacy")
-    assert not allowable("service", "app")
-    assert allowable("domain", "repo")
-    assert allowable("app", "repo")
+    assert layer_of("com.extbridge.daemon.repo.manager")=="repo.manager"
+    assert layer_of("com.extbridge.helper.sky0458.repo.database")=="repo.database"
+    assert layer_of("com.extbridge.daemon.repo")=="repo.contract"
+    assert layer_of("com.extbridge.helper.sky0458")=="legacy"
+    assert not allowable("controller","repo.contract","a","a")
+    assert not allowable("domain","repo.manager","a","a")
+    assert not allowable("repo.manager","repo.database","a","a")
+    assert not allowable("domain","domain","a","b")
+    assert not allowable("repo.manager","repo.manager","a","b")
+    assert allowable("domain","repo.contract","a","a")
+    assert allowable("repo.manager","repo.contract","a","a")
+    assert allowable("service","service","a","a")
+    assert allowable("app","repo.database","a","b")
+    assert not allowable("controller","service","a",None)
     assert not REF.search(lexical('/* com.extbridge.daemon.Legacy */ "\\\"com.extbridge.daemon.Legacy"'))
     assert REF.search(lexical('com.extbridge.daemon.repo.Manager.call()'))
 
 
 def generated_resources():
-    # Android Gradle namespace creates R; it isn't a handwritten business class.
     cfg=(ROOT/"helper/build.gradle.kts").read_text()
-    match=re.search(r'^\s*namespace\s*=\s*"([\w.]+)"',cfg,re.M)
-    assert match,"Android namespace absent"
-    return match.group(1)+".R"
+    m=re.search(r'^\s*namespace\s*=\s*"([\w.]+)"',cfg,re.M);assert m
+    return m.group(1)+".R"
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--require-full", action="store_true")
-    args = parser.parse_args()
+    p=argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--require-full",action="store_true");args=p.parse_args()
     self_test()
-    files = []
-    packages = collections.defaultdict(set)
-    symbols = {}
+    print("PASS B04 source layer/owner positive and negative policy fixtures")
+    files=[];symbols={};packages=collections.defaultdict(set);package_owners=collections.defaultdict(set)
     for base in ROOTS:
-        for path in sorted((ROOT / base).rglob("*")):
-            if path.suffix not in (".java", ".kt"):
-                continue
-            source = lexical(path.read_text(encoding="utf-8"))
-            package = PACKAGE.search(source)
-            assert package, f"Missing package: {path}"
-            package = package.group(1)
-            files.append((path, source, package, layer_of(package)))
-            # Include Kotlin multi-type files and nested names (conservative).
-            names = {path.stem, *DECL.findall(source)}
+        for path in sorted((ROOT/base).rglob("*")):
+            if path.suffix not in (".java",".kt"):continue
+            source=lexical(path.read_text(encoding="utf-8"))
+            m=PACKAGE.search(source);assert m,f"Missing package: {path}"
+            package=m.group(1);layer=layer_of(package);owner=owner_of(package+"."+path.stem)
+            files.append((path,source,package,layer,owner))
+            names={path.stem,*top_level_declarations(source)}
             packages[package].update(names)
+            if owner:package_owners[package].add(owner)
             for name in names:
-                symbols[package+"."+name] = layer_of(package)
-    if not files:
-        raise AssertionError("No shipped Java/Kotlin sources discovered")
-
-    generated_r=generated_resources()
-    resource_usage=set()
-    debt = collections.defaultdict(set)
-    legacy = []
-    count = collections.Counter()
-
-    def reference_layer(name):
-        # Prefer a declared class over a package-shaped prefix; an unclassified
-        # class used as a qualified reference must never escape the check.
-        parts = name.split(".")
-        for end in range(len(parts), 0, -1):
-            prefix = ".".join(parts[:end])
-            if prefix in symbols:
-                return symbols[prefix]
-        return layer_of(name if name.endswith(".*") else ".".join(parts[:-1]))
-
-    for path, source, package, layer in files:
-        name = str(path.relative_to(ROOT))
-        count[layer] += 1
-        if layer == "legacy":
-            legacy.append(name)
-            continue
-        body = PACKAGE.sub("", IMPORT.sub("", source))
-        refs = set(IMPORT.findall(source)) | set(REF.findall(body)) | set(ANDROID_REF.findall(body))
-        # Explicitly resolve package-local references, which don't need imports.
-        own = {path.stem, *DECL.findall(source)}
-        for word in set(WORD.findall(body)) & (packages[package] - own):
-            refs.add(package+"."+word)
+                symbol=package+"."+name
+                declared=owner_of(symbol)
+                # Source file and top-level classes must have reviewed matching owner.
+                if layer!="legacy" and declared!=owner:
+                    raise AssertionError(f"owner declaration missing/mismatch: {symbol}, file owner={owner}")
+                symbols[symbol]=(layer,declared)
+    assert files,"No shipped sources discovered"
+    # Known generated protocol value from build/generate-identity.py.
+    symbols["com.extbridge.common.protocol.ForkIdentity"]=("protocol",owner_of("com.extbridge.common.protocol.ForkIdentity"))
+    def reference(name):
+        parts=name.split(".")
+        for end in range(len(parts),0,-1):
+            prefix=".".join(parts[:end])
+            if prefix in symbols:return symbols[prefix]
+        package=name.rsplit(".",1)[0]
+        layer=layer_of(package)
+        owner=owner_of(name)
+        # Kotlin top-level functions can be imported by package name; a package
+        # has one owner only when every declared file agrees.
+        if owner is None and len(package_owners[package])==1:
+            owner=next(iter(package_owners[package]))
+        return layer,owner
+    debt=collections.defaultdict(set);legacy=[];unowned=[];count=collections.Counter()
+    generated_r=generated_resources();resource_usage=set()
+    for path,source,package,layer,owner in files:
+        name=str(path.relative_to(ROOT));count[layer]+=1
+        if layer=="legacy":
+            legacy.append(name);continue
+        if not owner:unowned.append(name)
+        if layer=="repo.contract" and not re.search(r'\binterface\s+'+re.escape(path.stem)+r'\b',source):
+            debt[name].add("repo.contract contains concrete non-interface source")
+        body=PACKAGE.sub("",IMPORT.sub("",source))
+        imports=set(IMPORT.findall(source))
+        refs=set(REF.findall(body))|set(ANDROID_REF.findall(body))
+        words=set(WORD.findall(body))
+        for imported in imports:
+            if imported.endswith(".*") and PREFIX.fullmatch(imported):
+                pkg=imported[:-2]
+                # Resolve the actual declared names referenced from the wildcard;
+                # never assign the entire mixed-owner package to one feature.
+                refs.update(pkg+"."+word for word in (words&packages[pkg]))
+                # For Kotlin package-level functions and static member imports,
+                # bytecode verification resolves actual declaring types. Wildcard
+                # into an inherently forbidden layer is still rejected here.
+                dest=layer_of(pkg)
+                if dest not in LAYERS[layer]:
+                    debt[name].add(f"{layer}[{owner}] -> forbidden wildcard {dest}: {imported}")
+            else:refs.add(imported)
+        own={path.stem,*top_level_declarations(source)}
+        for word in set(WORD.findall(body))&(packages[package]-own):refs.add(package+"."+word)
         for ref in refs:
-            if ref.startswith(("android.", "androidx.")) and layer in ("model", "protocol", "service", "domain"):
+            if ref.startswith(("android.","androidx.")) and layer in ("model","protocol","service","domain"):
                 debt[name].add(layer+" -> Android: "+ref)
             if ref==generated_r or ref.startswith(generated_r+"."):
                 resource_usage.add(name)
-                if layer not in ("controller","app"):
-                    debt[name].add(layer+" -> generated Android resources: "+ref)
+                if layer not in ("controller","app"):debt[name].add(layer+" -> generated Android R")
                 continue
             if PREFIX.fullmatch(ref):
-                target = reference_layer(ref)
-                if not allowable(layer, target):
-                    debt[name].add(layer+" -> "+target+": "+ref)
-
+                dest,dest_owner=reference(ref)
+                if not allowable(layer,dest,owner,dest_owner):
+                    debt[name].add(f"{layer}[{owner}] -> {dest}[{dest_owner}]: {ref}")
     print("FULL ARCHITECTURE SOURCE INVENTORY: "+", ".join(f"{k}={v}" for k,v in sorted(count.items())))
-    for name in legacy:
-        print("DEBT unclassified: "+name)
+    for name in legacy:print("DEBT unclassified: "+name)
+    for name in unowned:print("DEBT missing owner: "+name)
     for name in sorted(debt):
-        for reason in sorted(debt[name]):
-            print(f"DEBT dependency: {name}: {reason}")
+        for reason in sorted(debt[name]):print(f"DEBT dependency: {name}: {reason}")
     print(f"Generated Android R from Gradle namespace: {len(resource_usage)} callers checked")
-    failed = bool(legacy or debt)
-    print(f"FULL ARCHITECTURE {'INCOMPLETE' if failed else 'SOURCE CHECK PASSED'}: {len(files)} files, "
-          f"{len(legacy)} unclassified, {len(debt)} with forbidden references; "
-          "runtime/bytecode/component check separate")
+    failed=bool(legacy or debt or unowned)
+    print(f"FULL ARCHITECTURE {'INCOMPLETE' if failed else 'SOURCE CHECK PASSED'}: {len(files)} files, {len(legacy)} unclassified, {len(unowned)} missing owners, {len(debt)} with forbidden references; runtime/reflection separate")
     return int(args.require_full and failed)
 
 
-if __name__ == "__main__":
-    raise SystemExit(main())
+if __name__=="__main__":raise SystemExit(main())

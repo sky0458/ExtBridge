@@ -1,7 +1,5 @@
 package com.extbridge.helper.sky0458.repo.manager.activation;
 import android.content.Context;
-import com.extbridge.helper.sky0458.repo.manager.BinderConnectionRepository;
-import com.extbridge.helper.sky0458.repo.manager.LegacyStatusRepository;
 import com.extbridge.helper.sky0458.model.*;
 import com.extbridge.helper.sky0458.repo.PrivilegedActivationRepository;
 import rikka.shizuku.Shizuku;
@@ -13,11 +11,12 @@ import java.util.function.Supplier;
 public final class AndroidActivationRepository implements PrivilegedActivationRepository {
     private final Context ctx;
     private final Supplier<DiscoveryEndpoints> endpoints;
-    private final Runnable connected,check;
+    private final Runnable connected,check,requestBinder;
+    private final java.util.function.BooleanSupplier binderConnected;
     private final LocalNetworkRepository addresses=new LocalNetworkRepository();
     private final com.extbridge.helper.sky0458.repo.ActivationPreferences prefs;
-    public AndroidActivationRepository(Context ctx,Supplier<DiscoveryEndpoints> endpoints,Runnable connected,Runnable check){
-        this.ctx=ctx.getApplicationContext();prefs=new com.extbridge.helper.sky0458.repo.database.AndroidActivationPreferences(ctx);this.endpoints=endpoints;this.connected=connected;this.check=check;
+    public AndroidActivationRepository(Context ctx,Supplier<DiscoveryEndpoints> endpoints,Runnable connected,Runnable check,com.extbridge.helper.sky0458.repo.ActivationPreferences prefs,Runnable requestBinder,java.util.function.BooleanSupplier binderConnected){
+        this.ctx=ctx.getApplicationContext();this.prefs=prefs;this.requestBinder=requestBinder;this.binderConnected=binderConnected;this.endpoints=endpoints;this.connected=connected;this.check=check;
     }
     public String localIpv4(){return addresses.localIpv4();}
     public boolean ownsNumericAddress(String a){return addresses.ownsNumericAddress(a);}
@@ -56,8 +55,8 @@ public final class AndroidActivationRepository implements PrivilegedActivationRe
         }
         try{File file=NativeAdbProcess.getPrivateAdbSocketFile(ctx);if(file.exists())file.delete();}catch(Throwable ignored){}
     }
-    public void requestBinder(){check.run();BinderConnectionRepository.requestBinder(ctx);}
-    public boolean binderConnected(){return LegacyStatusRepository.read(new LegacyStatusRecord()).connected;}
+    public void requestBinder(){check.run();requestBinder.run();}
+    public boolean binderConnected(){return binderConnected.getAsBoolean();}
     public void onConnected(){connected.run();}
     public String rootDiagnostic(){check.run();return NativeAdbProcess.runSu(3000,"tail -n 8 /data/local/tmp/extbridge_sky0458.log 2>/dev/null").output;}
     public String shizukuDiagnostic(){check.run();return ShizukuShellProcess.execShell(3000,null,"tail -n 8 /data/local/tmp/extbridge_sky0458.log 2>/dev/null").output;}

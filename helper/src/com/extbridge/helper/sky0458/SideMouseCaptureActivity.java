@@ -1,5 +1,7 @@
 package com.extbridge.helper.sky0458;
 
+import com.extbridge.helper.sky0458.controller.BridgeClient;
+
 import android.app.Activity;
 import android.app.ActivityOptions;
 import android.content.Context;

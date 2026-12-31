@@ -34,18 +34,23 @@ public class LegacyRulesTest {
         public String system(){system++;return "system";}
         public String telemetry(){telemetry++;return "telemetry";}
     }
+    static SettingsDomain.DisplayValidation displayValidation(){return new SettingsDomain.DisplayValidation(){
+        public boolean validDims(int w,int h){return com.extbridge.common.domain.DisplaySettings.validDims(w,h);}
+        public float clampFps(float fps,float fallback){return com.extbridge.common.domain.DisplaySettings.clampFps(fps,fallback);}
+        public int normalizeRotation(int rotation){return com.extbridge.common.domain.DisplaySettings.normalizeRotation(rotation);}
+    };}
     public static void main(String[] args)throws Exception{
         Path temp=Files.createTempDirectory("skybridge-test"),config=temp.resolve("config"),rules=temp.resolve("rules");
         try{
-            SettingsService svc=new SettingsService(new SettingsDomain(new FileSettingsRepository(config,rules)));
+            SettingsService svc=new SettingsService(new SettingsDomain(new FileSettingsRepository(config,rules),displayValidation()));
             SettingsDomain.Config def=new SettingsDomain.Config(2560,1440,240,60,1,0,1,false);
             ok(svc.load(def)==null,"F05 absent fork config no migration");
-            SettingsDomain.Config c=SettingsDomain.parse("1920,1080,200,59.94,0,-1,1,2",def);
+            SettingsDomain.Config c=SettingsDomain.parse("1920,1080,200,59.94,0,-1,1,2",def,displayValidation());
             ok(c.hasUserConf&&c.rotation==3&&c.sideMode==2&&c.fullscreen==0,"F05 old eight-column config");
             svc.save(c);
             ok(Files.readString(config).equals("1920,1080,200,59.94,0,3,0,2\n"),"F05 file persisted with mirror startup zero");
             ok(svc.load(def).w==1920,"F05 actual repository roundtrip");
-            SettingsDomain.Config bad=SettingsDomain.parse("1920,1080,200,NaN,0,broken,1,2",def);
+            SettingsDomain.Config bad=SettingsDomain.parse("1920,1080,200,NaN,0,broken,1,2",def,displayValidation());
             ok(bad.w==1920&&bad.fps==60&&bad.fullscreen==0&&bad.rotation==0&&bad.sideMode==1,"F05 old partial malformed prefix preserved");
             ok(svc.loadRules().entries.get("com.phoenix.read")==1,"F08 default application rule");
             Files.write(rules,Arrays.asList("a.b=1","c.d=2","e.f=3","evil;=2","a.b=2"));

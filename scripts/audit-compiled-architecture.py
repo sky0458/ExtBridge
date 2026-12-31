@@ -61,7 +61,7 @@ def inspect(path):
             cp[i]=(tag,r.u1(),r.u2())
         else:raise AssertionError(f"unknown classfile constant tag {tag}: {path}")
         i+=1
-    r.u2();this_class=r.u2()
+    access_flags=r.u2();this_class=r.u2()
     def utf(index):
         value=cp[index];assert value and value[0]==1,path;return value[1]
     def class_name(index):
@@ -80,44 +80,91 @@ def inspect(path):
             # types. Deliberately does not treat arbitrary dotted string literals
             # as proof of reflection or dynamic module calls.
             refs.update(DESC.findall(item[1]))
-    return class_name(this_class),refs
+    return class_name(this_class),refs,access_flags
 
 
 def outer(name):return name.split("$",1)[0]
 def layer(name):return audit.layer_of(name.rsplit("/",1)[0].replace("/","."))
 
 
-def negative_fixture():
-    # Compile real classfiles, not mocked parser strings. A controller depending
-    # on a repo field type (even unused by any method) must be seen.
+def fixture_tests():
+    # Compile actual classfiles for each B04 forbidden/allowed edge. Tests do
+    # not depend on fixture file names matching production owners.
     with tempfile.TemporaryDirectory(prefix="extbridge-bytecode-check-") as tmp:
         root=Path(tmp)
-        repo=root/"FixtureRepo.java";controller=root/"FixtureController.java"
-        repo.write_text("package com.extbridge.daemon.repo; public class FixtureRepo {}")
-        controller.write_text("package com.extbridge.daemon.controller; public class FixtureController { public com.extbridge.daemon.repo.FixtureRepo bad; }")
-        subprocess.run(["javac","--release","11","-d",str(root),str(repo),str(controller)],check=True,capture_output=True)
-        name,refs=inspect(root/"com/extbridge/daemon/controller/FixtureController.class")
-        target="com/extbridge/daemon/repo/FixtureRepo"
-        assert target in refs and not audit.allowable(layer(name),layer(target)), "negative bytecode fixture escaped"
-    print("PASS compiled architecture negative fixture")
+        definitions={
+            "com.extbridge.daemon.repo.database.FixtureDb":("alpha","public class FixtureDb {}"),
+            "com.extbridge.daemon.repo.manager.FixtureManager":("alpha","public class FixtureManager { public com.extbridge.daemon.repo.database.FixtureDb bad; }"),
+            "com.extbridge.daemon.domain.FixtureDomain":("alpha","public class FixtureDomain { public com.extbridge.daemon.repo.manager.FixtureManager bad; }"),
+            "com.extbridge.daemon.domain.FixtureBeta":("beta","public class FixtureBeta {}"),
+            "com.extbridge.daemon.domain.FixtureAlpha":("alpha","public class FixtureAlpha { public com.extbridge.daemon.domain.FixtureBeta bad; }"),
+            "com.extbridge.daemon.repo.FixtureContract":("alpha","public interface FixtureContract {}"),
+            "com.extbridge.daemon.repo.FixtureConcrete":("alpha","public class FixtureConcrete {}"),
+            "com.extbridge.daemon.repo.manager.FixtureAdapter":("alpha","public class FixtureAdapter implements com.extbridge.daemon.repo.FixtureContract {}"),
+            "com.extbridge.daemon.domain.FixtureGoodDomain":("alpha","public class FixtureGoodDomain { public com.extbridge.daemon.repo.FixtureContract good; }"),
+            "com.extbridge.daemon.domain.FixtureAlphaPeer":("alpha","public class FixtureAlphaPeer {}"),
+            "com.extbridge.daemon.domain.FixtureAlphaGood":("alpha","public class FixtureAlphaGood { public com.extbridge.daemon.domain.FixtureAlphaPeer good; }"),
+            "com.extbridge.daemon.repo.manager.FixtureOtherManager":("beta","public class FixtureOtherManager {}"),
+            "com.extbridge.daemon.repo.manager.FixtureCrossManager":("alpha","public class FixtureCrossManager { public com.extbridge.daemon.repo.manager.FixtureOtherManager bad; }"),
+            "com.extbridge.daemon.repo.manager.FixturePeerManager":("alpha","public class FixturePeerManager {}"),
+            "com.extbridge.daemon.repo.manager.FixtureGoodManager":("alpha","public class FixtureGoodManager { public com.extbridge.daemon.repo.manager.FixturePeerManager good; }"),
+        }
+        java=[]
+        for fqcn,(_,definition) in definitions.items():
+            path=root/(fqcn.rsplit(".",1)[1]+".java")
+            path.write_text("package "+fqcn.rsplit(".",1)[0]+"; "+definition)
+            java.append(str(path))
+        subprocess.run(["javac","--release","11","-d",str(root),*java],check=True,capture_output=True)
+        cases=[
+            ("repo.manager.FixtureManager","repo.database.FixtureDb",False,"manager -> database"),
+            ("domain.FixtureDomain","repo.manager.FixtureManager",False,"domain -> concrete manager"),
+            ("domain.FixtureAlpha","domain.FixtureBeta",False,"independent same-layer feature"),
+            ("repo.manager.FixtureCrossManager","repo.manager.FixtureOtherManager",False,"independent manager features"),
+            ("domain.FixtureGoodDomain","repo.FixtureContract",True,"domain -> contract"),
+            ("repo.manager.FixtureAdapter","repo.FixtureContract",True,"manager implements own contract"),
+            ("domain.FixtureAlphaGood","domain.FixtureAlphaPeer",True,"same-feature domain collaboration"),
+            ("repo.manager.FixtureGoodManager","repo.manager.FixturePeerManager",True,"same-feature manager collaboration"),
+        ]
+        concrete="com.extbridge.daemon.repo.FixtureConcrete"
+        _,_,flags=inspect(root/(concrete.replace(".","/")+".class"))
+        assert not (flags&0x0200) and not re.search(r'\binterface\s+FixtureConcrete',definitions[concrete][1])
+        print("PASS B04 source + compiled negative: concrete class in contract package")
+        for src,dest,expected,label in cases:
+            sf="com.extbridge.daemon."+src;df="com.extbridge.daemon."+dest
+            definition=definitions[sf][1]
+            source=audit.lexical("package "+sf.rsplit(".",1)[0]+"; "+definition)
+            assert df in audit.REF.findall(source), "source fixture target missing "+label
+            source_allowed=audit.allowable(audit.layer_of(sf.rsplit(".",1)[0]),audit.layer_of(df.rsplit(".",1)[0]),definitions[sf][0],definitions[df][0])
+            assert source_allowed==expected,"B04 source fixture escaped: "+label
+            name,refs,flags=inspect(root/(sf.replace(".","/")+".class"))
+            target=df.replace(".","/")
+            assert target in refs,"class descriptor missing "+label
+            allowed=audit.allowable(layer(name),layer(target),definitions[sf][0],definitions[df][0])
+            assert allowed==expected,"B04 compiled fixture escaped: "+label
+            print("PASS B04 source + compiled "+("positive: " if expected else "negative: ")+label)
 
 
 def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("--require-full",action="store_true");args=p.parse_args()
-    negative_fixture()
+    fixture_tests()
     groups=collections.Counter();legacy=set();debt=collections.defaultdict(set)
     generated_r=audit.generated_resources().replace(".","/")
+    unowned=set()
     for build_name,root in ROOTS.items():
         files=sorted(root.rglob("*.class"))
         assert files,f"missing actual {build_name} classes: {root}"
         for path in files:
-            name,refs=inspect(path)
+            name,refs,flags=inspect(path)
             if not PROJECT.match(name):continue
             groups[build_name]+=1
             origin=layer(name)
             if origin=="legacy":
                 legacy.add(outer(name));continue
+            owner=audit.owner_of(name.replace("/","."))
+            if not owner:unowned.add(outer(name))
+            if origin=="repo.contract" and (flags&0x0200)==0:
+                debt[outer(name)].add("repo.contract contains concrete non-interface classfile")
             for target in refs:
                 if PLATFORM.match(target) and origin in ("domain","service","model","protocol"):
                     debt[outer(name)].add(origin+" -> Android: "+outer(target))
@@ -126,16 +173,18 @@ def main():
                     if origin not in ("controller","app"):debt[outer(name)].add(origin+" -> Android R")
                     continue
                 dest=layer(target)
-                if not audit.allowable(origin,dest):
-                    debt[outer(name)].add(origin+" -> "+dest+": "+outer(target))
+                dest_owner=audit.owner_of(target.replace("/","."))
+                if not audit.allowable(origin,dest,owner,dest_owner):
+                    debt[outer(name)].add(f"{origin}[{owner}] -> {dest}[{dest_owner}]: "+outer(target))
     assert all(groups[k]>0 for k in ROOTS),"missing shipped project class group"
     for name in sorted(legacy):print("BYTECODE DEBT unclassified: "+name.replace("/","."))
+    for name in sorted(unowned):print("BYTECODE DEBT missing owner: "+name.replace("/","."))
     for name,edges in sorted(debt.items()):
         for edge in sorted(edges):print("BYTECODE DEBT edge: "+name.replace("/",".")+": "+edge.replace("/","."))
-    failed=bool(legacy or debt)
+    failed=bool(legacy or debt or unowned)
     print("COMPILED ARCHITECTURE "+("INCOMPLETE" if failed else "TYPE CHECK PASSED")+": "+
           ", ".join(f"{key}={value}" for key,value in sorted(groups.items()))+
-          f"; {len(legacy)} unclassified outer classes, {len(debt)} with forbidden edges; reflection/same-layer component checks separate")
+          f"; {len(legacy)} unclassified outer classes, {len(unowned)} missing owners, {len(debt)} with forbidden edges; reflection/entrypoint checks separate")
     return int(args.require_full and failed)
 
 if __name__=="__main__":raise SystemExit(main())

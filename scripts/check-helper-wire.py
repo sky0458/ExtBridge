@@ -34,7 +34,10 @@ def body(source,name):
             if level==0:return source[start:token.end()]
     raise AssertionError(name)
 old=subprocess.check_output(["git","show",BASE_TREE+":"+HELPER+"BridgeClient.java"],cwd=ROOT,text=True)
-facade=(ROOT/HELPER/"BridgeClient.java").read_text()
+facade=(ROOT/HELPER/"controller/BridgeClient.java").read_text()
+adapter=(ROOT/HELPER/"repo/manager/AndroidLegacyClientRepository.java").read_text()
+assert "android:name=\".app.HelperApplication\"" in (ROOT/"helper/AndroidManifest.xml").read_text()
+assert "BridgeClient.install(" in (ROOT/HELPER/"app/HelperApplication.java").read_text()
 assert "Parcel.obtain" not in facade and ".transact(" not in facade, "raw wire returned to facade"
 count=0
 for cls,names in OPS.items():
@@ -53,7 +56,7 @@ for cls,names in OPS.items():
                 before=re.sub(r"\b"+type_name+r" (\w+) = new "+type_name+r"\(\);",r"T \1 = value;",before)
         assert before==after,"v1 client wire body divergence: "+name
         if name not in ("simpleCall","simpleOneWay","captureTaskSnapshotInternal"):
-            assert cls+"."+name+"(" in facade,"UI facade not routed: "+name
+            assert "service()."+name+"(" in facade and cls+"."+name+"(" in adapter,"UI facade not routed: "+name
         count+=1
 assert count==39,count
 print(f"PASS all {count} extracted v1 client wire bodies source-identical (DTO allocation and static adapter qualifier normalized)")

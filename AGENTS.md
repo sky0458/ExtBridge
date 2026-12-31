@@ -4,7 +4,7 @@
 
 ## 工程与分层
 - 一份 APK（原 `:helper`）、一份内嵌 daemon dex JAR；保持既有 Java/Kotlin/Compose，daemon/common Java 11 compatible，API 30+，SDK 37.0/JDK21/固定 Gradle，以构建脚本为准。
-- 业务调用 **Controller → Service → Domain → Repo**；同级跨独立业务组件、跨层、反向依赖禁止。Controller 接 Android 生命周期、窗口、Binder 和输入；Service 编排事务/取消；Domain 保持纯 JVM 并使用 Repo 契约；Repo 实现 Android 适配、文件、IPC。Model/Protocol 只承载值；app 只组装依赖。
+- 业务调用 **Controller → Service → Domain → Repo**；同级跨独立业务组件、跨层、反向依赖禁止。`repo` 根是契约，`repo/manager` 与 `repo/database` 分别是平台/存储实现，不可互调；Domain 只能依赖 Repo 契约，管理器实现所属契约，同层同一组件内部可协作。组件归属由 `scripts/architecture-owners.json` 明确声明，不允许把独立业务归为一个泛 owner 来绕过门禁；app 组合注入，Model/Protocol 仅共享值。Controller 接 Android 生命周期、窗口、Binder 和输入；Service 编排事务/取消；Domain 保持纯 JVM 并使用 Repo 契约；Repo 实现 Android 适配、文件、IPC。Model/Protocol 只承载值；app 只组装依赖。
 - 新代码与已迁移部分必须通过 `scripts/test-policy.sh` 的层级门禁（含负例）。旧大型组件是明确的迁移债务，不能用其存量作为新增跨层依赖理由；未完成全量依赖迁移时不得声称“完全四层达标”。`scripts/audit-full-architecture.py` 逐仓枚举 shipped Java/Kotlin 源码和可静态识别的依赖；`--require-full` 对未归层、禁止依赖非零退出，不作存量白名单。常规增量 CI 报告债务而不宣称完整门禁通过；实际全量迁移后必须启用严格模式，另验证同级组件和反射依赖。完整构建后运行 `scripts/audit-compiled-architecture.py`，枚举实际 daemon Java、Helper Java/Kotlin classfiles 的类型依赖与禁止边（含真实编译负例）；`--require-full` 任一未归层/禁止边非零。不将生成的匿名/Compose 类排除，不以静态字节码门禁代替运行时权限验证。
 - 保持现有 36 Binder transaction code 10–44、99 的原始字段、optional tail、flags、权限/错误行为；v2 独立协商，epoch/generation 无效时拒绝，不回退到非授权目标。旧兼容行为差异单独记录与验收。
 - 本地 display、发现候选、当前活动 lease、传输连通、能力及真实画面分别表示。Presentation category 不代表物理/HDMI/DeX/全局输入权限。排除 default、本 Activity display、自有 VD 与未确认 ownership；不因 type=virtual 全部排除他人 Presentation。生命周期先注册监听再快照，移除后 generation 作废，release 前清除旧手势，刷新率单变更不引发几何重建。

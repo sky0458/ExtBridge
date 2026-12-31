@@ -1,5 +1,9 @@
 package com.extbridge.helper.sky0458
 
+import com.extbridge.helper.sky0458.controller.components.DisplayUiText
+
+import com.extbridge.helper.sky0458.controller.BridgeClient
+
 import android.app.ActivityOptions
 import android.app.NotificationManager
 import android.appwidget.AppWidgetHost
@@ -501,8 +505,8 @@ class MainActivity : ComponentActivity() {
             val info = AppWidgetManager.getInstance(this).getAppWidgetInfo(wid) ?: return null
             val lbl = info.loadLabel(packageManager) ?: info.provider.shortClassName
             val rIdx = BridgeService.getMirrorWidgetRatio(this, slot)
-            val rSuffix = if (rIdx in 1..BridgeClient.MIRROR_WIDGET_RATIO_LABELS.lastIndex) {
-                " (${BridgeClient.MIRROR_WIDGET_RATIO_LABELS[rIdx]})"
+            val rSuffix = if (rIdx in 1..DisplayUiText.MIRROR_WIDGET_RATIO_LABELS.lastIndex) {
+                " (${DisplayUiText.MIRROR_WIDGET_RATIO_LABELS[rIdx]})"
             } else ""
             lbl + rSuffix
         }.getOrNull()
@@ -851,13 +855,13 @@ class MainActivity : ComponentActivity() {
                 "镜像投屏",
                 HyperPurple,
                 "原生镜像 · Display #${st.extId}",
-                "外接物理输出 ${st.physW}×${st.physH} @ ${st.physFps.roundToInt()}Hz · ${BridgeClient.mirrorSideModeLabel(st.mirrorSideMode)}",
+                "外接物理输出 ${st.physW}×${st.physH} @ ${st.physFps.roundToInt()}Hz · ${DisplayUiText.mirrorSideModeLabel(st.mirrorSideMode)}",
             )
             st.vdId > 0 -> QuadHero(
                 "扩展在线",
                 HyperGreen,
                 "DeX 扩展桌面 · Display #${st.vdId}",
-                "渲染 ${st.virtW}×${st.virtH} (${BridgeClient.rotationLabel(st.virtRot)}) @ ${st.virtDpi}dpi · 物理 ${st.physW}×${st.physH}@${st.physFps.roundToInt()}Hz",
+                "渲染 ${st.virtW}×${st.virtH} (${DisplayUiText.rotationLabel(st.virtRot)}) @ ${st.virtDpi}dpi · 物理 ${st.physW}×${st.physH}@${st.physFps.roundToInt()}Hz",
             )
             else -> QuadHero(
                 "待机就绪",
@@ -1058,9 +1062,9 @@ class MainActivity : ComponentActivity() {
                 ArrowPreference(
                     title = if (isMirror) "配置镜像布局与融合边栏" else "调节分辨率、DPI 与旋转方向",
                     summary = if (isMirror) {
-                        "${BridgeClient.mirrorSideModeLabel(mirrorSideMode)} · 已启用 ${mirrorPresets.size} 张信息卡"
+                        "${DisplayUiText.mirrorSideModeLabel(mirrorSideMode)} · 已启用 ${mirrorPresets.size} 张信息卡"
                     } else {
-                        "画布 ${selW}×${selH} · ${selDpi}dpi · ${BridgeClient.rotationLabel(selRot)}"
+                        "画布 ${selW}×${selH} · ${selDpi}dpi · ${DisplayUiText.rotationLabel(selRot)}"
                     },
                     onClick = {
                         displaySubTab = if (isMirror) 1 else 0
@@ -1265,7 +1269,7 @@ class MainActivity : ComponentActivity() {
                         mirrorSideMode = finalMode
                         Toast.makeText(
                             this@MainActivity,
-                            "镜像布局：${BridgeClient.mirrorSideModeLabel(finalMode)}",
+                            "镜像布局：${DisplayUiText.mirrorSideModeLabel(finalMode)}",
                             Toast.LENGTH_SHORT,
                         ).show()
                         BridgeService.refreshFromReceiver(this@MainActivity)
@@ -1297,7 +1301,7 @@ class MainActivity : ComponentActivity() {
             SectionLine()
             ArrowPreference(
                 title = "边栏信息卡片管理",
-                summary = "已启用 ${mirrorPresets.size} 张（${mirrorPresets.take(3).joinToString("、") { BridgeClient.mirrorPresetTitle(it) }}…）",
+                summary = "已启用 ${mirrorPresets.size} 张（${mirrorPresets.take(3).joinToString("、") { DisplayUiText.mirrorPresetTitle(it) }}…）",
                 onClick = { showPresetMgrSheet = true },
             )
             SectionLine()
@@ -1310,14 +1314,14 @@ class MainActivity : ComponentActivity() {
 
         SmallTitle("副屏主题与鼠标手感", insideMargin = PaddingValues(horizontal = 6.dp, vertical = 2.dp))
         Card {
-            val themeIdx = BridgeClient.MIRROR_THEME_KEYS.indexOf(mirrorThemeId).coerceAtLeast(0)
+            val themeIdx = DisplayUiText.MIRROR_THEME_KEYS.indexOf(mirrorThemeId).coerceAtLeast(0)
             OverlayDropdownPreference(
                 title = "副屏背景与文字主题",
                 summary = "即时切换融合边栏配色风格",
-                items = BridgeClient.MIRROR_THEME_TITLES.toList(),
+                items = DisplayUiText.MIRROR_THEME_TITLES.toList(),
                 selectedIndex = themeIdx,
                 onSelectedIndexChange = { idx ->
-                    val key = BridgeClient.MIRROR_THEME_KEYS[idx]
+                    val key = DisplayUiText.MIRROR_THEME_KEYS[idx]
                     if (key == "custom") {
                         showCustomColorDialog = true
                     } else {
@@ -1330,8 +1334,8 @@ class MainActivity : ComponentActivity() {
             OverlayDropdownPreference(
                 title = "副屏跨越鼠标灵敏度",
                 summary = "调节外接鼠标滑入融合边栏时的移动速度",
-                items = BridgeClient.MIRROR_SPEED_LABELS.toList(),
-                selectedIndex = mirrorSpeedIdx.coerceIn(0, BridgeClient.MIRROR_SPEED_LABELS.lastIndex),
+                items = DisplayUiText.MIRROR_SPEED_LABELS.toList(),
+                selectedIndex = mirrorSpeedIdx.coerceIn(0, DisplayUiText.MIRROR_SPEED_LABELS.lastIndex),
                 onSelectedIndexChange = { idx ->
                     BridgeService.setMirrorCursorSpeedIdx(this@MainActivity, idx)
                     mirrorSpeedIdx = idx
@@ -1482,7 +1486,7 @@ class MainActivity : ComponentActivity() {
                                         BridgeService.refreshFromReceiver(this@MainActivity)
                                         Toast.makeText(
                                             this@MainActivity,
-                                            "${item.label}：${BridgeClient.appModeLabel(nextMode)}",
+                                            "${item.label}：${DisplayUiText.appModeLabel(nextMode)}",
                                             Toast.LENGTH_SHORT,
                                         ).show()
                                     }
@@ -1876,7 +1880,7 @@ class MainActivity : ComponentActivity() {
             val applied = BridgeClient.setMirrorMode(mode)
             val m = if (applied >= 0) applied else mode
             runOnUiThread {
-                Toast.makeText(this, "已切换为：${BridgeClient.mirrorModeLabel(m)}", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, "已切换为：${DisplayUiText.mirrorModeLabel(m)}", Toast.LENGTH_SHORT).show()
                 BridgeService.refreshFromReceiver(this)
                 refreshAllState(false)
             }
@@ -1909,7 +1913,7 @@ class MainActivity : ComponentActivity() {
                     val physNote = if (res.physW > 0) " · 物理 ${res.physW}×${res.physH}@${res.physFps.roundToInt()}Hz" else ""
                     Toast.makeText(
                         this,
-                        "已应用：${w}×${h} · ${BridgeClient.rotationLabel(rot)} · ${dpi}dpi$physNote",
+                        "已应用：${w}×${h} · ${DisplayUiText.rotationLabel(rot)} · ${dpi}dpi$physNote",
                         Toast.LENGTH_SHORT,
                     ).show()
                 }

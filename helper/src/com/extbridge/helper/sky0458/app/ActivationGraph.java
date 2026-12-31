@@ -10,7 +10,10 @@ public final class ActivationGraph {
     public static com.extbridge.helper.sky0458.service.ActivationFlowService flow(android.content.Context ctx,
             java.util.function.Supplier<com.extbridge.helper.sky0458.model.DiscoveryEndpoints> endpoints,Runnable connected,Runnable check) {
         com.extbridge.helper.sky0458.repo.PrivilegedActivationRepository repo=
-            new com.extbridge.helper.sky0458.repo.manager.activation.AndroidActivationRepository(ctx,endpoints,connected,check);
+            new com.extbridge.helper.sky0458.repo.manager.activation.AndroidActivationRepository(ctx,endpoints,connected,check,
+                new com.extbridge.helper.sky0458.repo.database.AndroidActivationPreferences(ctx),
+                ()->com.extbridge.helper.sky0458.repo.manager.BinderConnectionRepository.requestBinder(ctx),
+                ()->com.extbridge.helper.sky0458.repo.manager.LegacyStatusRepository.read(new com.extbridge.helper.sky0458.model.LegacyStatusRecord()).connected);
         return new com.extbridge.helper.sky0458.service.ActivationFlowService(
             new com.extbridge.helper.sky0458.domain.WirelessActivationDomain(repo),
             new com.extbridge.helper.sky0458.domain.PrivilegedActivationDomain(repo));

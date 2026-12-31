@@ -1,5 +1,9 @@
 package com.extbridge.helper.sky0458;
 
+import com.extbridge.helper.sky0458.controller.components.DisplayUiText;
+
+import com.extbridge.helper.sky0458.controller.BridgeClient;
+
 import com.extbridge.helper.sky0458.controller.components.StageTransitionView;
 
 import com.extbridge.helper.sky0458.controller.components.HyperUi;
@@ -315,7 +319,7 @@ public class BridgeService extends Service {
     private String mSideMemoAttached = "";
     private String mSideThemeSigAttached = "";
     private String mSideWidgetRatioSigAttached = "";
-    private BridgeClient.MirrorTheme mSideTheme = BridgeClient.resolveMirrorTheme("night", 0xFF0F172A);
+    private DisplayUiText.MirrorTheme mSideTheme = DisplayUiText.resolveMirrorTheme("night", 0xFF0F172A);
     private Context mSideCtx;
     private WindowManager mSideWm;
     private LinearLayout mMirLeftRoot;
@@ -971,7 +975,7 @@ public class BridgeService extends Service {
                     }
                     if (mBtnPanelRotate != null) {
                         boolean rotActive = st.virtRot != 0;
-                        mBtnPanelRotate.setText("旋转: " + BridgeClient.rotationLabel(st.virtRot));
+                        mBtnPanelRotate.setText("旋转: " + DisplayUiText.rotationLabel(st.virtRot));
                         HyperUi.styleHyperChip(mBtnPanelRotate, rotActive);
                         HyperUi.setStartIcon(mBtnPanelRotate, HyperUi.ICON_ROTATE,
                                 rotActive ? Color.WHITE : 0xFFD8DEE9, 13f, 5f);
@@ -1749,7 +1753,7 @@ public class BridgeService extends Service {
         dexRow.addView(mBtnPanelFullscreen, dp1);
 
         boolean initRot = st.virtRot != 0;
-        mBtnPanelRotate = makeFooterChip(ctx, "旋转: " + BridgeClient.rotationLabel(st.virtRot));
+        mBtnPanelRotate = makeFooterChip(ctx, "旋转: " + DisplayUiText.rotationLabel(st.virtRot));
         mBtnPanelRotate.setSingleLine(true);
         mBtnPanelRotate.setGravity(Gravity.CENTER);
         HyperUi.styleHyperChip(mBtnPanelRotate, initRot);
@@ -1759,7 +1763,7 @@ public class BridgeService extends Service {
             int next = BridgeClient.cycleRotation();
             mHandler.post(() -> {
                 Toast.makeText(BridgeService.this,
-                        "输出旋转：" + BridgeClient.rotationLabel(next),
+                        "输出旋转：" + DisplayUiText.rotationLabel(next),
                         Toast.LENGTH_SHORT).show();
                 pollRemoteStateAsync();
             });
@@ -2223,7 +2227,7 @@ public class BridgeService extends Service {
     private void switchPanelMode(int mode) {
         setPanelOpen(false);
         Toast.makeText(BridgeService.this,
-                "正在切换为【" + BridgeClient.mirrorModeLabel(mode) + "】...",
+                "正在切换为【" + DisplayUiText.mirrorModeLabel(mode) + "】...",
                 Toast.LENGTH_SHORT).show();
         safeBgExecute(() -> {
             BridgeClient.setMirrorMode(mode);
@@ -4340,9 +4344,9 @@ public class BridgeService extends Service {
     public static void setMirrorThemeId(Context ctx,String id){if(ctx!=null){mirrorPrefs(ctx).theme(id);refreshMirrorPrefs();}}
     public static int getMirrorCustomBg(Context ctx){return mirrorPrefs(ctx).customBg();}
     public static void setMirrorCustomBg(Context ctx,int color){if(ctx!=null){mirrorPrefs(ctx).customBg(color);refreshMirrorPrefs();}}
-    public static BridgeClient.MirrorTheme getActiveMirrorTheme(Context ctx){return BridgeClient.resolveMirrorTheme(getMirrorThemeId(ctx),getMirrorCustomBg(ctx));}
+    public static DisplayUiText.MirrorTheme getActiveMirrorTheme(Context ctx){return DisplayUiText.resolveMirrorTheme(getMirrorThemeId(ctx),getMirrorCustomBg(ctx));}
     public static int getMirrorCursorSpeedIdx(Context ctx){return mirrorPrefs(ctx).speed();}
-    public static float getMirrorCursorSpeedMult(Context ctx){return BridgeClient.MIRROR_SPEED_MULTS[getMirrorCursorSpeedIdx(ctx)];}
+    public static float getMirrorCursorSpeedMult(Context ctx){return DisplayUiText.MIRROR_SPEED_MULTS[getMirrorCursorSpeedIdx(ctx)];}
     public static void setMirrorCursorSpeedIdx(Context ctx,int idx){if(ctx!=null)mirrorPrefs(ctx).speed(idx);}
     public static int getMirrorWidgetRatio(Context ctx,int slot){return mirrorPrefs(ctx).ratio(slot);}
     public static void setMirrorWidgetRatio(Context ctx,int slot,int mode){if(ctx!=null){mirrorPrefs(ctx).ratio(slot,mode);refreshMirrorPrefs();}}
@@ -4447,7 +4451,7 @@ public class BridgeService extends Service {
         String memoTxt = getMirrorMemoText(this);
         String themeId = getMirrorThemeId(this);
         int customBg = getMirrorCustomBg(this);
-        mSideTheme = BridgeClient.resolveMirrorTheme(themeId, customBg);
+        mSideTheme = DisplayUiText.resolveMirrorTheme(themeId, customBg);
         String themeSig = themeId + ":" + Integer.toHexString(customBg);
         String ratioSig = getMirrorWidgetRatio(this, 0) + ":" + getMirrorWidgetRatio(this, 1);
 

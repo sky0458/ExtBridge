@@ -1,6 +1,5 @@
 package com.extbridge.daemon.domain;
 
-import com.extbridge.common.domain.DisplaySettings;
 import com.extbridge.daemon.repo.SettingsRepository;
 import java.util.*;
 import java.util.regex.Pattern;
@@ -21,12 +20,14 @@ public final class SettingsDomain {
         Rules(Map<String,Integer> entries,boolean rewrite){this.entries=entries;this.rewrite=rewrite;}
     }
     private static final Pattern PKG = Pattern.compile("^[a-zA-Z0-9_]+(\\.[a-zA-Z0-9_]+)+$");
+    public interface DisplayValidation {boolean validDims(int w,int h);float clampFps(float fps,float fallback);int normalizeRotation(int rotation);}
     private final SettingsRepository repo;
-    public SettingsDomain(SettingsRepository repo){this.repo=repo;}
+    private final DisplayValidation display;
+    public SettingsDomain(SettingsRepository repo,DisplayValidation display){this.repo=repo;this.display=display;}
     public Config load(Config defaults) {
         String line=repo.readConfig();
         if(line==null)return null;
-        return parse(line,defaults);
+        return parse(line,defaults,display);
     }
     public void save(Config conf) {repo.writeConfig(format(conf));}
     public Rules loadRules(){
@@ -39,18 +40,18 @@ public final class SettingsDomain {
         return parseRules(lines);
     }
     public void saveRules(Map<String,Integer> rules){repo.writeAppRules(formatRules(rules));}
-    public static Config parse(String line,Config defaults) {
+    public static Config parse(String line,Config defaults,DisplayValidation display) {
         Config c=new Config(defaults.w,defaults.h,defaults.dpi,defaults.fps,defaults.fullscreen,defaults.rotation,defaults.sideMode,defaults.hasUserConf);
         try {
             String[] p=line.trim().split(",");
             if(p.length>=4){
                 int w=Integer.parseInt(p[0].trim()),h=Integer.parseInt(p[1].trim()),d=Integer.parseInt(p[2].trim());
                 float fps=Float.parseFloat(p[3].trim());
-                if(DisplaySettings.validDims(w,h)&&d>=80&&d<=640){
-                    c.w=w;c.h=h;c.dpi=d;c.fps=DisplaySettings.clampFps(fps,60);c.hasUserConf=true;
+                if(display.validDims(w,h)&&d>=80&&d<=640){
+                    c.w=w;c.h=h;c.dpi=d;c.fps=display.clampFps(fps,60);c.hasUserConf=true;
                 }
                 if(p.length>=5)c.fullscreen=Integer.parseInt(p[4].trim())!=0?1:0;
-                if(p.length>=6)c.rotation=DisplaySettings.normalizeRotation(Integer.parseInt(p[5].trim()));
+                if(p.length>=6)c.rotation=display.normalizeRotation(Integer.parseInt(p[5].trim()));
                 // Existing column 7 is always persisted as 0; startup never enters mirror mode.
                 if(p.length>=8){int m=Integer.parseInt(p[7].trim());if(m>=0&&m<=3)c.sideMode=m;}
             }

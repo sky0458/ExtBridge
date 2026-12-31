@@ -1,5 +1,9 @@
 package com.extbridge.helper.sky0458;
 
+import com.extbridge.helper.sky0458.controller.components.DisplayUiText;
+
+import com.extbridge.helper.sky0458.controller.BridgeClient;
+
 import com.extbridge.helper.sky0458.controller.components.HyperUi;
 
 import android.app.Activity;
@@ -820,7 +824,7 @@ public class LauncherActivity extends Activity {
         for (int i = 0; i < count; i++) {
             AppEntry ae = sorted.get(i);
             int m = getAppModeLocal(ae.pkg);
-            items[i + 1] = ae.label + "  [" + BridgeClient.appModeLabel(m) + "]";
+            items[i + 1] = ae.label + "  [" + DisplayUiText.appModeLabel(m) + "]";
         }
         mOpenDialog = new AlertDialog.Builder(this)
                 .setTitle("分应用显示规则（可在桌面图标长按或鼠标右键设置）")
@@ -871,7 +875,7 @@ public class LauncherActivity extends Activity {
                         return;
                     }
                     final int chosen = which - 2;
-                    Toast.makeText(this, "正在应用【" + BridgeClient.appModeLabel(chosen) + "】并重启应用...", Toast.LENGTH_SHORT).show();
+                    Toast.makeText(this, "正在应用【" + DisplayUiText.appModeLabel(chosen) + "】并重启应用...", Toast.LENGTH_SHORT).show();
                     new Thread(() -> {
                         BridgeClient.setAppMode(e.pkg, chosen, true);
                         Map<String, Integer> latest = BridgeClient.getAllAppModes();
@@ -963,7 +967,7 @@ public class LauncherActivity extends Activity {
             int mode = getAppModeLocal(e.pkg);
             if (mode > 0) {
                 badge.setVisibility(View.VISIBLE);
-                badge.setText(BridgeClient.appModeBadge(mode));
+                badge.setText(DisplayUiText.appModeBadge(mode));
                 int bgColor = mode == BridgeClient.APP_MODE_LAND_FULL ? 0xCC0284C7
                         : (mode == BridgeClient.APP_MODE_PORT_COMPAT ? 0xCCD97706 : 0xCC7C3AED);
                 GradientDrawable bg = new GradientDrawable();
