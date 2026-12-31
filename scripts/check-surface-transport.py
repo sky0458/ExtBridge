@@ -25,17 +25,19 @@ for source_field,method in (("sTxSetCrop","hasCrop"),("sTxApplySync","hasApplySy
 # their actual typed transaction sequences at the original call positions.
 resource=(ROOT/"bridge/src/com/extbridge/daemon/repo/manager/AndroidProjectionResources.java").read_text()
 def resource_body(name):
-    marker=re.search(r'^    public (?:void|boolean|int) '+name+r'\([^\n]*\)(?: throws Exception)?[ ]*\{',resource,re.M)
+    marker=re.search(r'^    public (?:void|boolean|int) '+name+r'\([^)]*\)(?: throws Exception)?[ ]*\{',resource,re.M)
     assert marker,name
     return resource[marker.end():resource.index("\n    }",marker.end())]
-for method in ("prepareDesktopSurface","prepareMirrorLayers","releaseFailedSide","releaseLayers"):
-    pattern=r'^.*OUTPUT_RESOURCES\.'+method+r'\([^\n]*\).*?$'
+for method in ("prepareDesktopSurface","prepareMirrorLayers","releaseFailedSide","releaseLayers","applyMirrorLayout","applyDesktopTransform","reassert"):
+    pattern=r'^.*OUTPUT_RESOURCES\.'+method+r'\([^;]*\);[^\n]*$'
     value=resource_body(method)
     value=re.sub(r'(?<![\w.])get([A-Z][A-Za-z0-9]+)\(\)',r's\1',value)
     value=value.replace("AndroidSurfaceTransactions.closeSurfaceTx(","closeSurfaceTx(")
     if method=="prepareDesktopSurface":
         value=re.sub(r'\bwidth\b','sVirtW',value)
         value=re.sub(r'\bheight\b','sVirtH',value)
+    for before,after in (("physW","sPhysW"),("physH","sPhysH"),("virtW","sVirtW"),("virtH","sVirtH"),("sideMode","sMirrorSideMode"),("edgeMarginPx","EDGE_MARGIN_MIN_PX")):
+        value=re.sub(r'\b'+before+r'\b',after,value)
     actual,n=re.subn(pattern,lambda _:value,actual,flags=re.M)
     assert n==1,method
 actual=re.sub(r'OUTPUT_RESOURCES\.get([A-Za-z0-9]+)\(\)',r's\1',actual)

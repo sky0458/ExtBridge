@@ -1583,73 +1583,8 @@ public class SkyBridgeDaemon implements Runnable {
                     : ((topH < EDGE_MARGIN_MIN_PX && bottomH >= EDGE_MARGIN_MIN_PX)
                             || (bottomH < EDGE_MARGIN_MIN_PX && topH >= EDGE_MARGIN_MIN_PX));
 
-            Object tx = newSurfaceTx();
-            try {
-                AndroidSurfaceTransactions.setLayer(tx, OUTPUT_RESOURCES.getBgSc(), -1);
-                float[] bgRgb = (sMirrorSideMode > 0) ? new float[]{0.025f, 0.035f, 0.065f} : new float[]{0f, 0f, 0f};
-                AndroidSurfaceTransactions.setColor(tx, OUTPUT_RESOURCES.getBgSc(), bgRgb);
-                AndroidSurfaceTransactions.setAlpha(tx, OUTPUT_RESOURCES.getBgSc(), 1.0f);
-                AndroidSurfaceTransactions.setWindowCrop(tx, OUTPUT_RESOURCES.getBgSc(), sPhysW, sPhysH);
-                AndroidSurfaceTransactions.show(tx, OUTPUT_RESOURCES.getBgSc());
-
-                // Hard physical-pixel clip container for Display 0 mirror so rotation/transition overflow can NEVER bleed into sidebars
-                AndroidSurfaceTransactions.setLayer(tx, OUTPUT_RESOURCES.getMir0WrapSc(), 1);
-                AndroidSurfaceTransactions.setAlpha(tx, OUTPUT_RESOURCES.getMir0WrapSc(), 1.0f);
-                AndroidSurfaceTransactions.setPosition(tx, OUTPUT_RESOURCES.getMir0WrapSc(), (float) mirX, (float) mirY);
-                AndroidSurfaceTransactions.setWindowCrop(tx, OUTPUT_RESOURCES.getMir0WrapSc(), mirW, mirH);
-                AndroidSurfaceTransactions.show(tx, OUTPUT_RESOURCES.getMir0WrapSc());
-
-                if (OUTPUT_RESOURCES.getMir0BgSc() != null) {
-                    AndroidSurfaceTransactions.setLayer(tx, OUTPUT_RESOURCES.getMir0BgSc(), -1);
-                    AndroidSurfaceTransactions.setColor(tx, OUTPUT_RESOURCES.getMir0BgSc(), new float[]{0f, 0f, 0f});
-                    AndroidSurfaceTransactions.setAlpha(tx, OUTPUT_RESOURCES.getMir0BgSc(), 1.0f);
-                    AndroidSurfaceTransactions.setWindowCrop(tx, OUTPUT_RESOURCES.getMir0BgSc(), mirW, mirH);
-                    AndroidSurfaceTransactions.show(tx, OUTPUT_RESOURCES.getMir0BgSc());
-                }
-
-                AndroidSurfaceTransactions.setLayer(tx, OUTPUT_RESOURCES.getMir0Sc(), 0);
-                AndroidSurfaceTransactions.setAlpha(tx, OUTPUT_RESOURCES.getMir0Sc(), 1.0f);
-                AndroidSurfaceTransactions.setScale(tx, OUTPUT_RESOURCES.getMir0Sc(), fit, fit);
-                AndroidSurfaceTransactions.setWindowCrop(tx, OUTPUT_RESOURCES.getMir0Sc(), curD0W, curD0H);
-                AndroidSurfaceTransactions.setPosition(tx, OUTPUT_RESOURCES.getMir0Sc(), 0f, 0f);
-                AndroidSurfaceTransactions.show(tx, OUTPUT_RESOURCES.getMir0Sc());
-
-                if (OUTPUT_RESOURCES.getSideMirSc() != null) {
-                    if (sMirrorSideMode <= 0 || (!hasHoriz && !hasVert)) {
-                        try { AndroidSurfaceTransactions.hide(tx, OUTPUT_RESOURCES.getSideMirSc()); } catch (Throwable ignored) {}
-                    } else {
-                        AndroidSurfaceTransactions.setAlpha(tx, OUTPUT_RESOURCES.getSideMirSc(), 1.0f);
-                        AndroidSurfaceTransactions.setPosition(tx, OUTPUT_RESOURCES.getSideMirSc(), 0f, 0f);
-                        if (singleWing && AndroidSurfaceTransactions.hasCrop()) {
-                            Rect wingCrop;
-                            if (hasHoriz) {
-                                wingCrop = (leftW < EDGE_MARGIN_MIN_PX)
-                                        ? new Rect(mirX + mirW, 0, sPhysW, sPhysH)
-                                        : new Rect(0, 0, leftW, sPhysH);
-                            } else {
-                                wingCrop = (topH < EDGE_MARGIN_MIN_PX)
-                                        ? new Rect(0, mirY + mirH, sPhysW, sPhysH)
-                                        : new Rect(0, 0, sPhysW, topH);
-                            }
-                            AndroidSurfaceTransactions.setLayer(tx, OUTPUT_RESOURCES.getSideMirSc(), 2);
-                            AndroidSurfaceTransactions.setCrop(tx, OUTPUT_RESOURCES.getSideMirSc(), wingCrop);
-                        } else {
-                            AndroidSurfaceTransactions.setLayer(tx, OUTPUT_RESOURCES.getSideMirSc(), 0);
-                            if (AndroidSurfaceTransactions.hasCrop()) {
-                                AndroidSurfaceTransactions.setCrop(tx, OUTPUT_RESOURCES.getSideMirSc(), new Rect(0, 0, sPhysW, sPhysH));
-                            } else {
-                                AndroidSurfaceTransactions.setWindowCrop(tx, OUTPUT_RESOURCES.getSideMirSc(), sPhysW, sPhysH);
-                            }
-                        }
-                        AndroidSurfaceTransactions.show(tx, OUTPUT_RESOURCES.getSideMirSc());
-                    }
-                }
-
-                AndroidSurfaceTransactions.setWindowCrop(tx, OUTPUT_RESOURCES.getRootSc(), sPhysW, sPhysH);
-                AndroidSurfaceTransactions.apply(tx);
-            } finally {
-                closeSurfaceTx(tx);
-            }
+            OUTPUT_RESOURCES.applyMirrorLayout(sPhysW,sPhysH,curD0W,curD0H,mirX,mirY,mirW,mirH,fit,
+                    sMirrorSideMode,EDGE_MARGIN_MIN_PX,leftW,topH,hasHoriz,hasVert,singleWing);
 
             if (notifyOnChange && changed) {
                 notifyHelperSync();
@@ -1661,76 +1596,16 @@ public class SkyBridgeDaemon implements Runnable {
         }
     }
 
-    private static boolean applySurfaceTransform() {
-        Object tx = null;
-        try {
-            if (OUTPUT_RESOURCES.getMirrorSc() == null || OUTPUT_RESOURCES.getBgSc() == null || OUTPUT_RESOURCES.getRootSc() == null) return false;
-            tx = newSurfaceTx();
-
-            AndroidSurfaceTransactions.setLayer(tx, OUTPUT_RESOURCES.getBgSc(), 0);
-            AndroidSurfaceTransactions.setColor(tx, OUTPUT_RESOURCES.getBgSc(), new float[]{0f, 0f, 0f});
-            AndroidSurfaceTransactions.setAlpha(tx, OUTPUT_RESOURCES.getBgSc(), 1.0f);
-            AndroidSurfaceTransactions.setWindowCrop(tx, OUTPUT_RESOURCES.getBgSc(), sPhysW, sPhysH);
-            AndroidSurfaceTransactions.show(tx, OUTPUT_RESOURCES.getBgSc());
-
-            int rot = normalizeRot(sVirtRot);
-            int rotW = ((rot & 1) == 1) ? sVirtH : sVirtW;
-            int rotH = ((rot & 1) == 1) ? sVirtW : sVirtH;
-            float sx = sPhysW / (float) Math.max(1, rotW);
-            float sy = sPhysH / (float) Math.max(1, rotH);
-            float scale = Math.min(sx, sy);
-
-            Matrix mat = new Matrix();
-            mat.setRotate(rot * 90f);
-            mat.postScale(scale, scale);
-            RectF bounds = new RectF(0f, 0f, sVirtW, sVirtH);
-            mat.mapRect(bounds);
-            float posX = (sPhysW - bounds.width()) * 0.5f - bounds.left;
-            float posY = (sPhysH - bounds.height()) * 0.5f - bounds.top;
-            float[] mv = new float[9];
-            mat.getValues(mv);
-
-            AndroidSurfaceTransactions.setLayer(tx, OUTPUT_RESOURCES.getScaleSc(), 1);
-            AndroidSurfaceTransactions.setMatrix(tx, OUTPUT_RESOURCES.getScaleSc(), mv[Matrix.MSCALE_X], mv[Matrix.MSKEW_Y], mv[Matrix.MSKEW_X], mv[Matrix.MSCALE_Y]);
-            AndroidSurfaceTransactions.setPosition(tx, OUTPUT_RESOURCES.getScaleSc(), posX, posY);
-            AndroidSurfaceTransactions.show(tx, OUTPUT_RESOURCES.getScaleSc());
-
-            AndroidSurfaceTransactions.setLayer(tx, OUTPUT_RESOURCES.getMirrorSc(), 0);
-            AndroidSurfaceTransactions.setAlpha(tx, OUTPUT_RESOURCES.getMirrorSc(), 1.0f);
-            AndroidSurfaceTransactions.setWindowCrop(tx, OUTPUT_RESOURCES.getMirrorSc(), sVirtW, sVirtH);
-            AndroidSurfaceTransactions.setPosition(tx, OUTPUT_RESOURCES.getMirrorSc(), 0f, 0f);
-            AndroidSurfaceTransactions.show(tx, OUTPUT_RESOURCES.getMirrorSc());
-
-            AndroidSurfaceTransactions.setWindowCrop(tx, OUTPUT_RESOURCES.getRootSc(), sPhysW, sPhysH);
-            AndroidSurfaceTransactions.apply(tx);
-            System.out.println("EXTBRIDGE_TRANSFORM virt=" + sVirtW + "x" + sVirtH + " rot=" + (rot * 90) + " phys=" + sPhysW + "x" + sPhysH + " scale=" + scale + " pos=" + posX + "," + posY);
-            return true;
-        } catch (Throwable t) {
-            t.printStackTrace();
-            return false;
-        } finally {
-            closeSurfaceTx(tx);
-        }
+    private static boolean applySurfaceTransform(){
+        return OUTPUT_RESOURCES.applyDesktopTransform(sPhysW,sPhysH,sVirtW,sVirtH,normalizeRot(sVirtRot));
     }
 
-    private static boolean reassert() {
-        Object tx = null;
-        try {
-            if (sExtId <= 0 || OUTPUT_RESOURCES.getRootSc() == null || sWm == null || sMReplaceContent == null
-                    || findExternalDisplay()==null) return legacyProjectionAccepted=false;
-            Object result=sMReplaceContent.invoke(sWm,sExtId,OUTPUT_RESOURCES.getRootSc());
-            if(result instanceof Boolean && !((Boolean)result)) return legacyProjectionAccepted=false;
-            tx = newSurfaceTx();
-            AndroidSurfaceTransactions.setLayer(tx, OUTPUT_RESOURCES.getRootSc(), Integer.MAX_VALUE);
-            AndroidSurfaceTransactions.setPosition(tx, OUTPUT_RESOURCES.getRootSc(), 0f, 0f);
-            AndroidSurfaceTransactions.show(tx, OUTPUT_RESOURCES.getRootSc());
-            AndroidSurfaceTransactions.apply(tx);
-            return legacyProjectionAccepted=true;
-        } catch (Throwable failure) {
-            return legacyProjectionAccepted=false;
-        } finally {
-            closeSurfaceTx(tx);
-        }
+    private static boolean reassert(){
+        try{
+            if(sExtId<=0||OUTPUT_RESOURCES.getRootSc()==null||sWm==null||sMReplaceContent==null||findExternalDisplay()==null)
+                return legacyProjectionAccepted=false;
+            return legacyProjectionAccepted=OUTPUT_RESOURCES.reassert(sWm,sMReplaceContent,sExtId);
+        }catch(Throwable failure){return legacyProjectionAccepted=false;}
     }
 
     /** Fail closed and require the user to select a fresh legacy attempt, not an endless hidden-API retry. */
